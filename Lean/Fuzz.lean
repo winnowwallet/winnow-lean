@@ -2,6 +2,8 @@ import Winnow
 import SecpCt.Schnorr
 import SecpCt.Ecdsa
 import TestKit.Fuzz
+import TestKit.Stitch
+import TestKit.StitchWallet
 import TestKit.CurveOracle
 import Secp.Der
 open Winnow Winnow.Net Winnow.IO Lean
@@ -850,5 +852,9 @@ private def targets : Array Target :=
     fundingSources, controlBlock, personPaste, silentPaymentAddress, addressProgram, silentPaymentKeys,
     persistedPeers, rangeScan, broadcastStore, walletState, ledgerFrames, ledgerCommands,
     ecdsaDer, ecdsaVerify, ecdsaSign, schnorrSign, constantTimeArithmetic, segwitDescriptor, segwitSpend, deviceSync]
+
+/-- `winnowwallet/winnow-stitch`'s way in: the check of the target called `name` on `data` (`TestKit.Fuzz.foreign`). -/
+@[export winnow_fuzz_check]
+def checkForeign (name : String) (data : ByteArray) : IO String := TestKit.Fuzz.foreign targets name data
 
 def main (args : List String) : IO UInt32 := TestKit.Fuzz.main targets "Vectors/fuzz" args

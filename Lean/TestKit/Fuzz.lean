@@ -110,6 +110,8 @@ structure Options where
   maxInput : Nat := 16384
   /-- Where a failing input, and each case before it runs, is written as bytes. -/
   save : Option System.FilePath := none
+  /-- Where every target's seeds and tokens are written, in place of a run (`dump`). -/
+  dump : Option System.FilePath := none
   deriving Inhabited
 
 private def hexDigit? (c : Char) : Option Nat :=
@@ -139,6 +141,7 @@ private def parseOptions : List String → Options → Except String Options
     | some n => parseOptions rest { o with maxInput := n }
     | none => throw s!"--max-input {v}"
   | "--save" :: v :: rest, o => parseOptions rest { o with save := some v }
+  | "--dump" :: v :: rest, o => parseOptions rest { o with dump := some v }
   | other :: _, _ => throw s!"unknown argument {other}"
 
 private def seedHex (seed : UInt64) : String := "0x" ++ String.ofList (Nat.toDigits 16 seed.toNat)
@@ -257,13 +260,42 @@ private def parent (args : List String) (exe : String) (marker : System.FilePath
     return 1
   return code
 
+/-! ## A fuzzer that brings its own inputs
+
+`winnowwallet/winnow-stitch` links the targets into STITCH++, a coverage-guided fuzzer that keeps the inputs reaching new code. It
+supplies the bytes and watches for the abort and the hang itself, so of this harness it needs one check on one
+input, and the seeds and tokens as files to start from. -/
+
+/-- What a foreign input's check draws from: a function of the input (FNV-1a), so one input always runs the same. -/
+private def inputSeed (input : ByteArray) : UInt64 :=
+  input.foldl (fun h b => (h ^^^ b.toUInt64) * 0x100000001B3) 0xCBF29CE484222325
+
+/-- `name`'s check on one input: `""` when the parser refused it, `"+"` when it took it, otherwise the invariant
+it broke. -/
+def foreign (targets : Array Target) (name : String) (input : ByteArray) : IO String := do
+  let some t := targets.find? (·.name == name) | return s!"no fuzz target {name}"
+  try
+    return if ← t.check (← IO.mkRef (inputSeed input)) input then "+" else ""
+  catch e => return toString e
+
+/-- Every target's seeds and tokens under `dir`, as `<target>/seeds/<n>.bin` and `<target>/tokens/<n>.bin`. -/
+def dump (targets : Array Target) (dir : System.FilePath) : IO Unit := do
+  for t in targets do
+    for (kind, inputs) in [("seeds", t.seeds), ("tokens", t.tokens)] do
+      IO.FS.createDirAll (dir / t.name / kind)
+      for h : i in [:inputs.size] do
+        IO.FS.writeBinFile (dir / t.name / kind / s!"{i}.bin") (inputs[i]'h.2.1)
+
 /-- The `main` of a fuzz executable; `corpus` is relative to the package directory it runs from. -/
 def main (targets : Array Target) (corpus : System.FilePath) (args : List String) : IO UInt32 := do
   let options ← match parseOptions args {} with
     | .ok o => pure o
     | .error e =>
-      IO.eprintln s!"fuzz: {e}\nusage: fuzz [--iterations N] [--seed N|0xHEX] [--target NAME|all] [--max-input N] [--save DIR]"
+      IO.eprintln s!"fuzz: {e}\nusage: fuzz [--iterations N] [--seed N|0xHEX] [--target NAME|all] [--max-input N] [--save DIR] [--dump DIR]"
       return 2
+  if let some dir := options.dump then
+    dump targets dir
+    return 0
   let exe := (← IO.appPath).toString
   match ← IO.getEnv "WINNOW_FUZZ_MARKER" with
   | some marker => child targets options exe corpus marker

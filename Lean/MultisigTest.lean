@@ -261,6 +261,9 @@ def reviewRefusals : TM Unit := do
   check "psbt: a required height locktime on an input is refused, not signed past"
     (match timed.unsignedTransaction with | .error (.malformed _) => true | _ => false)
   check "psbt: without one, the transaction is read" psbt.unsignedTransaction.toBool
+  -- found by `winnowwallet/winnow-stitch` (STITCH++): an account with no recovery leaf never asked for the transaction, so its
+  -- review took a PSBT that signing then refused
+  refused "review: a PSBT with no transaction to sign" (account.reviewSpend timed #[utxo] owned testChainTip)
   refused "review: creator refuses a big fee"
     (account.createSpend #[utxo] #[{ amount := 50_000, scriptPubKey := destination }] 0 100 testChainTip)
 
@@ -875,6 +878,66 @@ def aReorgedSendOfAFallenCoin : TM Unit := do
   check "fallen coin: both confirmed again, the change once" ((← w.balance) == change &&
     ((← w.allUtxos).filter (·.txid == signed.txid)).size == 1 &&
     ((← w.allUtxos).filter (·.txid == signed.txid)).all (·.height == 150)) s!"{← w.balance} {change}"
+
+/-- A send that is pending when a fork takes the coin it spent: no block has had it yet, or (`confirmedFirst`)
+one had and a shallower fork put it back. It is pending on a coin nobody holds, as `aReorgedSendOfAFallenCoin`'s
+is, and its change is no coin of the wallet's until a block has it. Found by `winnowwallet/winnow-stitch` (STITCH++), which reorganises
+under sends at every point of their lives. -/
+def aPendingSendOfAFallenCoin (confirmedFirst : Bool) : TM Unit := do
+  let name := if confirmedFirst then "fallen coin, re-pended earlier" else "fallen coin, never in a block"
+  let w ← need "create" (Wallet.create .signet (← newKeyStore) none (some (ByteArray.mk (Array.replicate 16 0))) 100 0 pinned)
+  let script ← need "spk" (w.scriptPubKey .receive 0)
+  let payment : Transaction := { makeFakeSegwitTx with outputs := #[{ value := 150_000, scriptPubKey := script }] }
+  discard (need "paid" (w.apply (fakeMatch 149 #[payment])))
+  let prepared ← need "send" (w.buildSend #[{ amount := 100_000, scriptPubKey := p2trDestination }] 2 testChainTip)
+  need "commit" (w.commit prepared)
+  let signed := prepared.built.transaction
+  let change ← w.balance
+  check s!"{name}: the send's change is the balance" (change > 0 && change < 50_000) s!"{change}"
+  if confirmedFirst then
+    discard (need "confirm" (w.apply (fakeMatch 150 #[signed])))
+    need "roll back" (w.rollBack 149)
+    check s!"{name}: pending again on a coin that is there, its change counted" ((← w.balance) == change) s!"{← w.balance}"
+  need "roll back" (w.rollBack 148)
+  check s!"{name}: the send is still pending"
+    (((← w.history).find? (·.txid == signed.txid)).map (·.height) == some 0)
+  check s!"{name}: its change is not counted, nor the payment it spent"
+    ((← w.balance) == 0 && (← w.spendableUtxos).isEmpty) s!"{← w.balance}"
+  check s!"{name}: the payment's coin stays held by the send"
+    ((← w.allUtxos).any fun u => u.txid == payment.txid && u.spent.any (·.spentBy == signed.txid))
+  need "roll back again" (w.rollBack 148)
+  check s!"{name}: the same fork again changes nothing" ((← w.balance) == 0)
+  discard (need "paid again" (w.apply (fakeMatch 149 #[payment])))
+  check s!"{name}: the payment back in a block, still spent by the send" ((← w.balance) == 0) s!"{← w.balance}"
+  discard (need "confirm" (w.apply (fakeMatch 150 #[signed])))
+  check s!"{name}: both in blocks, the change once" ((← w.balance) == change &&
+    ((← w.allUtxos).filter (·.txid == signed.txid)).size == 1 &&
+    ((← w.allUtxos).filter (·.txid == signed.txid)).all (·.height == 150)) s!"{← w.balance} {change}"
+
+/-- A block has a spend of the wallet's coin that the wallet did not make (the same keys elsewhere) and that
+leaves the miner far more than any wallet pays. The fee rate of a spend of the wallet's coins is a sample for
+the next send; one the stored state would refuse must not be kept, or the file the wallet then writes is one
+it cannot open. Found by `winnowwallet/winnow-stitch` (STITCH++). -/
+def anOverpayingSpendLeavesAReadableState : TM Unit := do
+  let w ← need "create" (Wallet.create .signet (← newKeyStore) none (some (ByteArray.mk (Array.replicate 16 0))) 100 0 pinned)
+  let script ← need "spk" (w.scriptPubKey .receive 0)
+  let payment : Transaction :=
+    { makeFakeSegwitTx with outputs := #[{ value := 1_000_000, scriptPubKey := script }, { value := 2_000_000, scriptPubKey := script }] }
+  discard (need "paid" (w.apply (fakeMatch 149 #[payment])))
+  let spendOf (vout : UInt32) (left : Int64) : Transaction :=
+    { version := 2, locktime := 0, outputs := #[{ value := left, scriptPubKey := p2trDestination }]
+      inputs := #[{ previousOutput := ⟨payment.txid, vout⟩, scriptSig := .empty, sequence := 0xFFFF_FFFD }] }
+  let readsBack : TM Bool := do
+    let state ← w.state
+    return match state.encode with
+      | .ok text => (WalletState.decode text).toOption == some state
+      | .error _ => false
+  discard (need "an ordinary spend" (w.apply (fakeMatch 150 #[spendOf 0 999_000])))
+  check "fee samples: an ordinary spend of the wallet's coin is one" ((← w.state).observedFeeRates.size == 1)
+  discard (need "an overpaying spend" (w.apply (fakeMatch 151 #[spendOf 1 1_000_000])))
+  check "fee samples: one above what the state reads back is not kept" ((← w.state).observedFeeRates.size == 1)
+    s!"{(← w.state).observedFeeRates}"
+  check "fee samples: the state written is read back the same" (← readsBack)
 
 def sendToOwnAddressIsNotExternal : TM Unit := do
   let w ← fundedWallet (← newKeyStore)
@@ -3049,6 +3112,9 @@ def main : IO UInt32 := runMain "multisig-test" do
   runTest "aReorgKeepsASendsChange" aReorgKeepsASendsChange
   runTest "aReorgedSendThatLoses" aReorgedSendThatLoses
   runTest "aReorgedSendOfAFallenCoin" aReorgedSendOfAFallenCoin
+  runTest "aPendingSendOfAFallenCoin" (aPendingSendOfAFallenCoin false)
+  runTest "aPendingSendOfAFallenCoinRePendedEarlier" (aPendingSendOfAFallenCoin true)
+  runTest "anOverpayingSpendLeavesAReadableState" anOverpayingSpendLeavesAReadableState
   runTest "recordWithoutSpendsEncodesAsBefore" recordWithoutSpendsEncodesAsBefore
   runTest "spendRecordsRoundTrip" spendRecordsRoundTrip
   runTest "bundleSigners" bundleSigners

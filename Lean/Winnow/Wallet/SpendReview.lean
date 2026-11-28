@@ -1033,6 +1033,9 @@ def reviewSpend (a : MultisigAccount) (psbt : PSBT) (knownUTXOs : Array WalletUT
   unless !psbt.outputs.isEmpty && psbt.outputs.size ≤ 1_000 do refuse "it has no outputs or more than 1,000"
   unless psbt.txVersion == 1 || psbt.txVersion == 2 do
     refuse s!"transaction version {psbt.txVersion.toInt} is not supported"
+  -- a PSBT with no transaction to sign is not reviewed: `spendPath` asks for it only of an account with a
+  -- recovery leaf (multisig-test's `reviewRefusals`; the SegWit v0 review asks the same)
+  discard (lift (·.name) psbt.unsignedTransaction)
   let path ← a.spendPath psbt
   let inputTotal ← a.reviewedInputTotal psbt knownUTXOs chainTip path
   let (outputs, outputTotal) ← a.reviewedOutputs psbt inputTotal ownedOutputCoordinates
