@@ -130,11 +130,7 @@ def backToWalletList : UI Unit := do
       try tap closeSendButton catch _ => pure ()
       discard <| gone? closeSendButton 2
       continue
-    if ← exists? receiveButton then
-      -- If a pop animation back to Home is still finishing, wait for the fading back button to leave
-      -- rather than tapping it or returning mid-transition.
-      if ← gone? .back 2 then break
-      continue
+    if ← exists? receiveButton then break
     if ← exists? .back then
       try tap .back catch _ => pure ()
     pause 0.5
