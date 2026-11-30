@@ -161,12 +161,31 @@ def exportedBundle (a : CloudApp) : IO ImportBundle := do
   | .ok b => pure b
   | .error e => failText (importFailureText e)
 
+/-- Read the bundle and app state under the same `localMark` so a concurrent signer rename
+or account edit cannot pair an older bundle with a newer sync stamp. -/
+private def consistentBundleAndState (a : CloudApp) (mnemonic : Option String := none) :
+    IO (ImportBundle × CloudAppState) :=
+  go 3
+where
+  read : IO (ImportBundle × CloudAppState) := do
+    let raw ← a.exportedBundle
+    let bundle := match mnemonic with
+      | some words => { raw with mnemonic := some words }
+      | none => raw
+    return (bundle, ← a.cloudAppState bundle)
+  go : Nat → IO (ImportBundle × CloudAppState)
+    | 0 => read
+    | n + 1 => do
+      let mark₁ ← a.follow.localMark
+      let pair ← read
+      if mark₁ == (← a.follow.localMark) then return pair
+      go n
+
 /-- `cloudContents(words:walletID:)`: the public bundle with the words put back, and the context; dropped
 when the wallet or network changed meanwhile. -/
 def cloudContents (a : CloudApp) (words walletID : String) : CloudM CloudBackupContents := do
   let network ← a.network
-  let bundle := { (← a.exportedBundle) with mnemonic := some words }
-  let state ← a.cloudAppState bundle
+  let (bundle, state) ← a.consistentBundleAndState (some words)
   unless (← a.walletID) == some walletID && (← a.network) == network do throw .cancelled
   return { bundle, appState := some state.encoded }
 
@@ -178,8 +197,7 @@ def scheduleBackup (a : CloudApp) : IO Unit := do
   let (true, some w, network) := (c.active, c.wallet, c.network) | return
   a.controller.schedule do
     unless (← a.walletID) == some w.id && (← a.network) == network do throw .cancelled
-    let bundle ← a.exportedBundle
-    let state ← a.cloudAppState bundle
+    let (bundle, state) ← a.consistentBundleAndState
     unless (← a.walletID) == some w.id && (← a.network) == network do throw .cancelled
     return { bundle, appState := some state.encoded }
 

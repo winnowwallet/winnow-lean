@@ -671,6 +671,8 @@ def homeWarnings : IO Unit := do
     | _ => []
   check "warnings: each is a row of the balance card, not in its cell" ((rowIds (balanceSection off)).contains "homeNetworkWarning" &&
     (rowIds (balanceSection base)).contains "peerRoutingBanner" && !contains (wire [balanceSection off]) "syncSummaryText")
+  check "syncLine: syncing is a single-line horizontal row like synced"
+    (wire (syncLine base) == wire [.row [.progress "", .identified Ids.syncSummaryText (caption "Syncing…")]])
   check "warnings: no Retry on the home" (!contains home "retryPeersButton")
   check "warnings: no error text on the home" (!contains home err && !contains home "check your connection")
   let (asked, cmds) := stepHome (.explainWarning .network) off

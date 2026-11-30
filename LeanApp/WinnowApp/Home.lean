@@ -206,12 +206,13 @@ def networkWarningMessage (m : Model) : String :=
   | none, none => (syncStatusText m.phase).getD "Check your connection."
 
 /-- The balance cell's status: Up to date or Syncing…; nothing when no peer can be reached, which the network
-warning's row under the cell says. -/
+warning's row under the cell says. Both states use a single-line horizontal row so starting or finishing a sync
+does not move Receive/Send vertically under the person's finger. -/
 def syncLine (m : Model) : List H :=
   match m.phase.summary m.status.syncing with
   | .synced => [.row [Html.tone .positive (.icon "checkmark.circle"), .identified Ids.syncSummaryText (caption "Up to date")]]
   | .peersUnavailable => []
-  | .syncing => [.identified Ids.syncSummaryText (.progress "Syncing…")]
+  | .syncing => [.row [.progress "", .identified Ids.syncSummaryText (caption "Syncing…")]]
 
 /-- `AccountsBalanceLine`: how much of the headline sits in multisig accounts, which need co-signers to move;
 nothing when the phone has no account. -/
