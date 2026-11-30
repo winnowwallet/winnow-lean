@@ -127,12 +127,18 @@ opened) popped. -/
 def backToWalletList : UI Unit := do
   for _ in [0:12] do
     if ← exists? closeSendButton then
-      tap closeSendButton
-      pause 0.5
+      try tap closeSendButton catch _ => pure ()
+      discard <| gone? closeSendButton 2
       continue
-    if ← exists? balanceText then break
-    if ← exists? .back then tap .back
+    if ← exists? receiveButton then
+      -- If a pop animation back to Home is still finishing, wait for the fading back button to leave
+      -- rather than tapping it or returning mid-transition.
+      if ← gone? .back 2 then break
+      continue
+    if ← exists? .back then
+      try tap .back catch _ => pure ()
     pause 0.5
+  waitFor receiveButton 10
   waitFor balanceText 10
 
 /-- The home's Settings button: Appearance, Network, Security, Backup. -/
@@ -162,6 +168,10 @@ namespace Receive
 longer than 30 s (the first journey of a CI shard timed out at 30 twice: #133, #134). -/
 def address : UI String := do
   tap receiveButton
+  -- If Home was still settling when tapped and the Receive sheet did not open, tap once more rather than
+  -- waiting 90 s on Home.
+  unless ← exists? closeReceiveButton 5 do
+    if ← exists? receiveButton then tap receiveButton
   waitFor receiveAddress 90
   let address ← text receiveAddress
   expect (address.startsWith "bcrt1") s!"not a regtest address: {address}"
