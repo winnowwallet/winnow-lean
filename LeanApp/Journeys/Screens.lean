@@ -32,6 +32,60 @@ def scrolled (f : Find) : UI Unit := do
 /-- The element, now. -/
 def here (f : Find) : UI Unit := waitFor f 0
 
+/-- The one booted simulator matching the runner's recorded runtime and model. Refuse ambiguity rather
+than changing another simulator's appearance. `device.json` is supplied by LeanNative's existing runner. -/
+def captureSimulator (device listed : Json) (requested : Option String := none) : Except String String := do
+  let runtime ← device.getObjValAs? String "runtime"
+  let kind ← device.getObjValAs? String "type"
+  let devices ← (← (← listed.getObjVal? "devices").getObjVal? runtime).getArr?
+  let candidates := devices.filter fun d =>
+    (d.getObjValAs? String "state").toOption == some "Booted" &&
+    (d.getObjValAs? String "deviceTypeIdentifier").toOption == some kind &&
+    requested.all (fun id => (d.getObjValAs? String "udid").toOption == some id ||
+      (d.getObjValAs? String "name").toOption == some id)
+  match candidates.toList with
+  | [d] => d.getObjValAs? String "udid"
+  | _ => .error s!"expected one booted capture simulator, found {candidates.size}"
+
+/-- Cached UDID of the booted capture simulator for this shard run. -/
+private initialize captureSimUDID : IO.Ref (Option String) ← IO.mkRef none
+
+/-- Keep the gallery's original screenshot, plus real light/dark variants for the homepage. The fresh
+test wallet uses System appearance. Change only the test simulator, without navigating away from a
+sheet or losing its state, and restore its appearance even when a screenshot fails. Optional framing
+uses the existing scroll helper after the original shot. Headless stays as-is. -/
+def themedShot (name : String) (prepare : UI Unit := pure ()) : UI Unit := do
+  shot name
+  if (← read).mode == .wire then return
+  prepare
+  let simctl (args : Array String) : IO String := do
+    let out ← IO.Process.output { cmd := "/usr/bin/xcrun", args := #["simctl"] ++ args }
+    if out.exitCode != 0 then failure s!"capture simctl: {out.stderr.trimAscii}"
+    return out.stdout.trimAscii.copy
+  let id ← match ← captureSimUDID.get with
+    | some cached => pure cached
+    | none =>
+      let some config ← IO.getEnv "WINNOW_UI_CONFIG" | failure "no UI fixture for themed capture"
+      let device ← field (← readJson config) "device"
+      let listed ← simctl #["list", "devices", "booted", "--json"]
+      let requested ← IO.getEnv "UI_SIMULATOR"
+      match Json.parse listed >>= (fun devices => captureSimulator device devices requested) with
+      | .ok id =>
+        captureSimUDID.set (some id)
+        pure id
+      | .error e => failure e
+  let previous ← simctl #["ui", id, "appearance"]
+  unless previous == "light" || previous == "dark" do failure s!"unknown appearance: {previous}"
+  let other := if previous == "light" then "dark" else "light"
+  shot (name ++ "-" ++ previous)
+  try
+    discard <| simctl #["ui", id, "appearance", other]
+    pause 0.35
+    shot (name ++ "-" ++ other)
+  finally
+    discard <| simctl #["ui", id, "appearance", previous]
+    pause 0.25
+
 /-- The number a text shows ("1,000,000 sats" is 1000000). -/
 def amount (f : Find) : UI (Option Nat) := do return digits (← text f)
 
@@ -391,7 +445,8 @@ def setRecoveryDays (days : Nat) : UI Unit := do
   for _ in [0:5] do
     let now := (digits ((← delayText).splitOn " days").head!).getD 0
     if now ≤ days then break
-    if now ≤ days + 4 then tap dec (times := now - days) else press dec 16
+    let remaining := now - days
+    if remaining ≤ 4 then tap dec (times := remaining) else press dec (Float.ofNat (min 16 (max 4 (remaining / 10 + 2))))
   expectEq "the delay" (← delayText) s!"After about {days} days ({days * 144} blocks)"
 
 /-- Creates the account; its descriptor. -/

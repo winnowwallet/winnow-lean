@@ -35,6 +35,8 @@ def createReceiveSendConfirm : Journey := ⟨"createReceiveSendConfirm", do
 
   let address ← step "create the wallet and show a receive address" do
     createWallet
+    -- Initial sync removes the status banner and moves Receive; let that layout settle before tapping.
+    waitSynced
     let address ← Receive.address
     shot "03-receive"
     Receive.close
@@ -45,13 +47,13 @@ def createReceiveSendConfirm : Journey := ⟨"createReceiveSendConfirm", do
     waitForBalance funding
     waitFor (historyPayment fundingTx) 20
     waitSynced
-    shot "04-home-funded"
+    themedShot "04-home-funded"
 
   let (txid, fee) ← step "pay the node back from the review" do
     tap openSendButton
     Send.fill r destination payment
     let fee ← Send.expectReview destination payment
-    shot "05-send-review"
+    themedShot "05-send-review"
     let txid ← Send.send h
     h.expectPays txid destination payment
     pure (txid, fee)
@@ -119,7 +121,7 @@ def multisigTwoOfThreeWithRecovery : Journey := ⟨"multisigTwoOfThreeWithRecove
     scrolled multisigBroadcastButton
     expect (!(← state multisigBroadcastButton).enabled) "one signer alone can send"
     let psbt ← Collect.psbt
-    shot "12-multisig-one-signature"
+    themedShot "12-multisig-one-signature" (scrolled (.text "^Check this payment$"))
     pure (psbt, fee)
 
   step "each Core wallet signs its own copy; the phone combines both" do
@@ -162,7 +164,7 @@ def multisigTwoOfThreeWithRecovery : Journey := ⟨"multisigTwoOfThreeWithRecove
   step "the account page: no payment form of its own, Send from this account, Paste a PSBT, Share" do
     scrolled multisigPastePSBTButton
     expect (!(← exists? amountField)) "the account page still has a payment form"
-    shot "13a-account-page"
+    themedShot "13a-account-page" (scrolled multisigBalance)
     scrolled multisigShareButton
     shot "13a-account-page-share"
 
@@ -199,7 +201,7 @@ def multisigTwoOfThreeWithRecovery : Journey := ⟨"multisigTwoOfThreeWithRecove
     expectEq "witness items (one signature, two empty slots, the leaf and its control block)" input.witness.length 5
     expectEq "the witness's signatures" (witnessSizes input.witness 3) [0, 0, 128]
     expectEq "the control block's hex length" (input.witness.getLast!.length) 130
-    shot "14-multisig-recovered"
+    themedShot "14-multisig-recovered"
     h.mine 1
     expect ((← h.tipTransactions).contains recovered) "the recovery spend was not mined"⟩
 
@@ -315,7 +317,7 @@ def ledgerCardTwoOfTwo : Journey := ⟨"ledgerCardTwoOfTwo", do
     waitFor ledgerNearbyCard 30
     here (.text "^Ledger Nano X nearby\\.$")
     here ledgerNotNowButton
-    shot "25-ledger-nearby"
+    themedShot "25-ledger-nearby"
 
   let address ← step "Set up: paired, created, registered, and the first address on both screens" do
     tap ledgerSetUpButton
@@ -361,7 +363,7 @@ def shippedCensus : Journey := ⟨"shippedCensus", do
     here (.text "^Observed \\d{4}-\\d{2}-\\d{2}: \\d+ candidates\\.$")
     let count := ((line.splitOn ": ")[1]?).bind digits
     expect (count.getD 0 > 100) s!"census line: {line}"
-    shot "30-settings-census"
+    themedShot "30-settings-census"
     tap .back
 
   step "About shows the version on this build's bundle" do
@@ -386,7 +388,7 @@ def shippedCensus : Journey := ⟨"shippedCensus", do
     scrolled (.button "iCloud backup")
     tap (.button "iCloud backup")
     waitFor automaticCloudBackupToggle 10
-    shot "33-icloud-sheet"
+    themedShot "33-icloud-sheet"
     tap (.button "Close")
 
   step "Settings → Security → Multisig accounts, and Join" do
