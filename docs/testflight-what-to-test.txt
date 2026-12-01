@@ -1,14 +1,14 @@
 Winnow: the same wallet, rewritten in Lean
 
-New in 0.9.31
-1. Faster, unstuck header sync: every header pass now checks all connected peers (even 1–2 blocks ahead), caps stale/inflated peer handshake heights once they reply empty, evicts non-manual peers that repeatedly fail to deliver claimed headers, and keeps showing filter scan progress if new blocks arrive mid-scan.
-2. Randomized peer selection: persisted known-good peers and each DNS seed's returned IPs are now shuffled with the system RNG before dialing.
-3. On-device sync & peer debugging: Settings → Network → Sync now shows Header tip alongside always-visible Filter scan and a privacy-safe "Copy sync diagnostics" button; Settings → Network → Peers and routing shows "Recent peer issues" when peers are cooled down or dropped.
+New in 0.9.33
+1. Reorg & spend-state fixes: a reorged or pending send whose coin is taken by another spend or fork gives up its pending change cleanly; spends above 10,000 sat/vB no longer leave a state file that fails to reopen; Taproot accounts without a recovery leaf reject PSBTs with per-input required locktimes during review instead of at signing.
+2. iCloud backup & error clarity: non-transient CloudKit errors now report plainly as "Not backed up" with a note instead of staying on "Waiting for connection", iCloud stays suspended while a continued background sync runs, and a backup-state race is closed.
+3. Sync & Home polish: Home's sync line stays single-row (no layout jump while syncing), peers answering from a weaker branch keep their seat instead of being dropped, and iOS 26 continued background sync begins only from user-initiated syncs and settles cleanly when Retry reaches no peer.
 
-Also recent (0.9.29–0.9.30)
-1. iOS 26 background continued sync: fixed bundle-ID wildcard (`com.btcswift.app.chain-sync.*`) with unique per-run IDs, kept only for a sync you start yourself (Sync now, Retry, import, restore), and a "Background sync" status row in Settings → Network → Sync.
-2. Cleaner iCloud backup & plain-English errors: Home no longer nudges you to save manual backup files when iCloud isn't synced; actionable iCloud issues link straight to iCloud backup settings, while brief offline retries stay quiet.
-3. Reorgs keep a pending send's change coin counted rather than showing 0 until reconfirmation.
+Also recent (0.9.29–0.9.32)
+1. Faster header sync & diagnostics: checks all connected peers (even 1–2 blocks ahead), caps/evicts stale handshake claims, shuffles peers before dialing, fixes a sync-status watcher race, and adds Header tip, "Copy sync diagnostics", and "Recent peer issues" in Settings → Network.
+2. iOS 26 background continued sync: bundle-ID wildcard (`com.btcswift.app.chain-sync.*`) with unique per-run IDs and a "Background sync" status row in Settings → Network → Sync.
+3. Cleaner iCloud backup & reorgs: Home avoids unnecessary manual-backup nudges when iCloud isn't synced, links actionable issues to settings, and reorgs keep a standing pending send's change coin counted.
 
 Since 0.9.28: profiles, multi-device sync, SegWit v0 multisig, and person cards.
 - Profiles: tap the open profile on Home to switch instantly, rename, or add/restore another profile; each profile keeps its own accounts and "Watching" lists the rest.
