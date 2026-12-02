@@ -1,0 +1,112 @@
+name: TestFlight External
+
+# Manual-only workflow to add an already-uploaded TestFlight build to the public-link external group
+# and submit it for Apple Beta App Review (`leannative-release testflight external`). A beta review
+# submission cannot be withdrawn, so this workflow only runs on explicit manual dispatch with an
+# exact marketing version and build number.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Marketing version (MAJOR.MINOR.PATCH, e.g. 0.9.33)"
+        required: true
+        type: string
+      build:
+        description: "Build number (integer, e.g. 40)"
+        required: true
+        type: string
+      public_link_id:
+        description: "TestFlight public link ID"
+        required: false
+        default: "83djpNE7"
+        type: string
+      dry_run:
+        description: "Read-only check only (do not add to group or submit for review)"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: testflight-external-${{ inputs.version }}-${{ inputs.build }}
+  cancel-in-progress: false
+
+jobs:
+  external:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      APP_DIR: LeanApp
+      APP_BUNDLE_ID: com.btcswift.app
+      TESTFLIGHT_MARKETING_VERSION: ${{ inputs.version }}
+      TESTFLIGHT_BUILD_NUMBER: ${{ inputs.build }}
+      TESTFLIGHT_PUBLIC_LINK_ID: ${{ inputs.public_link_id }}
+      RELEASE_TOOL: ${{ github.workspace }}/LeanApp/.lake/packages/leannative/framework/lean/.lake/build/bin/leannative-release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Validate inputs
+        run: |
+          set -euo pipefail
+          [[ "$TESTFLIGHT_MARKETING_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
+            echo "::error::version '$TESTFLIGHT_MARKETING_VERSION' is not MAJOR.MINOR.PATCH"
+            exit 1
+          }
+          [[ "$TESTFLIGHT_BUILD_NUMBER" =~ ^[0-9]+$ ]] || {
+            echo "::error::build '$TESTFLIGHT_BUILD_NUMBER' is not an integer"
+            exit 1
+          }
+          [ -n "$TESTFLIGHT_PUBLIC_LINK_ID" ] || {
+            echo "::error::public_link_id must be non-empty"
+            exit 1
+          }
+          echo "Target: version $TESTFLIGHT_MARKETING_VERSION build $TESTFLIGHT_BUILD_NUMBER (public link $TESTFLIGHT_PUBLIC_LINK_ID)"
+
+      - name: Install elan and Lean toolchain
+        run: |
+          set -euo pipefail
+          if ! command -v elan >/dev/null && [ ! -x "$HOME/.elan/bin/elan" ]; then
+            curl -sSfL https://raw.githubusercontent.com/leanprover/elan/v4.1.2/elan-init.sh \
+              | sh -s -- -y --default-toolchain none --no-modify-path
+          fi
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          t=$(cat "$APP_DIR/lean-toolchain")
+          "$HOME/.elan/bin/elan" toolchain list | awk '{print $1}' | grep -qxF "$t" \
+            || "$HOME/.elan/bin/elan" toolchain install "$t"
+
+      - name: Build leannative-release
+        run: |
+          set -euo pipefail
+          (cd "$APP_DIR" && lake env true && lake build leannative/leannative-release)
+          test -x "$RELEASE_TOOL"
+
+      - name: Write App Store Connect key
+        env:
+          ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          (umask 077 && mkdir -p "$RUNNER_TEMP/asc" && printf '%s\n' "$ASC_PRIVATE_KEY" > "$RUNNER_TEMP/asc/AuthKey.p8")
+
+      - name: Submit build to external TestFlight group
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_PATH: ${{ runner.temp }}/asc/AuthKey.p8
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          "$RELEASE_TOOL" testflight check
+          if [ "$DRY_RUN" = "true" ]; then
+            echo "Dry run requested; skipping external group assignment and beta review submission."
+            exit 0
+          fi
+          "$RELEASE_TOOL" testflight external
+          "$RELEASE_TOOL" testflight status
+
+      - name: Remove App Store Connect key
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/asc"
