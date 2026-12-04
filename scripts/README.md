@@ -19,8 +19,8 @@ CI is LeanNative's reusable `ios-app` workflow (`.github/workflows/ci.yml` calls
   `PREPARE_ONLY=1`) to run the check CI's Xcode jobs make before they compile: a string in the app's compiled C
   that equals the name of a shell capability the manifest does not list. A JSON key `"device"` stopped all
   three Xcode jobs once; this says so in the `lean` job in about fifteen seconds. CI runs it.
-- [ci-regtest](ci-regtest) runs io-test, backend-test, multisig-differential, card-regtest and
-  segwit-regtest against a disposable regtest bitcoind (CI's `lean` job).
+- [ci-regtest](ci-regtest) runs io-test, backend-test, multisig-differential, card-regtest,
+  segwit-regtest and pqsb-regtest against a disposable regtest bitcoind (CI's `lean` job).
 - [install-bitcoin](install-bitcoin) downloads the pinned Bitcoin Core release (31.1) from bitcoincore.org, checks
   its SHA-256 and prints its bin directory; `ci-regtest` and `ui-fixture` run against it, never a bitcoind
   found on the PATH.
@@ -31,7 +31,7 @@ CI is LeanNative's reusable `ios-app` workflow (`.github/workflows/ci.yml` calls
 - [leancov](leancov) runs source-level Lean 4 coverage, McCabe CRAP, and Cognitive Complexity via `leancov`:
   stages out-of-tree instrumented copies of `Lean/Winnow` and `LeanApp/WinnowApp` under `build/leancov/`, builds
   and runs the selected suites in parallel (including regtest suites and headless wire journeys), and writes
-  `build/leancov/coverage.json` and `build/leancov/lcov.info`. Supports `--fast` (the 13 non-regtest, non-journey
+  `build/leancov/coverage.json` and `build/leancov/lcov.info`. Supports `--fast` (the 14 non-regtest, non-journey
   suites), `--report [suite ...]` (re-report from existing `.cov` profiles), `--list`, and resolves `leancov` from
   `--leancov-dir`, `$LEANCOV_DIR`, `../leancov`, or `PATH`.
 - [ios-simulator](ios-simulator) prints one available iPhone (default) or iPad on the newest iOS runtime.
@@ -64,6 +64,16 @@ CI is LeanNative's reusable `ios-app` workflow (`.github/workflows/ci.yml` calls
   computed with the
   Python standard library alone (BIP32, secp256k1, tagged hashes, bech32m) and none of the wallet's code.
   `card-keys-test` holds `Winnow.Keys.SilentPaymentPairing` to them.
+- [pqsb-mainnet-vectors](pqsb-mainnet-vectors) writes `Lean/Vectors/pqsb-mainnet-spends.json`: the two mainnet
+  spends of a PQSB lock with pins (levels 80 and 88, December 2026), each with the transaction that paid the
+  lock, from a public Esplora server. Each transaction must hash to its txid and the spend's input must name the
+  lock's coin, so the server is trusted for nothing. pqsb-test rebuilds each script byte for byte and runs each
+  spend through `Winnow.Pqsb.Interpreter`; the fuzzer starts from them.
+- [pqsb-vectors](pqsb-vectors) writes `Lean/Vectors/pqsb-vectors.json`: PQSB locks and their spends worked out
+  with the Python standard library alone (BIP32, secp256k1, RIPEMD-160, DER, BIP143, the lock's script with its
+  depths counted on a model of the stack, the search, the witness) and none of the wallet's code. pqsb-test
+  holds `Winnow.Keys.PqsbKeys` and `Winnow.Pqsb` to them: seeds, secret numbers, scripts, the first solution of
+  each search, and each signed transaction byte for byte. The level 72 spend takes it a few seconds to find.
 - [ecdsa-vectors](ecdsa-vectors) writes `Lean/Vectors/openssl-ecdsa-secp256k1.json`: 64 ECDSA signatures over
   secp256k1 that OpenSSL made and verified, with their keys, which segwit-test holds the verifier
   (`Lean/SecpCt/Ecdsa.lean`) and the DER reader (`Lean/Secp/Der.lean`) to. OpenSSL signs with its own randomness,

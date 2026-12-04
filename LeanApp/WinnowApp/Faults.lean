@@ -22,7 +22,8 @@ The points, each where the operation would fail on a phone, before it changes an
 * `receive.fresh`: a fresh receive address;
 * `export`: writing the backup file;
 * `peers.reset`: resetting and shuffling the peers;
-* `payment.details`: loading a payment's details. -/
+* `payment.details`: loading a payment's details;
+* `locks.save`: writing a quantum-safe lock's signed spend to the lock file, before it is announced. -/
 
 namespace WinnowApp.Faults
 open Lean

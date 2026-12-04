@@ -41,7 +41,7 @@ jobs:
       runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.MACOS_RUNNER || 'macos-26' }}
       lean-packages: Lean LeanApp
       build-targets: |
-        Lean multisig-test ledger-test silent-payment-test card-keys-test card-regtest crypto-test segwit-test secpct-test io-test multisig-differential segwit-regtest census-check fuzz
+        Lean multisig-test ledger-test silent-payment-test card-keys-test card-regtest crypto-test segwit-test secpct-test pqsb-test pqsb-regtest io-test multisig-differential segwit-regtest census-check fuzz
         LeanApp records-test multisig-app-test ledger-transport-test backend-test cloud-backup-test device-sync-test journeys
       app-dir: LeanApp
       app-root: WinnowApp
@@ -62,6 +62,7 @@ jobs:
         Lean .lake/build/bin/crypto-test
         Lean .lake/build/bin/segwit-test
         Lean .lake/build/bin/secpct-test 2000
+        Lean .lake/build/bin/pqsb-test
         Lean .lake/build/bin/fuzz --iterations 10000 --seed "0x${GITHUB_SHA:0:16}"
         LeanApp .lake/build/bin/records-test
         LeanApp .lake/build/bin/multisig-app-test
@@ -73,6 +74,7 @@ jobs:
         . scripts/ci-regtest differential
         . scripts/ci-regtest cards
         . scripts/ci-regtest segwit
+        . scripts/ci-regtest pqsb
       # the journeys headless against the app itself (LeanNative's wire-journeys), one more line of the tests above,
       # with the simulator run's fixture as its hooks
       wire-journey: journeys

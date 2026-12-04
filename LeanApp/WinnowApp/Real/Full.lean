@@ -1,6 +1,7 @@
 import WinnowApp.Real.Assemble
 import WinnowApp.Real.RecordsBackend
 import WinnowApp.Real.Multisig
+import WinnowApp.Real.Pqsb
 
 /-! # The real backend: the core half with the records half plugged in
 
@@ -107,18 +108,27 @@ def Real.MultisigApp.install (a : Real.MultisigApp) (env : Real.Env) (base : Bac
     rebroadcastSpend := Real.rebroadcastSpend env a
     abandonSpend := Real.abandonSpend env a }
 
-/-- The real backend over the injected capabilities, with its diagnostics handle and the multisig store:
-the core half (`Real/Assemble.lean`), the records half (`Real/Records*.lean`) and the multisig accounts
-(`Real/Multisig*.lean`) joined through `Hooks`. -/
-def Backend.realWithMultisig (deps : Real.Deps) (ledger : IO Real.LedgerSession := Real.noLedger) :
-    IO (Backend × Real.Env × Real.MultisigApp) := do
+/-- The real backend over the injected capabilities, with its diagnostics handle, the multisig store and the
+lock file: the core half (`Real/Assemble.lean`), the records half (`Real/Records*.lean`), the multisig accounts
+(`Real/Multisig*.lean`) and the quantum-safe locks (`Real/Pqsb*.lean`) joined through `Hooks`. The locks ride
+on the accounts' hooks, so they are the outermost layer. -/
+def Backend.realWithLocks (deps : Real.Deps) (ledger : IO Real.LedgerSession := Real.noLedger) :
+    IO (Backend × Real.Env × Real.MultisigApp × Real.PqsbApp) := do
   let host ← Real.RecordsHost.new deps.keyStore deps.journal
   let multisig ← Real.MultisigApp.new (RecordsReal.StoreKeyVault.ofKeyStore deps.keyStore) ledger
-  let env ← Real.Env.new { deps with hooks := multisig.allHooks host.hooks }
+  let locks ← Real.PqsbApp.new (RecordsReal.StoreKeyVault.ofKeyStore deps.keyStore)
+  let env ← Real.Env.new { deps with hooks := locks.hooks (multisig.allHooks host.hooks) }
   multisig.env.set (some env)
+  locks.env.set (some env)
   let ctx := host.ctx env
-  let base := multisig.install env (ctx.install env.backend)
-  return ({ base with records := host.withStore {} fun _ => ctx.records }, env, multisig)
+  let base := locks.install env (multisig.install env (ctx.install env.backend))
+  return ({ base with records := host.withStore {} fun _ => ctx.records }, env, multisig, locks)
+
+/-- The real backend with its diagnostics handle and the multisig store. -/
+def Backend.realWithMultisig (deps : Real.Deps) (ledger : IO Real.LedgerSession := Real.noLedger) :
+    IO (Backend × Real.Env × Real.MultisigApp) := do
+  let (b, env, multisig, _) ← Backend.realWithLocks deps ledger
+  return (b, env, multisig)
 
 /-- The real backend with its diagnostics handle. -/
 def Backend.realWithEnv (deps : Real.Deps) (ledger : IO Real.LedgerSession := Real.noLedger) :

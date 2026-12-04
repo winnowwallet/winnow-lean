@@ -1039,7 +1039,9 @@ def busyFlags : List (String × (Model → Bool)) :=
   , ("person.saving", (·.person.saving)), ("person.inferring", (·.person.inferring))
   , ("multisigAdd.saving", (·.multisigAdd.saving)), ("multisigBuild.creating", (·.multisigBuild.creating))
   , ("ledgerPair.pairing", (·.ledgerPair.pairing)), ("signerKeys.saving", (·.signerKeys.saving))
-  , ("collect.busy", (·.collect.busy)), ("shareCard.making", (·.shareCard.making)) ]
+  , ("collect.busy", (·.collect.busy)), ("shareCard.making", (·.shareCard.making))
+  , ("lockForm.creating", (·.lockForm.creating)), ("lockForm.finding", (·.lockForm.finding))
+  , ("lockForm.reviewing", (·.lockForm.reviewing)), ("lockForm.starting", (·.lockForm.starting)) ]
 
 /-- A phone with every screen in the middle of something: each busy flag set, the export holding a file, a
 card being made, the collection step at epoch 4. -/
@@ -1061,6 +1063,7 @@ def busyModel : Model :=
     multisigBuild := { creating := true }
     ledgerPair := { pairing := true }
     signerKeys := { saving := true }
+    lockForm := { creating := true, finding := true, reviewing := true, starting := true }
     collect := { busy := true, epoch := 4 } }
 
 /-- `Model.fail` for each target it handles: where the message lands, and the busy flags it clears; every
@@ -1109,7 +1112,9 @@ def failTable : List (FailTarget × Bool × (Model → Bool) × List String) :=
   , (.multisig (.collect 4), false, (·.collect.error == boom), ["collect.busy", "spendingInFlight"])
   , (.multisig (.collect 4), true, (·.collect.error.isNone), ["collect.busy", "spendingInFlight"])
   -- an earlier collection run's failure: dropped, though the spend it held is free again
-  , (.multisig (.collect 3), false, (·.collect.error.isNone), ["spendingInFlight"]) ]
+  , (.multisig (.collect 3), false, (·.collect.error.isNone), ["spendingInFlight"])
+  , (.locks, false, (·.lockForm.error == boom), ["lockForm.creating", "lockForm.finding", "lockForm.reviewing", "lockForm.starting"])
+  , (.locks, true, (·.lockForm.error.isNone), ["lockForm.creating", "lockForm.finding", "lockForm.reviewing", "lockForm.starting"]) ]
 
 /-- #48: each failure reaches the screen that asked and clears that screen's busy flags, through `onHost`
 as `perform` posts it; the screens then show it. -/
@@ -3589,6 +3594,112 @@ def pureHelperEdgeCases : IO Unit := do
      WinnowApp.E2E.swiftInt? "-9223372036854775808" == some (-9223372036854775808) &&
      WinnowApp.E2E.swiftInt? "-9223372036854775809" == none)
 
+/-! ### Quantum-safe locks: the two screens (`WinnowApp/Locks.lean`) -/
+
+/-- The locks' screens over a model alone: what each phase of a lock shows and offers, the commands each
+tap asks of the backend, and what its answers and failures do. -/
+def lockScreens : IO Unit := do
+  let levels : List LockLevel := [{ bits := 64, logTries := 1579, typicalSeconds := some 1 },
+    { bits := 72, logTries := 2379, typicalSeconds := some 4 }, { bits := 80, logTries := 3179, typicalSeconds := some 660 }]
+  let lock (id : String) (phase : LockPhase) : LockInfo :=
+    { id, level := 64, phase, address := if phase == .checking then "" else "bcrt1qlock", minimumAmount := 11_060 }
+  let paid (id : String) (phase : LockPhase) : LockInfo := { lock id phase with amount := 200_000, confirmations := 1, neededConfirmations := 1 }
+  let overview (locks : List LockInfo) : LocksOverview := { available := true, levels, locks, rate := some 6_000_000 }
+  let base := readyModel "w"
+  -- Settings → Security has the row where locks are offered
+  let settings := { base with routes := [.settings] }
+  check "locks: Settings → Security has the row on regtest" (contains (rendered settings) "Quantum-safe locks")
+  check "locks: and not on mainnet" (!contains (rendered { settings with settings := { network := .mainnet } }) "Quantum-safe locks")
+  -- the list
+  let (m, cs) := step (.lock .openLocks) settings
+  check "locks: the row opens the list and asks for the locks" (m.routes == [.settings, .locks] && (match cs with | [.locksOverview 0] => true | _ => false))
+  let (m, _) := onHost (.locks 0 (overview [])) m
+  check "locks: no lock yet, three levels, level 80 chosen and its search about 11 minutes here"
+    (contains (rendered m) "None yet." && contains (rendered m) "about 11 minutes" && m.lockForm.level == 80)
+  let (m64, _) := step (.lock (.setLevel 64)) m
+  check "locks: another level shows its own search" (contains (rendered m64) "about a second" && m64.lockForm.level == 64)
+  let (making, cs) := step (.lock .create) m64
+  check "locks: Make a lock asks for one of the level chosen, once"
+    (making.lockForm.creating && (match cs with | [.createLock 0 64] => true | _ => false) && (step (.lock .create) making).2.isEmpty)
+  let (made, cs) := onHost (.lockCreated 0 "aa") making
+  check "locks: made, its page opens and a pass begins" (made.routes.getLast? == some (.lock "aa") && !made.lockForm.creating &&
+    (match cs with | [.locksOverview 0, .syncNow 0] => true | _ => false))
+  let (finding, cs) := step (.lock .find) m
+  check "locks: looking for locks made elsewhere" (finding.lockForm.finding && (match cs with | [.findLocks 0] => true | _ => false))
+  let (found, _) := onHost (.locksFound 0 15) finding
+  check "locks: says the chain is being looked through" (!found.lockForm.finding && contains (rendered found) "Looking through the chain")
+  check "locks: or that there is nothing new to watch" (contains (rendered (onHost (.locksFound 0 0) finding).1) "already being watched")
+  let (failed, _) := onHost (.failed 0 .locks false "This wallet already has 5 locks that were never paid. Use one of them.") making
+  check "locks: a refusal shows on the screen" (!failed.lockForm.creating && contains (rendered failed) "already has 5 locks")
+  check "locks: a cancelled authentication says nothing" ((onHost (.failed 0 .locks true "cancelled") making).1.lockForm.error.isNone)
+  check "locks: a damaged lock file says so and makes nothing"
+    (let damaged := (onHost (.locks 0 { overview [] with notice := some "Winnow found quantum-safe lock data it could not read" }) m).1
+     contains (rendered damaged) "could not read" && (step (.lock .create) damaged).2.length == 1)
+  -- one lock, phase by phase
+  let page (l : LockInfo) : Model := { (onHost (.locks 0 (overview [l])) base).1 with routes := [.settings, .locks, .lock l.id] }
+  check "locks: being looked for, a lock shows no address" (contains (rendered (page (lock "aa" .checking))) "Looking through the chain" && !contains (rendered (page (lock "aa" .checking))) "bcrt1qlock")
+  let fresh := page (lock "aa" .fresh)
+  check "locks: fresh, it shows its address, the least to pay, and Pay from this wallet"
+    (contains (rendered fresh) "bcrt1qlock" && contains (rendered fresh) "11,060 sats" && contains (rendered fresh) "Pay from this wallet")
+  let (paying, cs) := step (.lock .pay) fresh
+  check "locks: Pay from this wallet opens Send with the lock's address" (paying.topSheet == some .send && paying.send.inputs.destination == "bcrt1qlock" &&
+    (match cs with | [.resolveRate ..] => true | _ => false))
+  let inherited := page (paid "aa" .inherited)
+  check "locks: inherited, it explains and offers to take over" (contains (rendered inherited) "did not make" && contains (rendered inherited) "Move it out from this device")
+  let (asked, _) := step (.lock (.askTakeOver "aa")) inherited
+  check "locks: taking over asks first" (asked.confirm == some (.takeOverLock "aa") && contains (rendered asked) "the only device")
+  let (taken, cs) := step (.lock .takeOver) asked
+  check "locks: and then tells the backend" (taken.confirm.isNone && (match cs with | [.takeOverLock 0 "aa"] => true | _ => false))
+  check "locks: a payment not deep enough waits"
+    (contains (rendered (page { paid "aa" .funded with confirmations := 2, neededConfirmations := 6 })) "2 of 6 confirmations")
+  let funded := page (paid "aa" .funded)
+  check "locks: funded, it offers a review at High priority" (contains (rendered funded) "Review the move" && funded.lockForm.priority == 2)
+  let (reviewing, cs) := step (.lock .review) funded
+  check "locks: Review asks the backend for the move at that priority" (reviewing.lockForm.reviewing && (match cs with | [.previewLockMove 0 "aa" 2] => true | _ => false))
+  let move : LockMove := { id := "aa", destination := "bcrt1pwallet", amount := 200_000, fee := 5_365, receives := 194_635,
+                           feeRateMilli := 5_000, level := 64, typicalSeconds := some 1 }
+  let (reviewed, _) := onHost (.lockMoveReviewed 0 move) reviewing
+  check "locks: the review shows the fee, what arrives, where, and that the fee is final"
+    (!reviewed.lockForm.reviewing && contains (rendered reviewed) "194,635 sats" && contains (rendered reviewed) "5,365 sats" &&
+      contains (rendered reviewed) "bcrt1pwallet" && contains (rendered reviewed) "cannot be raised afterwards" && contains (rendered reviewed) "Search and move out")
+  check "locks: another priority drops the review" ((step (.lock (.setPriority 0)) reviewed).1.lockForm.move.isNone)
+  check "locks: a review for another lock's page is dropped" ((onHost (.lockMoveReviewed 0 { move with id := "bb" }) reviewing).1.lockForm.move.isNone)
+  let (starting, cs) := step (.lock .start) reviewed
+  check "locks: Search and move out starts the reviewed move, once"
+    (starting.lockForm.starting && (match cs with | [.startLockMove 0 mv] => mv == move | _ => false) && (step (.lock .start) starting).2.isEmpty)
+  let (started, cs) := onHost (.lockChanged 0 "aa") starting
+  check "locks: started, the review goes and the locks are read again" (!started.lockForm.starting && started.lockForm.move.isNone &&
+    (match cs with | [.locksOverview 0] => true | _ => false))
+  let searching := page { paid "aa" .searching with tried := 1_114_112 }
+  check "locks: searching, it shows the tries, what a search takes, and Stop" (contains (rendered searching) "1,114,112" &&
+    contains (rendered searching) "no finish line" && contains (rendered searching) "Stop the search")
+  check "locks: Stop the search tells the backend" (match (step (.lock .cancel) searching).2 with | [.cancelLockMove 0 "aa"] => true | _ => false)
+  let interrupted := page { paid "aa" .funded with interrupted := true, tried := 196_608 }
+  check "locks: interrupted, it offers to continue or to forget the search"
+    (contains (rendered interrupted) "interrupted after 196,608 tries" && contains (rendered interrupted) "Review and continue" &&
+      contains (rendered interrupted) "Forget the search")
+  let resumed := (onHost (.lockMoveReviewed 0 { move with resumes := true }) (step (.lock .review) interrupted).1).1
+  check "locks: its review says the search goes on, for the fee chosen then" (contains (rendered resumed) "Continue the search" && contains (rendered resumed) "fee chosen then")
+  let signed := page { paid "aa" .signed with spendTxid := "ab12", receives := 194_635 }
+  check "locks: signed, it shows the spend, says it is final, and offers only to announce it again"
+    (contains (rendered signed) "ab12" && contains (rendered signed) "the only spend this lock will ever have" && contains (rendered signed) "Announce again" &&
+      !contains (rendered signed) "Review the move")
+  check "locks: Announce again tells the backend" (match (step (.lock .announce) signed).2 with | [.announceLock 0 "aa"] => true | _ => false)
+  check "locks: spent, it is used up" (contains (rendered (page { paid "aa" .spent with spendTxid := "ab12" })) "used up")
+  check "locks: spent elsewhere, it says another device did it" (contains (rendered (page { paid "aa" .spentElsewhere with spendTxid := "cd34" })) "did not sign")
+  check "locks: a search that failed says why" (contains (rendered (page { paid "aa" .funded with failure := some "The spend could not be saved, so it was not announced" })) "could not be saved")
+  check "locks: later payments are pointed out" (contains (rendered (page { paid "aa" .funded with laterPayments := 2 })) "2 more times")
+  -- leaving, and another wallet
+  check "locks: Back leaves the page and its review" (let (left, _) := step (.lock .pop) reviewed; left.routes == [.settings, .locks] && left.lockForm.move.isNone)
+  let (switched, _) := funded.switchNetwork .mainnet
+  check "locks: another network's wallet starts with none" (switched.locks.locks.isEmpty && (onHost (.locks 0 (overview [paid "aa" .funded])) switched).1.locks.locks.isEmpty)
+  let home := (onHost (.locks 0 (overview [paid "aa" .funded, paid "bb" .spent])) base).1
+  check "locks: the home says what the locks hold, apart from the balance, and nothing with no coin in a lock"
+    (contains (rendered home) "and 200,000 sats in quantum-safe locks" && !contains (rendered (onHost (.locks 0 (overview [lock "aa" .fresh])) base).1) "in quantum-safe locks")
+  check "locks: the home row's summary is what the locks hold" (locksSummary (overview [paid "aa" .funded, paid "bb" .spent]) == "200,000 sats" && locksSummary (overview []) == "")
+  check "locks: how long, in words" ([1, 45, 150, 660, 7_200, 400_000].map durationText ==
+    ["about a second", "about 45 seconds", "about 3 minutes", "about 11 minutes", "about 2 hours", "about 5 days"])
+
 def main : IO UInt32 := runMain "records-test" do
   let root ← IO.FS.createTempDir
   IO.println s!"records-test in {root}"
@@ -3605,6 +3716,7 @@ def main : IO UInt32 := runMain "records-test" do
   bundleVersion
   peerGatewayModel
   homeWarnings
+  lockScreens
   syncBookkeepingScreens
   backgroundRuns
   backgroundTaskCommands

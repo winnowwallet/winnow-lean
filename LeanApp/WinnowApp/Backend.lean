@@ -187,6 +187,30 @@ in hand, onboarding finished; the wallet's id. No phrase checklist: the words ar
   scanLedgers : IO (List NearbyLedger) := pure []
   /-- Ask for Bluetooth (`ble.state`: iOS asks the person the first time). -/
   askBluetooth : IO Unit := pure ()
+  -- Quantum-safe locks (Settings → Security; `Real/Pqsb.lean`). A lock is named by its id.
+  /-- The open wallet's locks, the levels a lock can be made at, and what a search takes here. -/
+  locksOverview : IO LocksOverview := pure {}
+  /-- Measures, once, how many tries a second this device's search makes: asked for when the locks' screens
+  open, so that a wallet that never looks at them never spends the third of a second. -/
+  measureLockSearch : IO Unit := pure ()
+  /-- After device authentication: a new lock of `level` (64, 72 or 80), made from the wallet's key; its id.
+  Its address is shown once the chain has been looked through for it. -/
+  createLock : (level : Nat) → IO String := fun _ => notPorted "Quantum-safe locks"
+  /-- After device authentication: the locks this wallet's key gives are looked for on the chain, so that one
+  made and paid on another device is found; how many scripts are newly watched. -/
+  findLocks : IO Nat := notPorted "Quantum-safe locks"
+  /-- The person's word that no other device will spend this lock: an inherited lock becomes this device's. -/
+  takeOverLock : (id : String) → IO Unit := fun _ => notPorted "Quantum-safe locks"
+  /-- The move of a lock's coin to this wallet at a fee priority (or a rate in thousandths of sat/vB). -/
+  previewLockMove : (id : String) → (priority : Nat) → (overrideMilli : Option Nat) → IO LockMove :=
+    fun _ _ _ => notPorted "Quantum-safe locks"
+  /-- After device authentication: the search for the reviewed move's spend begins on this device's threads.
+  When it finds the spend, the spend is signed, checked, kept, and only then announced. -/
+  startLockMove : LockMove → IO Unit := fun _ => notPorted "Quantum-safe locks"
+  /-- Stops a search. Nothing was signed, so nothing was shown: the lock can be moved out later, at any fee. -/
+  cancelLockMove : (id : String) → IO Unit := fun _ => notPorted "Quantum-safe locks"
+  /-- Announces a signed spend again, byte for byte. -/
+  announceLock : (id : String) → IO Unit := fun _ => notPorted "Quantum-safe locks"
   /-- The person has just authenticated, and the Keychain's reads of the wallet's secret are allowed for the
   action that follows: what has waited for that is done first (a restored wallet's search for cards that has
   no search key keeps one). Never why the action fails. -/

@@ -21,11 +21,11 @@ open Wire
 /-- SIGHASH_ALL, as the byte after a signature and the four bytes the digest ends with. -/
 def hashTypeAll : UInt8 := 0x01
 
-/-- The digest a signature on input `index` of `tx` is made over when it commits to every input and output
-(SIGHASH_ALL), for a coin of `amount` locked to `scriptCode`; `none` for an input the transaction does not
-have. For P2WSH the script code is the witness script (one without OP_CODESEPARATOR, as every script this
-wallet signs for is). -/
-def sighashAll (tx : Transaction) (index : Nat) (scriptCode : ByteArray) (amount : Int64) : Option ByteArray := do
+/-- What `sighashAll` is the double SHA-256 of, for a coin of `amount` locked to `scriptCode`; `none` for an
+input the transaction does not have. Its last eight bytes are the locktime and the hash type, four each, and
+nothing before them depends on the locktime: a signer that tries one locktime after another hashes the rest
+once (`Winnow/Pqsb/Search.lean`). -/
+def preimageAll (tx : Transaction) (index : Nat) (scriptCode : ByteArray) (amount : Int64) : Option ByteArray := do
   let input ← tx.inputs[index]?
   let prevouts := tx.inputs.foldl (fun d i => appendUInt32 (d ++ i.previousOutput.txid) i.previousOutput.vout) .empty
   let sequences := tx.inputs.foldl (fun d i => appendUInt32 d i.sequence) .empty
@@ -34,7 +34,15 @@ def sighashAll (tx : Transaction) (index : Nat) (scriptCode : ByteArray) (amount
   let m := appendUInt32 (m ++ input.previousOutput.txid) input.previousOutput.vout
   let m := appendInt64 (appendVarData m scriptCode) amount
   let m := appendUInt32 m input.sequence ++ sha256d outputs
-  return sha256d (appendUInt32 (appendUInt32 m tx.locktime) hashTypeAll.toUInt32)
+  return appendUInt32 (appendUInt32 m tx.locktime) hashTypeAll.toUInt32
+
+/-- The digest a signature on input `index` of `tx` is made over when it commits to every input and output
+(SIGHASH_ALL), for a coin of `amount` locked to `scriptCode`; `none` for an input the transaction does not
+have. For P2WSH the script code is the witness script, or what of it follows the last OP_CODESEPARATOR that
+ran: a multisig account's script has none, and a PQSB lock's has one for each of its positions
+(`Winnow/Pqsb`). -/
+def sighashAll (tx : Transaction) (index : Nat) (scriptCode : ByteArray) (amount : Int64) : Option ByteArray :=
+  (preimageAll tx index scriptCode amount).map sha256d
 
 end SighashBIP143
 end Winnow

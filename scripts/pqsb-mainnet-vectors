@@ -1,0 +1,88 @@
+#!/usr/bin/env python3
+"""Writes Lean/Vectors/pqsb-mainnet-spends.json: the two mainnet spends of a PQSB lock with pins (Practical
+Quantum Safe Bitcoin, Espresso Systems, 2026-12-04; 9 positions, 79 commitments, 4 pins), one at level 80 and
+one at level 88, each with the transaction that paid the lock. pqsb-test rebuilds each script byte for byte,
+runs each spend through `Winnow.Pqsb.Interpreter` and holds `Winnow.Pqsb.Verify` to them.
+
+Reads them from a public Esplora server and trusts it for nothing: each transaction must hash to its txid here,
+the spend's one input must name the funding output, and pqsb-test checks both again along with the script hash.
+
+  scripts/pqsb-mainnet-vectors            (from the repository root)
+"""
+import hashlib, json, sys, time, urllib.request
+from pathlib import Path
+
+API = "https://blockstream.info/api"
+OUT = Path(__file__).resolve().parent.parent / "Lean/Vectors/pqsb-mainnet-spends.json"
+
+SPENDS = [
+    {"level": 80,
+     "funding": "cd9c1c7087529773d8865fc0fe6222bfcfbb752bcb699d4417671b3dfe0f8c34", "vout": 2,
+     "spend": "3a237ee5f8c07b72d1b38d5dc213833016e1eb6d13da2702f80dd3b96d390bc9"},
+    {"level": 88,
+     "funding": "0f48e4ae9a71dc1848fe33c69057a09d33b640bb22e38e91bcf74565cc14266a", "vout": 11,
+     "spend": "fa160ab0659890d7d6945f63fd84448b074f1592d476b4fed931254778cd57b4"},
+]
+
+
+def get(path):
+    for attempt in range(6):
+        try:
+            with urllib.request.urlopen(urllib.request.Request(f"{API}{path}", headers={"User-Agent": "pqsb-vectors"}), timeout=30) as r:
+                return r.read().decode().strip()
+        except Exception:
+            if attempt == 5:
+                raise
+            time.sleep(2 ** attempt)
+
+
+def compact(raw, at):
+    tag = raw[at]
+    if tag < 0xfd:
+        return tag, at + 1
+    width = {0xfd: 2, 0xfe: 4, 0xff: 8}[tag]
+    return int.from_bytes(raw[at + 1:at + 1 + width], "little"), at + 1 + width
+
+
+def without_witness(raw):
+    """The serialization a txid is the hash of, and the inputs' outpoints."""
+    segwit = raw[4] == 0 and raw[5] == 1
+    at = 6 if segwit else 4
+    start = at
+    count, at = compact(raw, at)
+    outpoints = []
+    for _ in range(count):
+        outpoints.append((raw[at:at + 32][::-1].hex(), int.from_bytes(raw[at + 32:at + 36], "little")))
+        size, at = compact(raw, at + 36)
+        at += size + 4
+    outputs, at = compact(raw, at)
+    for _ in range(outputs):
+        size, at = compact(raw, at + 8)
+        at += size
+    return raw[:4] + raw[start:at] + raw[-4:], outpoints
+
+
+def checked(txid):
+    raw = bytes.fromhex(get(f"/tx/{txid}/hex"))
+    legacy, outpoints = without_witness(raw)
+    if hashlib.sha256(hashlib.sha256(legacy).digest()).digest()[::-1].hex() != txid:
+        sys.exit(f"{txid}: the transaction does not hash to its txid")
+    time.sleep(0.2)
+    return raw, outpoints
+
+
+def main():
+    rows = []
+    for s in SPENDS:
+        funding, _ = checked(s["funding"])
+        spend, outpoints = checked(s["spend"])
+        if outpoints != [(s["funding"], s["vout"])]:
+            sys.exit(f"{s['spend']}: spends {outpoints}, not the lock")
+        rows.append({"level": s["level"], "fundingTxid": s["funding"], "vout": s["vout"],
+                     "spendTxid": s["spend"], "funding": funding.hex(), "spend": spend.hex()})
+    body = ",\n".join("  " + json.dumps(r, separators=(",", ":")) for r in rows)
+    OUT.write_text('{"source":"mainnet transactions, scripts/pqsb-mainnet-vectors",\n"spends":[\n' + body + "\n]}\n")
+    print(f"{len(rows)} spends")
+
+
+main()

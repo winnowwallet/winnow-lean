@@ -469,6 +469,8 @@ def importDecoded (env : Env) (n : WinnowApp.Network) (dir : String) (bundle : I
   adopt env w dir false
   env.hooks.multisigRestore (bundle.vaults.getD #[])
   env.hooks.signerMerge (bundle.signers.getD #[])
+  -- the backup's locks meet the ones this wallet already had here: a signed spend is never forgotten
+  env.hooks.locksRestore bundle.locks
   try
     afterCommit w.id
     buildStackIfNeeded env
@@ -520,8 +522,8 @@ def exportBundle (env : Env) (includeMnemonic : Bool) : IO String := do
   let b ← runWM (w.exportBundle includeMnemonic)
   let accounts ← env.hooks.multisigBackup
   let signers ← env.hooks.signerBackup
-  let b := { b with vaults := if accounts.isEmpty then none else some accounts,
-                    signers := if signers.isEmpty then none else some signers }
+  let b := ({ b with vaults := if accounts.isEmpty then none else some accounts,
+                     signers := if signers.isEmpty then none else some signers } : ImportBundle).withLocks (← env.hooks.locksBackup)
   let serialized := b.serialized
   env.journal "wallet.exported" (bundleFields b)
   return serialized

@@ -1,5 +1,6 @@
 import WinnowApp.Backup
 import WinnowApp.Signers
+import WinnowApp.Locks
 import WinnowApp.Protect
 import WinnowApp.Ids
 
@@ -241,9 +242,13 @@ def securitySection (m : Model) : H :=
   .section "Security" (s!"Pair a Ledger once, and save the keys other people send; multisig accounts are built from them." ++
       (if totalBalance m < hardwareWalletThresholdSats then "" else
         if m.multisig.ledgers.isEmpty then " This balance is more than a phone should hold alone." else ""))
-    [ settingsRow Ids.signersButton "Hardware wallets and keys" "person.2" (signersSummary m.multisig) (.signer .openSigners)
-    , settingsRow Ids.multisigAccountsButton "Multisig accounts" "person.3" (if count == 0 then "" else s!"{count}")
-        (.home .openMultisigAccounts) ]
+    ([ settingsRow Ids.signersButton "Hardware wallets and keys" "person.2" (signersSummary m.multisig) (.signer .openSigners)
+     , settingsRow Ids.multisigAccountsButton "Multisig accounts" "person.3" (if count == 0 then "" else s!"{count}")
+         (.home .openMultisigAccounts) ] ++
+     -- on the networks that offer them
+     (if m.settings.network.offersLocks then
+        [settingsRow Ids.locksButton "Quantum-safe locks" "lock.shield" (locksSummary m.locks) (.lock .openLocks)]
+      else []))
 
 /-- The profiles kept on this device for the network, the open one marked, the others opened by a tap; a
 name for the open one, and a way to add one more. -/

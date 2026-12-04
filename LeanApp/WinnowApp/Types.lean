@@ -358,6 +358,8 @@ inductive FailTarget where
   | settings (t : SettingsFail)
   | people (t : PeopleFail)
   | multisig (t : MultisigFail)
+  /-- The quantum-safe locks' screens. -/
+  | locks
   deriving Repr, BEq, Inhabited
 
 /-- AppModel's `SyncPhase`. -/
@@ -662,6 +664,101 @@ structure MultisigPSBT where
   output : Option String
   screen : Option MultisigScreen
   reviewError : Option String := none
+  deriving Repr, Inhabited, BEq
+
+/-! ## Quantum-safe locks (Settings → Security; `Real/Pqsb.lean`, `docs/quantum-safe-locks.md`) -/
+
+/-- Whether quantum-safe locks are offered on a network: the test networks only, in this version. -/
+def Network.offersLocks : Network → Bool
+  | .mainnet => false
+  | .signet | .regtest => true
+
+/-- Where a lock is, as the screens tell it apart. -/
+inductive LockPhase where
+  /-- Being looked for on the chain: its address is not shown yet. -/
+  | checking
+  /-- Looked for and never paid: the address is shown, to be paid once. -/
+  | fresh
+  /-- Paid, by a payment this device made or after the person took it over. -/
+  | funded
+  /-- Paid by a payment this device did not make: spending it waits for the person's word. -/
+  | inherited
+  /-- The search for its spend is running. -/
+  | searching
+  /-- The spend is signed and kept: it can only be announced again. -/
+  | signed
+  /-- A block has the spend. -/
+  | spent
+  /-- A block spent the coin with another transaction. -/
+  | spentElsewhere
+  deriving Repr, Inhabited, BEq
+
+/-- A lock as the screens show it. -/
+structure LockInfo where
+  id : String
+  level : Nat
+  phase : LockPhase
+  /-- The address to pay; empty until the lock has been looked for. -/
+  address : String := ""
+  /-- The coin's amount; 0 with no coin. -/
+  amount : Int := 0
+  /-- Blocks on the coin's payment, and how many it needs before it is moved out. -/
+  confirmations : Nat := 0
+  neededConfirmations : Nat := 6
+  /-- Payments after the first, which this version does not spend. -/
+  laterPayments : Nat := 0
+  /-- The least the lock should be paid to be moved out at today's fees. -/
+  minimumAmount : Int := 0
+  /-- The transactions tried by a search, running or interrupted. -/
+  tried : Nat := 0
+  /-- A search was interrupted and can be taken up again. -/
+  interrupted : Bool := false
+  /-- How a search that ended without a spend ended. -/
+  failure : Option String := none
+  /-- The spend's identifier (display hex), once signed. -/
+  spendTxid : String := ""
+  /-- What the spend pays this wallet, once signed or while searched for. -/
+  receives : Int := 0
+  deriving Repr, Inhabited, BEq
+
+/-- A level a lock can be made at, with what its search takes on this device. -/
+structure LockLevel where
+  bits : Nat
+  /-- The tries a search takes on average, as a power of two times a hundred. -/
+  logTries : Nat
+  /-- Seconds a search takes on average at the rate measured here; none before it is measured. -/
+  typicalSeconds : Option Nat := none
+  deriving Repr, Inhabited, BEq
+
+structure LocksOverview where
+  /-- Whether the open wallet's network offers locks. -/
+  available : Bool := false
+  locks : List LockInfo := []
+  levels : List LockLevel := []
+  /-- The lock file could not be read. -/
+  notice : Option String := none
+  /-- Tries a second measured on this device; none before it is measured. -/
+  rate : Option Nat := none
+  deriving Repr, Inhabited, BEq
+
+/-- The coins the wallet's locks hold. -/
+def LocksOverview.locked (o : LocksOverview) : Int :=
+  o.locks.foldl (fun sum l => if l.phase == .spent || l.phase == .spentElsewhere then sum else sum + l.amount) 0
+
+/-- A lock's move out as reviewed: the whole coin to an address of this wallet, less a fee that cannot be
+raised afterwards. -/
+structure LockMove where
+  id : String
+  /-- The address of this wallet the coin moves to. -/
+  destination : String
+  amount : Int
+  fee : Int
+  receives : Int
+  feeRateMilli : Nat
+  level : Nat
+  typicalSeconds : Option Nat := none
+  /-- A search interrupted earlier is taken up again, with the fee chosen then. -/
+  resumes : Bool := false
   deriving Repr, Inhabited, BEq
 
 end WinnowApp

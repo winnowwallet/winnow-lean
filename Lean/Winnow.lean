@@ -7,5 +7,6 @@ import Winnow.Net
 import Winnow.Wallet
 import Winnow.IO
 import Winnow.Ledger
+import Winnow.Pqsb
 import Winnow.Text.UTF8
 import Winnow.Text.Json

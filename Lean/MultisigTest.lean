@@ -1452,7 +1452,7 @@ def cardsInABackup : TM Unit := do
     (match ImportBundle.decode { decoded with version := 3 }.serialized with
      | .error (.wallet (.invalidBundle "a version 3 bundle cannot carry a card's spend key")) => true | _ => false)
   check "card backup: a version this build does not know is refused"
-    ((← imports { decoded with version := 5 }).toOption.isNone)
+    ((← imports { decoded with version := 6 }).toOption.isNone)
   -- without the phrase the address and the cards are claims: they are watched, and signing holds the address
   -- to the key
   let ordinary := decoded.utxos.filter (·.card.isNone)

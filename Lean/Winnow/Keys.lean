@@ -8,4 +8,5 @@ import Winnow.Keys.KeyStore
 import Winnow.Keys.Taproot
 import Winnow.Keys.SilentPayments
 import Winnow.Keys.SilentPaymentPairing
+import Winnow.Keys.PqsbKeys
 import Winnow.Keys.Unicode

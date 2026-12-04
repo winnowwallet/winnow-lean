@@ -67,6 +67,11 @@ args = ["2000"]
 fast = true
 
 [[suite]]
+name = "pqsb-test"
+package = "lean"
+fast = true
+
+[[suite]]
 name = "fuzz"
 package = "lean"
 args = ["--iterations", "10000", "--seed", "0x77696e6e6f77"]

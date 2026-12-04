@@ -500,12 +500,14 @@ def Backend.realWithCloud (deps : Real.Deps) (ledger : IO Real.LedgerSession := 
     if let some a ← appRef.get then a.walletChanged } }
   let host ← Real.RecordsHost.new deps.keyStore deps.journal
   let multisig ← Real.MultisigApp.new (RecordsReal.StoreKeyVault.ofKeyStore deps.keyStore) ledger
-  let env ← Real.Env.new { deps with hooks := multisig.allHooks host.hooks |> fun h =>
+  let locks ← Real.PqsbApp.new (RecordsReal.StoreKeyVault.ofKeyStore deps.keyStore)
+  let env ← Real.Env.new { deps with hooks := locks.hooks (multisig.allHooks host.hooks) |> fun h =>
     { h with walletChanged := deps.hooks.walletChanged
              headStart := do if let some a ← appRef.get then a.follow.headStart } }
   multisig.env.set (some env)
+  locks.env.set (some env)
   let ctx := host.ctx env
-  let base := multisig.install env (ctx.install env.backend)
+  let base := locks.install env (multisig.install env (ctx.install env.backend))
   let base := { base with records := host.withStore {} fun _ => ctx.records }
   let follow ← Real.SyncApp.new controller env multisig allows devicesIntervalMs
   let app ← Real.CloudApp.new controller env host multisig follow allows authenticate

@@ -124,12 +124,25 @@ and its payments are found by the same scan; the
 sent ([`Keys/SilentPayments.lean`](../Lean/Winnow/Keys/SilentPayments.lean)),
 not received.
 
+On Signet the wallet also makes quantum-safe locks, PQSB's P2WSH lock with pins
+([`Pqsb/`](../Lean/Winnow/Pqsb.lean): the script, an interpreter that runs a spend
+before it is kept, and the signer's search; secrets from the account key,
+[`Keys/PqsbKeys.lean`](../Lean/Winnow/Keys/PqsbKeys.lean)). A lock is more watched
+scripts too, layered over the accounts' hooks
+([`Real/Pqsb.lean`](../LeanApp/WinnowApp/Real/Pqsb.lean)), and its record
+([`Wallet/PqsbLock.lean`](../Lean/Winnow/Wallet/PqsbLock.lean)) is a sealed file of
+its own, named for the wallet and kept when the wallet's other files go
+([`Real/PqsbStore.lean`](../LeanApp/WinnowApp/Real/PqsbStore.lean)): a lock can be
+signed once, so its record must not be forgotten. The
+[design](quantum-safe-locks.md) has the rules and what was checked.
+
 ## Backup
 
 A backup file is the import bundle
 ([`ImportBundle.lean`](../Lean/Winnow/Wallet/ImportBundle.lean)), with the
-multisig accounts and signer list the app adds
-([`Real/Wallet.lean`](../LeanApp/WinnowApp/Real/Wallet.lean)). The iCloud copy
+multisig accounts, signer list and quantum-safe lock records the app adds
+([`Real/Wallet.lean`](../LeanApp/WinnowApp/Real/Wallet.lean)); a file with a lock
+in it is version 5, which a build from before locks refuses. The iCloud copy
 is that bundle in two AES-256-GCM boxes under a random wrapping key
 ([`CloudWalletBackup.lean`](../Lean/Winnow/Wallet/CloudWalletBackup.lean)).
 [`Real/CloudBackup.lean`](../LeanApp/WinnowApp/Real/CloudBackup.lean) writes it

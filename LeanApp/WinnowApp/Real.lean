@@ -25,6 +25,7 @@ import WinnowApp.Real.CloudApp
 | `Real/Assemble.lean` | the core fields of the `Backend` record |
 | `Real/Records*.lean` | people and labels (PeopleStore, ReceiveAddressLabelStore, AppModel) |
 | `Real/Full.lean` | `Backend.realWithMultisig`: both halves joined through `Hooks` |
+| `Real/PqsbStore.lean`, `Real/Pqsb.lean` | not AppModel's: quantum-safe locks, a layer over the accounts' hooks (`docs/quantum-safe-locks.md`) |
 | `Real/CloudBackup.lean` | the iCloud backup's controller, CloudKit store and iCloud Keychain keys (CloudBackupController.swift, ICloudBackupStore.swift) |
 | `Real/CloudApp.lean` | AppModel's iCloud flows: preparation, updates, restore; `Backend.realWithCloud` |
 

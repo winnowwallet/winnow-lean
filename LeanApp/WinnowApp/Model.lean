@@ -84,6 +84,9 @@ inductive Route where
   | signerKeysAdd
   | multisigAccount (id : String)
   | multisigPSBT (id : String)
+  /-- Settings → Security → Quantum-safe locks, and one lock. -/
+  | locks
+  | lock (id : String)
   deriving Repr, BEq, Inhabited
 
 /-- A warning the home shows as one short line, explained in an alert when tapped. -/
@@ -114,6 +117,8 @@ inductive Confirm where
   | discardDraft (id : String)
   /-- The payment screen's "Give up on this payment?". -/
   | abandonSpend (id txid : String)
+  /-- A lock paid by a payment this device did not make: "Is this the only device that will move it?". -/
+  | takeOverLock (id : String)
   deriving Repr, BEq, Inhabited
 
 /-- Which clipboard policy a copy uses (`ClipboardPolicy`). -/
@@ -437,6 +442,23 @@ structure SignerDetailForm where
   error : Option String := none
   deriving Repr, Inhabited
 
+/-- The quantum-safe locks' screens: the level a new lock is made at, what is under way, the move of the
+lock on screen as last reviewed, and why the last thing asked was refused. -/
+structure LockForm where
+  /-- The level of the next lock, in bits. -/
+  level : Nat := 80
+  creating : Bool := false
+  finding : Bool := false
+  /-- How many scripts the last look for locks added to the watch. -/
+  found : Option Nat := none
+  /-- The fee priority of a move (Send's: 0 low, 1 normal, 2 high). A move's fee cannot be raised later. -/
+  priority : Nat := 2
+  reviewing : Bool := false
+  move : Option LockMove := none
+  starting : Bool := false
+  error : Option String := none
+  deriving Repr, Inhabited
+
 /-- LedgerVerifyAddressButton's state, for the account and receive index it checks. -/
 structure LedgerVerify where
   id : String := ""
@@ -631,6 +653,9 @@ structure Model where
   ledgerPair : LedgerPairForm := {}
   signerKeys : SignerKeysForm := {}
   signerDetail : SignerDetailForm := {}
+  /-- Quantum-safe locks, as the backend last reported them. -/
+  locks : LocksOverview := {}
+  lockForm : LockForm := {}
   ledgerVerify : LedgerVerify := {}
   /-- LedgerRegisterButton: the account being registered, and the last failure per account. -/
   ledgerRegistering : Option String := none
@@ -758,6 +783,13 @@ inductive Host where
   | signerSaved (gen : Nat) (id : String)
   | signerRenamed (gen : Nat) (id : String)
   | signerRemoved (gen : Nat) (id : String)
+  /-- The wallet's quantum-safe locks, read again. -/
+  | locks (gen : Nat) (o : LocksOverview)
+  | lockCreated (gen : Nat) (id : String)
+  | locksFound (gen : Nat) (added : Nat)
+  | lockMoveReviewed (gen : Nat) (move : LockMove)
+  /-- A lock's search began or was stopped, its spend was announced again, or it was taken over. -/
+  | lockChanged (gen : Nat) (id : String)
   | ledgerAddressShown (gen : Nat) (id : String) (index : Nat) (r : Except String String)
   | pasted (target : PasteTarget) (text : String)
   | copiedExpired (key : String)
@@ -1013,6 +1045,30 @@ inductive CloudMsg where
   | checkAgain
   deriving Inhabited
 
+/-- Settings → Security → Quantum-safe locks. -/
+inductive LockMsg where
+  | openLocks
+  | openLock (id : String)
+  | pop
+  | setLevel (bits : Nat)
+  /-- After device authentication: a new lock of the chosen level. -/
+  | create
+  /-- After device authentication: look for locks made on another device. -/
+  | find
+  /-- "Pay from this wallet": Send, with the lock's address filled in. -/
+  | pay
+  | askTakeOver (id : String)
+  | takeOver
+  | setPriority (i : Nat)
+  /-- Review the move of the lock on screen at the chosen priority. -/
+  | review
+  | dropReview
+  /-- After device authentication: search for the reviewed move's spend. -/
+  | start
+  | cancel
+  | announce
+  deriving Inhabited
+
 inductive Msg where
   | createWallet
   /-- Face ID once, for the records' keys an earlier build locked behind it (`Status.recordsLocked`). -/
@@ -1043,6 +1099,7 @@ inductive Msg where
   | people (m : PeopleMsg)
   | multisig (m : MultisigMsg)
   | signer (m : SignerMsg)
+  | lock (m : LockMsg)
   | cloud (m : CloudMsg)
   | ledgerCard (m : LedgerCardMsg)
   | host (h : Host)
@@ -1139,6 +1196,18 @@ inductive Cmd where
   | discardDraft (gen epoch : Nat) (id : String)
   | rebroadcastSpend (gen : Nat) (id txid : String)
   | abandonSpend (gen : Nat) (id txid : String)
+  /-- Quantum-safe locks (`Backend.locksOverview` and the fields after it). -/
+  | locksOverview (gen : Nat)
+  /-- After device authentication ("Make a quantum-safe lock"). -/
+  | createLock (gen : Nat) (level : Nat)
+  /-- After device authentication ("Look for this wallet's quantum-safe locks"). -/
+  | findLocks (gen : Nat)
+  | takeOverLock (gen : Nat) (id : String)
+  | previewLockMove (gen : Nat) (id : String) (priority : Nat)
+  /-- After device authentication ("Move this lock's coins to your wallet"). -/
+  | startLockMove (gen : Nat) (move : LockMove)
+  | cancelLockMove (gen : Nat) (id : String)
+  | announceLock (gen : Nat) (id : String)
   /-- `e2e?.journal(name, fields:)` for what happens in the Model (test mode only; nothing otherwise). -/
   | journal (name : String) (fields : List (String × String))
   /-- Ask the shell whether Background App Refresh is on (`bgtask.refreshStatus`). -/

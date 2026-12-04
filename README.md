@@ -15,8 +15,9 @@ shell; the curve arithmetic behind every key and signature is one secp256k1,
 
 > **Port status.** The Lean port follows upstream through 0.8.21
 > (winnowwallet/winnow#259, with #256) and adds what upstream does not have:
-> SegWit v0 multisig accounts, a card for one person, and one secp256k1
-> implementation proved against the curve as specified. The sections below
+> SegWit v0 multisig accounts, a card for one person, one secp256k1
+> implementation proved against the curve as specified, and, on Signet only,
+> quantum-safe locks. The sections below
 > describe this version (0.9.x); [PORT.md](PORT.md) lists what the Lean code has
 > reached and how each part is verified.
 
@@ -62,6 +63,14 @@ extended keys like this phone's. Winnow shows its addresses, finds its coins, an
 checks and signs a PSBT pasted from whoever builds its payments, then broadcasts
 once enough signatures verify. It builds no payment from such an account itself,
 and a Ledger cannot sign for one from Winnow.
+On Signet, Settings → Security → Quantum-safe locks makes a PQSB lock (*Practical
+Quantum Safe Bitcoin*, Espresso Systems, 2026-12-04): a P2WSH address whose coins are
+moved out by showing secrets that only hashes commit to, found by a search this
+device does, so that a forged signature is not enough to take them. A lock is paid
+once and moved out once, whole, to this wallet. The construction is days old and
+unreviewed, which is why it is not offered on mainnet:
+[docs/quantum-safe-locks.md](docs/quantum-safe-locks.md) says what is built, what was
+checked and what is open.
 There are no MuSig2 accounts, cosigner cards or shared-savings screens. A backup carrying a MuSig2
 account from the shared-account Winnow is refused rather than restored without
 those funds.
@@ -124,7 +133,8 @@ device means that device alone can sign for both.
 ## Layout
 
 - `Lean/`: the wallet in Lean 4 (`Winnow/`): keys, transactions, PSBTs, descriptors, k-of-n
-  multisig accounts, silent payments, the Ledger signer, the wallet, compact-filter sync, peers, mempool windows and the broadcaster, over libuv TCP.
+  multisig accounts, silent payments, the Ledger signer, PQSB locks (`Winnow/Pqsb/`: the script, an interpreter
+  for it, and the signer's search), the wallet, compact-filter sync, peers, mempool windows and the broadcaster, over libuv TCP.
   `SecpCt/` is secp256k1 as it runs, the only implementation: field, points, keys, tweaks, BIP340 and ECDSA on
   machine words, doing the same work whatever a secret is. `Secp/` is what it is proved against: the curve as
   specified and signing as the BIPs give it, with bytes, SHA-256 and DER beside them. `WinnowCore.lean` is the core library, the part of `Winnow/` that
@@ -161,7 +171,7 @@ scripts/leancov                              # source-level Lean coverage, McCab
 `build/leancov/`, builds and runs CI's test suites and headless wire journeys in parallel, and prints a strict
 source-level branch coverage, McCabe CRAP, and Cognitive Complexity report alongside `build/leancov/coverage.json`
 and `build/leancov/lcov.info`. It resolves the `leancov` tool from `--leancov-dir`, `$LEANCOV_DIR`, `../leancov`,
-or `PATH`. Use `scripts/leancov --fast` for the 13 non-regtest, non-journey suites, `scripts/leancov <suite ...>`
+or `PATH`. Use `scripts/leancov --fast` for the 14 non-regtest, non-journey suites, `scripts/leancov <suite ...>`
 to re-run specific suites, `scripts/leancov --report [suite ...]` to regenerate reports from existing `.cov`
 profiles, and `scripts/leancov --list` to list all available suites.
 
@@ -272,7 +282,7 @@ goes. Every run is the same, full run:
 
 | job | what |
 |---|---|
-| `lean` | builds `Lean/` and `LeanApp/` (every proof) and the test executables, imports the census list, then runs at the same time: `scripts/check-core`, `scripts/secp-vectors --check`, census-check on that list, the scripts' tests, multisig-test, ledger-test, silent-payment-test, card-keys-test, crypto-test, segwit-test, secpct-test, fuzz, records-test, multisig-app-test, ledger-transport-test, cloud-backup-test, device-sync-test, and `scripts/ci-regtest`'s five suites as five lines, each against its own disposable regtest bitcoind: io-test, backend-test, multisig-differential (9 cases, six of them nested), card-regtest and segwit-regtest; and every journey headless, the twenty (LeanNative's `wire-journey`), with `coverage.json` among the evidence |
+| `lean` | builds `Lean/` and `LeanApp/` (every proof) and the test executables, imports the census list, then runs at the same time: `scripts/check-core`, `scripts/secp-vectors --check`, census-check on that list, the scripts' tests, multisig-test, ledger-test, silent-payment-test, card-keys-test, crypto-test, segwit-test, secpct-test, pqsb-test, fuzz, records-test, multisig-app-test, ledger-transport-test, cloud-backup-test, device-sync-test, and `scripts/ci-regtest`'s six suites as six lines, each against its own disposable regtest bitcoind: io-test, backend-test, multisig-differential (9 cases, six of them nested), card-regtest, segwit-regtest and pqsb-regtest; and every journey headless, the twenty (LeanNative's `wire-journey`), with `coverage.json` among the evidence |
 | `app` (three at once) | the same build and census import; Debug for the simulator, checked for Swift; eighteen of the journeys split across the three, six each (`ui-journey-shards`; `scripts/ui-fixture` as the hooks); the three that fail on purpose, `torOnly`, `peerFailures`, `reorgBackToPending` and the three control journeys run headless only |
 | `media` | once both parts pass, the website's media from their evidence (LeanNative's `journey-media`: one video, the journeys in order) |
 | `release` | the same build and census import; Debug and Release for the simulator and Release for devices, each checked for Swift, and that Release ignores test mode (LeanNative's `test-mode-env`) |

@@ -40,6 +40,18 @@ def checkSequenceVerify : UInt8 := 0xb2
 def greaterThanOrEqual : UInt8 := 0xa2
 /-- OP_1 through OP_16 (0x51…0x60); the Swift original traps outside 1…16. -/
 def n (value : Nat) : UInt8 := 0x50 + value.toUInt8
+
+/-! The opcodes of a PQSB lock's script (`Winnow/Pqsb`), which the Swift original does not have. -/
+def twoDrop : UInt8 := 0x6d
+def over : UInt8 := 0x78
+def pick : UInt8 := 0x79
+def roll : UInt8 := 0x7a
+def size : UInt8 := 0x82
+def equalVerify : UInt8 := 0x88
+def add : UInt8 := 0x93
+def ripemd160 : UInt8 := 0xa6
+def hash160 : UInt8 := 0xa9
+def codeSeparator : UInt8 := 0xab
 end Op
 
 def appendOpcode (s : Script) (opcode : UInt8) : Script := ⟨s.bytes.push opcode⟩
