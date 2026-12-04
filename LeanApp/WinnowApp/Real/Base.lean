@@ -146,6 +146,13 @@ once the chain has the block it names. -/
   signerMerge : Array SignerRecord → IO Unit := fun _ => pure ()
   /-- `signerStore.backup()`. -/
   signerBackup : IO (Array SignerRecord) := pure #[]
+  -- The wallet's quantum-safe locks (`PqsbStore`), which a bundle carries and an import merges into.
+  /-- The open wallet's lock records, for a bundle. -/
+  locksBackup : IO (Array PqsbLockRecord) := pure #[]
+  /-- A bundle's lock records merged into the wallet's own (`PqsbLockRecord.mergeAll`): never written over
+  them. Without the lock layer a bundle that carries locks is refused rather than restored without them. -/
+  locksRestore : Array PqsbLockRecord → IO Unit := fun rs => do
+    unless rs.isEmpty do notPorted "Restoring quantum-safe locks"
   /-- The open wallet changed or went (`adopt`, `destroyWallet`, a network switch): the iCloud backup
   controller lets go of the old one (`cloudBackups.configure(directory: nil, walletID: nil)`). -/
   walletChanged : IO Unit := pure ()

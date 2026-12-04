@@ -5,6 +5,7 @@ import WinnowApp.Backend
 import WinnowApp.Sample
 import WinnowApp.Real
 import WinnowApp.E2E
+import Winnow.Pqsb.Search
 
 /-! The Winnow app in LeanNative native mode: the model and screens (Update, View and the area modules),
 the commands run by `perform` against the `Backend` (the Lean wallet and network) and the shell's
@@ -133,6 +134,18 @@ def loadSettingsNoting : IO (Settings × Bool) := do
 
 def trace (msg : String) : IO Unit := do
   if (← debugBuild.get) && (← IO.getEnv "WINNOW_LEAN_TRACE") == some "1" then IO.eprintln s!"[trace] {msg}"
+
+/-- `WINNOW_PQSB_BENCH=1` (Debug builds only; passed with `SIMCTL_CHILD_` by `simctl launch`): measures the
+PQSB signer's search (`Winnow/Pqsb/Search.lean`) in the app as it is built, on one thread and then on one for
+every core, three seconds each, and writes the tries a second to standard error. It is `pqsb-bench` for the
+device at hand: what a phone prints here says which levels of a lock it can spend in a reasonable time. -/
+def pqsbBench : IO Unit := do
+  unless (← debugBuild.get) && (← IO.getEnv "WINNOW_PQSB_BENCH") == some "1" do return
+  discard <| IO.asTask (prio := .dedicated) do
+    let cores := max 1 (System.Platform.Internal.getHardwareConcurrency ()).toNat
+    for threads in (if cores > 1 then [1, cores] else [1]) do
+      let rate ← Winnow.Pqsb.Search.calibrate threads 3000
+      IO.eprintln s!"[pqsb-bench] {threads} of {cores} threads: {rate.toUInt64} tries a second"
 
 /-- Run `act` in a task and post its answer, or `failed gen target false message`. -/
 def background (fx : Effects Host) (gen : Nat) (target : FailTarget) (act : IO Host) : IO Unit :=
@@ -277,6 +290,7 @@ def bootApp (fx : Effects Host) : IO Unit := discard <| IO.asTask do
   let build := (← IO.wait (← fx.ask "build" Json.null))
   let debug := (build.getObjValAs? Bool "debug").toOption.getD false
   debugBuild.set debug
+  pqsbBench
   let mode ← if debug then resolveE2E else pure none
   let paths := (← IO.wait (← fx.ask "paths" Json.null))
   let support := (paths.getObjValAs? String "support").toOption.getD "."
@@ -390,6 +404,7 @@ def performSync (b : Backend) (fx : Effects Host) (c : Cmd) : IO Unit := do
       background fx g (.wallet .sync) (snapshotMsg g)
       background fx g (.wallet .sync) do return .records g (← b.records)
       background fx g (.multisig .overview) do return .multisig g (← b.multisigOverview)
+      background fx g (.multisig .overview) do return .locks g (← b.locksOverview)
       -- `refresh()` ends by scheduling the iCloud backup's update (and a preparation when due)
       discard <| IO.asTask (try b.cloudTick catch _ => pure ())
   | .records g => background fx g (.wallet .sync) do return .records g (← b.records)
@@ -415,6 +430,7 @@ def performSync (b : Backend) (fx : Effects Host) (c : Cmd) : IO Unit := do
       let token ← watcherToken.modifyGet fun t => (t + 1, t + 1)
       discard <| IO.asTask (prio := .dedicated) do
         let mut lastMultisig : Option MultisigOverview := none
+        let mut lastLocks : Option LocksOverview := none
         let mut idleTicks : Nat := 0
         while (← watcherToken.get) == token do
           try
@@ -436,6 +452,13 @@ def performSync (b : Backend) (fx : Effects Host) (c : Cmd) : IO Unit := do
             if lastMultisig != some o then
               lastMultisig := some o
               fx.post (.multisig g o)
+            -- the locks beside them: what a block or a search changed, and a running search's count of tries.
+            -- Their own poll, not part of the status: a count that moves every second is not a reason to
+            -- write a backup
+            let locks ← b.locksOverview
+            if lastLocks != some locks then
+              lastLocks := some locks
+              fx.post (.locks g locks)
           catch e => trace s!"watcher {g}: {e}"
           IO.sleep 1000
   | .stopNetworking => do
@@ -725,6 +748,35 @@ def performShell (b : Backend) (fx : Effects Host) (c : Cmd) : IO Unit := do
         fx.post (.pasted target ((j.getObjValAs? String "text").toOption.getD ""))
   | _ => pure ()
 
+/-- Quantum-safe locks. Making one, looking for them and starting a move read the wallet's key, so each asks
+the person first. -/
+def performLocks (b : Backend) (fx : Effects Host) (c : Cmd) : IO Unit := do
+  match c with
+  | .locksOverview g => background fx g (.multisig .overview) do
+      -- the screens are open: what a search takes here is worth measuring
+      b.measureLockSearch
+      return .locks g (← b.locksOverview)
+  | .createLock g level =>
+      authenticated fx g .locks "Make a quantum-safe lock" do return .lockCreated g (← b.createLock level)
+  | .findLocks g =>
+      authenticated fx g .locks "Look for this wallet's quantum-safe locks" do return .locksFound g (← b.findLocks)
+  | .takeOverLock g id => background fx g .locks do
+      b.takeOverLock id
+      return .lockChanged g id
+  | .previewLockMove g id priority => background fx g .locks do
+      return .lockMoveReviewed g (← b.previewLockMove id priority none)
+  | .startLockMove g move =>
+      authenticated fx g .locks s!"Move {satsText move.receives} out of this lock to your wallet" do
+        b.startLockMove move
+        return .lockChanged g move.id
+  | .cancelLockMove g id => background fx g .locks do
+      b.cancelLockMove id
+      return .lockChanged g id
+  | .announceLock g id => background fx g .locks do
+      b.announceLock id
+      return .lockChanged g id
+  | _ => pure ()
+
 def perform (c : Cmd) (fx : Effects Host) : IO Unit := do
   traceCmd c
   let b ← backendRef.get
@@ -752,6 +804,9 @@ def perform (c : Cmd) (fx : Effects Host) : IO Unit := do
   | .signDraftWithLedger .. | .adoptDraft .. | .broadcastDraft .. | .discardDraft .. | .rebroadcastSpend ..
   | .abandonSpend .. | .scanLedgers .. | .askBluetooth =>
     performMultisig b fx c
+  | .locksOverview .. | .createLock .. | .findLocks .. | .takeOverLock .. | .previewLockMove .. | .startLockMove ..
+  | .cancelLockMove .. | .announceLock .. =>
+    performLocks b fx c
   | .copy .. | .timer .. | .openURL .. | .setAppearance .. | .journal .. | .unlockRecords .. | .discoverCloud | .setAutomaticCloud .. | .restoreCloud ..
   | .suspendCloud | .cloudScene .. | .scheduleBackgroundTasks | .runBackgroundTask .. | .expireBackgroundTask ..
   | .completeBackgroundTask .. | .continueBackgroundSync .. | .progressBackgroundSync ..

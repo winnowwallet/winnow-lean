@@ -92,7 +92,7 @@ class TestParseArgsAndSuites(unittest.TestCase):
         self.assertEqual(lc.select_suites([], fast=False), list(lc.SUITES))
         fast = lc.select_suites([], fast=True)
         self.assertEqual(fast, lc.FAST_SUITES)
-        self.assertEqual(len(fast), 13)
+        self.assertEqual(len(fast), 14)
         self.assertNotIn('journeys', fast)
         for reg in lc.REGTEST:
             self.assertNotIn(reg, fast)

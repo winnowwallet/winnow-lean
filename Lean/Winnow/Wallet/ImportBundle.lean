@@ -2,6 +2,7 @@ import Winnow.Wallet.Types
 import Winnow.Wallet.Characters
 import Winnow.Wallet.AnyMultisigAccount
 import Winnow.Wallet.SignerRecord
+import Winnow.Wallet.PqsbLock
 
 /-! # Import bundles (port of `Sources/WalletCore/Wallet/ImportBundle.swift`, data half)
 
@@ -71,11 +72,18 @@ structure ImportBundle where
   /-- The wallet's own two silent payment keys, under a card's prefix, which every card is derived from;
   present whenever a card is. -/
   silentPaymentAddress : Option String := none
+  /-- The wallet's quantum-safe locks (`PqsbLockRecord`): scripts, what the chain showed of them, and a signed
+  spend where there is one. No secret: a lock's numbers come from the wallet's key. A bundle that has any is
+  version 5 (`locksVersion`), which a Winnow from before locks refuses instead of restoring without them: a
+  phone that forgot a signed spend could sign the lock a second time. -/
+  locks : Array PqsbLockRecord := #[]
   deriving Inhabited, BEq
 
 namespace ImportBundle
 
-def currentVersion : Int := 4
+def currentVersion : Int := 5
+/-- The first version that may carry quantum-safe locks. -/
+def locksVersion : Int := 5
 /-- The first version that may carry cards. -/
 def cardsVersion : Int := 3
 /-- The first version whose cards may carry a spend key of their own (`IssuedCard.spendKey`). A Winnow from
@@ -147,7 +155,8 @@ def toJV (b : ImportBundle) : JV :=
     ("signers", b.signers.map (.arr ∘ Array.map SignerRecord.toJV)),
     ("pendingSends", if b.pendingSends.isEmpty then none else some (.arr (b.pendingSends.map PendingSend.toJV))),
     ("cards", if b.cards.isEmpty then none else some (.arr (b.cards.map IssuedCard.toJV))),
-    ("silentPaymentAddress", b.silentPaymentAddress.map .str)]
+    ("silentPaymentAddress", b.silentPaymentAddress.map .str),
+    ("locks", if b.locks.isEmpty then none else some (.arr (b.locks.map PqsbLockRecord.toJV)))]
 
 def ofJV (v : JV) : D ImportBundle := do
   let kvs ← asObject v
@@ -166,8 +175,9 @@ def ofJV (v : JV) : D ImportBundle := do
   let pendingSends := (← keyIfPresent kvs "pendingSends" (asArray PendingSend.ofJV)).getD #[]
   let cards := (← keyIfPresent kvs "cards" (asArray IssuedCard.ofJV)).getD #[]
   let silentPaymentAddress ← keyIfPresent kvs "silentPaymentAddress" asString
+  let locks := (← keyIfPresent kvs "locks" (asArray PqsbLockRecord.ofJV)).getD #[]
   return { version, network, descriptor, mnemonic, lastKnownHeight, lastKnownBlockHash, utxos, transactions, vaults,
-           signers, nextReceiveIndex, nextChangeIndex, pendingSends, cards, silentPaymentAddress }
+           signers, nextReceiveIndex, nextChangeIndex, pendingSends, cards, silentPaymentAddress, locks }
 
 /-- Decoding failures: a `WalletError` (`invalidBundle`, `unsupportedWalletData`, …) or a
 `DecodingError` case name. -/
@@ -218,6 +228,10 @@ def decodeData (data : ByteArray) : Except Failure ImportBundle := do
     throw (.wallet (.invalidBundle s!"a version {b.version} bundle cannot carry cards"))
   if b.cards.any (·.spendKey.isSome) && b.version < cardSpendKeysVersion then
     throw (.wallet (.invalidBundle s!"a version {b.version} bundle cannot carry a card's spend key"))
+  -- locks came with version 5
+  if !b.locks.isEmpty && b.version < locksVersion then
+    throw (.wallet (.invalidBundle s!"a version {b.version} bundle cannot carry quantum-safe locks"))
+  (PqsbLockRecord.checkShape b.locks).mapError fun e => .wallet (.invalidBundle e)
   return b
 
 /-- `decode(json:)`. -/
@@ -245,6 +259,10 @@ def «export» (descriptor network : String) (lastKnownHeight : UInt32) (utxos :
         replacedBy := e.replacedBy.map displayHex, rawTransaction := e.rawTransaction,
         blockHash := e.blockHash.map displayHex, outputs := e.outputs },
     nextReceiveIndex := some nextReceiveIndex, nextChangeIndex := some nextChangeIndex, pendingSends }
+
+/-- The bundle with the wallet's locks: version 5 once there is one, and the file it always was with none. -/
+def withLocks (b : ImportBundle) (locks : Array PqsbLockRecord) : ImportBundle :=
+  if locks.isEmpty then b else { b with locks, version := max b.version locksVersion }
 
 def parsedClaimedUTXO (u : UTXO) : Except WalletError WalletUTXO := do
   let some txid := Wire.dataOfHex? u.txid | throw (.invalidBundle s!"bad txid {excerpt u.txid}")

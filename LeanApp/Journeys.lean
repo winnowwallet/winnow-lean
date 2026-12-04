@@ -11,6 +11,7 @@ import Journeys.Routing
 import Journeys.Chain
 import Journeys.Controls
 import Journeys.Lifecycle
+import Journeys.Locks
 
 /-! # The UI journeys
 
@@ -725,7 +726,7 @@ def all : List Journey :=
    cardRestoreFromBackup, segwitMultisigJoinSign, accountFollowsDevices, twoWalletsOneDevice, capabilityFailures, backendFailures, paymentFailures, torOnly, peerFailures, reorgBackToPending,
    settingsAndSyncControls, signersPeopleAndSendControls, multisigLifecycleAndNestedBuilder,
    protectionBackupAndRestore, savedPeopleAndSenderLookup, crossDeviceMultisigChanges,
-   multisigSpendAndWatchOnlyControls]
+   multisigSpendAndWatchOnlyControls, quantumSafeLock]
 
 end WinnowJourneys
 

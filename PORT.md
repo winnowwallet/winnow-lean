@@ -214,6 +214,28 @@ Three more changes have no Swift counterpart. Each is described where it is used
   `scripts/secp-vectors` computes without the wallet's code. [SECURITY.md](SECURITY.md#timing-side-channels)
   says what the proofs cover and what they do not.
 
+## Not from upstream: quantum-safe locks (2026-12-04)
+
+PQSB locks (*Practical Quantum Safe Bitcoin*, Espresso Systems, published 2026-12-04) have no Swift
+counterpart and no upstream code at all: the paper's reference implementation carries no licence, so the Lean
+code is written from the paper and held to the chain. [docs/quantum-safe-locks.md](docs/quantum-safe-locks.md)
+is the design, the rules and the results; this is where to look.
+
+- **The lock** is `Lean/Winnow/Pqsb/`: `Params.lean` (levels and lengths), `LockScript.lean` (the script, the
+  witness, the picks and pins), `Interpreter.lean` (a Script interpreter for exactly this script's opcodes,
+  which the rest of the wallet never needed), `Verify.lean` (a spend checked from the chain alone),
+  `KeyGen.lean` and `Predicate.lean` (secrets, and the test a position makes), `Spend.lean` (which transaction
+  is the spend, and its witness), `Sha256Words.lean` and `Search.lean` (the search, in Lean). The seed of a lock
+  is `Lean/Winnow/Keys/PqsbKeys.lean`. `Lean/Winnow/Tx/Script.lean` gained ten opcode constants and
+  `SighashBIP143.lean` its preimage as a function of its own.
+- **The record** is `Lean/Winnow/Wallet/PqsbLock.lean`, with `Lean/Winnow/Proofs/Pqsb.lean` for the two
+  things it must never do; a backup carries the records (`ImportBundle.locks`, version 5).
+- **The app** is `LeanApp/WinnowApp/Real/PqsbStore.lean` and `Real/Pqsb.lean` (a layer over the accounts'
+  hooks, so `Real/Stack.lean` is unchanged), `WinnowApp/Locks.lean` (the two screens) and eight fields of
+  `Backend`. Signet and regtest only (`Network.offersLocks`).
+- **Its tests**: pqsb-test, pqsb-regtest, two fuzz targets, backend-test's `pqsbFlow`, records-test's
+  `lockScreens`, the journey `quantumSafeLock`, and `pqsb-bench` for the search's speed.
+
 ## Tracking upstream "one wallet" (#259, with #256 nested multisig)
 
 The next upstream step is winnowwallet/winnow#259 at d2ca878, which includes #256 (nested multisig).
@@ -392,7 +414,8 @@ Upstream's Swift tests, UI tests and workflows went with the Swift code; their L
   (`wsh(sortedmulti(k, KEY, …))`, `Lean/Winnow/Wallet/Segwit*.lean`) and the ECDSA under them, and secpct-test
   for the constant-time signing code (`Lean/SecpCt`). In the app: a SegWit v0 account joined through "Join an
   account" and a pasted payment signed (multisig-app-test), and the same against a regtest Bitcoin Core that
-  builds and co-signs the payment (backend-test's `segwitFlow`).
+  builds and co-signs the payment (backend-test's `segwitFlow`). And for quantum-safe locks: pqsb-test and
+  pqsb-regtest, backend-test's `pqsbFlow`, records-test's `lockScreens` and the journey `quantumSafeLock`.
 * **UI tests**: Lean journeys on the Mac (`LeanApp/Journeys.lean`, LeanNative.Journey), each step carried
   out by LeanNative's one generic XCUITest (LNDriver), driving the app in test mode against
   `backend-test --fixture`. Controls are found by id: LeanNative's

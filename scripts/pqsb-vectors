@@ -1,0 +1,432 @@
+#!/usr/bin/env python3
+"""Writes Lean/Vectors/pqsb-vectors.json: PQSB locks and their spends, worked out here without any of the
+wallet's code, as the oracle for `Winnow.Pqsb` and `Winnow.Keys.PqsbKeys` (pqsb-test).
+
+Everything is the Python standard library and written from the paper (Practical Quantum Safe Bitcoin, Espresso
+Systems, 2026-12-04) and from Winnow's own description of how it derives a lock (Lean/Winnow/Pqsb/KeyGen.lean,
+Lean/Winnow/Keys/PqsbKeys.lean): BIP32 over HMAC-SHA512, secp256k1 in affine coordinates, RIPEMD-160, DER,
+BIP143, and the lock with pins (9 positions, 79 commitments, 4 pins). The script's depths are not written down
+here: they are counted on a model of the stack as the script is built.
+
+  seed of lock n  = hash_Winnow/Pqsb/LockSeed(key ‖ chain code) of account / 0x50515342' / n'
+  lock            = hash_Winnow/Pqsb/Lock(seed ‖ level)
+  cell order      = a shuffle, step t drawing from hash_Winnow/Pqsb/Order(lock ‖ ser32(t))
+  s_j             = the cell's lowest number + 2·reach + 1 + (hash_…/Scalar(lock ‖ ser32(j) ‖ 0) ‖ …(‖ 1)) mod room
+  key             = hash_Winnow/Pqsb/Key(lock ‖ ser32(n)) for the first n that is a key
+
+A spend is the first transaction, by sequence number 0x80000000 + job and then locktime from 500,000,000, in
+which every position has an opening, no commitment is used twice, the pins can be met and 120 arrangements are
+left. Each spend written here is checked here too: every opening and tag against its commitment, T's length,
+and the 37 signatures.
+
+  scripts/pqsb-vectors            (from the repository root; the level 72 spend takes a minute or two)
+"""
+import hashlib, hmac, itertools, json, sys
+from bisect import bisect_left
+from pathlib import Path
+
+OUT = Path(__file__).resolve().parent.parent / "Lean/Vectors/pqsb-vectors.json"
+
+P = 2**256 - 2**32 - 977
+N = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141
+G = (0x79BE667EF9DCBBAC55A06295CE870B07029BFCDB2DCE28D959F2815B16F81798,
+     0x483ADA7726A3C4655DA4FBFC0E1108A8FD17B448A68554199C47D08FFB10D4B8)
+H = 0x80000000
+
+POSITIONS, POOL, PINS = 9, 79, 4
+FIRST = {64: 58, 72: 57, 80: 56, 88: 55}
+HALF = pow(2, -1, N)
+
+
+# ---- the curve
+
+def add(a, b):
+    if a is None: return b
+    if b is None: return a
+    if a[0] == b[0]:
+        if (a[1] + b[1]) % P == 0: return None
+        l = 3 * a[0] * a[0] * pow(2 * a[1], -1, P) % P
+    else:
+        l = (b[1] - a[1]) * pow(b[0] - a[0], -1, P) % P
+    x = (l * l - a[0] - b[0]) % P
+    return x, (l * (a[0] - x) - a[1]) % P
+
+
+def mul(k, point=G):
+    out = None
+    while k:
+        if k & 1: out = add(out, point)
+        point = add(point, point)
+        k >>= 1
+    return out
+
+
+def compressed(point):
+    return bytes([2 + (point[1] & 1)]) + point[0].to_bytes(32, "big")
+
+
+def lift(key):
+    x = int.from_bytes(key[1:], "big")
+    y = pow(x ** 3 + 7, (P + 1) // 4, P)
+    return x, y if (y & 1) == (key[0] & 1) else P - y
+
+
+R_X = mul(HALF)[0]          # the first number of every signature: x of G/2
+assert R_X.bit_length() <= 168 and R_X.to_bytes(21, "big")[0] < 0x80
+
+
+# ---- hashes
+
+def sha256(b): return hashlib.sha256(b).digest()
+def sha256d(b): return sha256(sha256(b))
+def tagged(tag, b):
+    t = sha256(tag.encode())
+    return sha256(t + t + b)
+
+
+def ripemd160(message):
+    rl = list(range(16)) + [7,4,13,1,10,6,15,3,12,0,9,5,2,14,11,8, 3,10,14,4,9,15,8,1,2,7,0,6,13,11,5,12,
+                            1,9,11,10,0,8,12,4,13,3,7,15,14,5,6,2, 4,0,5,9,7,12,2,10,14,1,3,8,11,6,15,13]
+    rr = [5,14,7,0,9,2,11,4,13,6,15,8,1,10,3,12, 6,11,3,7,0,13,5,10,14,15,8,12,4,9,1,2,
+          15,5,1,3,7,14,6,9,11,8,12,2,10,0,4,13, 8,6,4,1,3,11,15,0,5,12,2,13,9,7,10,14,
+          12,15,10,4,1,5,8,7,6,2,13,14,0,3,9,11]
+    sl = [11,14,15,12,5,8,7,9,11,13,14,15,6,7,9,8, 7,6,8,13,11,9,7,15,7,12,15,9,11,7,13,12,
+          11,13,6,7,14,9,13,15,14,8,13,6,5,12,7,5, 11,12,14,15,14,15,9,8,9,14,5,6,8,6,5,12,
+          9,15,5,11,6,8,13,12,5,12,13,14,11,8,5,6]
+    sr = [8,9,9,11,13,15,15,5,7,7,8,11,14,14,12,6, 9,13,15,7,12,8,9,11,7,7,12,7,6,15,13,11,
+          9,7,15,11,8,6,6,14,12,13,5,14,13,13,7,5, 15,5,8,11,14,14,6,14,6,9,12,9,12,5,15,8,
+          8,5,12,9,12,5,14,6,8,13,6,5,15,13,11,11]
+    kl = [0, 0x5a827999, 0x6ed9eba1, 0x8f1bbcdc, 0xa953fd4e]
+    kr = [0x50a28be6, 0x5c4dd124, 0x6d703ef3, 0x7a6d76e9, 0]
+    M = 0xffffffff
+    rol = lambda x, n: ((x << n) | (x >> (32 - n))) & M
+    def f(j, x, y, z):
+        return [x ^ y ^ z, (x & y) | (~x & M & z), (x | (~y & M)) ^ z, (x & z) | (y & ~z & M), x ^ (y | (~z & M))][j // 16]
+    padded = message + b"\x80" + b"\x00" * ((55 - len(message)) % 64) + (8 * len(message)).to_bytes(8, "little")
+    h = [0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0]
+    for at in range(0, len(padded), 64):
+        x = [int.from_bytes(padded[at + 4 * i:at + 4 * i + 4], "little") for i in range(16)]
+        al, bl, cl, dl, el = h
+        ar, br, cr, dr, er = h
+        for j in range(80):
+            t = (rol((al + f(j, bl, cl, dl) + x[rl[j]] + kl[j // 16]) & M, sl[j]) + el) & M
+            al, el, dl, cl, bl = el, dl, rol(cl, 10), bl, t
+            t = (rol((ar + f(79 - j, br, cr, dr) + x[rr[j]] + kr[j // 16]) & M, sr[j]) + er) & M
+            ar, er, dr, cr, br = er, dr, rol(cr, 10), br, t
+        h = [(h[1] + cl + dr) & M, (h[2] + dl + er) & M, (h[3] + el + ar) & M, (h[4] + al + br) & M, (h[0] + bl + cr) & M]
+    return b"".join(v.to_bytes(4, "little") for v in h)
+
+
+assert ripemd160(b"abc").hex() == "8eb208f7e05d987a9b044a8e98c6b087f15a0bfc"
+def hash160(b): return ripemd160(sha256(b))
+
+
+# ---- BIP32, as far as a lock's seed needs it
+
+def ckd(key, chain, index):
+    data = (b"\x00" + key.to_bytes(32, "big") if index >= H else compressed(mul(key))) + index.to_bytes(4, "big")
+    i = hmac.new(chain, data, hashlib.sha512).digest()
+    return (int.from_bytes(i[:32], "big") + key) % N, i[32:]
+
+
+def lock_seed(master_seed, path, index):
+    i = hmac.new(b"Bitcoin seed", master_seed, hashlib.sha512).digest()
+    key, chain = int.from_bytes(i[:32], "big"), i[32:]
+    for step in path + [H + 0x50515342, H + index]:
+        key, chain = ckd(key, chain, step)
+    return tagged("Winnow/Pqsb/LockSeed", key.to_bytes(32, "big") + chain)
+
+
+# ---- signatures
+
+def der_int(n):
+    b = n.to_bytes((n.bit_length() + 7) // 8 or 1, "big")
+    return b"\x02" + bytes([len(b) + (b[0] >> 7)]) + (b"\x00" if b[0] >> 7 else b"") + b
+
+
+def der(r, s):
+    body = der_int(r) + der_int(s)
+    return b"\x30" + bytes([len(body)]) + body
+
+
+def read_der(sig):
+    assert sig[0] == 0x30 and sig[1] == len(sig) - 2 and sig[2] == 2
+    r = int.from_bytes(sig[4:4 + sig[3]], "big")
+    at = 4 + sig[3]
+    assert sig[at] == 2 and at + 2 + sig[at + 1] == len(sig)
+    return r, int.from_bytes(sig[at + 2:], "big")
+
+
+def verifies(sig_with_type, key, digest):
+    assert sig_with_type[-1] == 1
+    r, s = read_der(sig_with_type[:-1])
+    if not (0 < r < N and 0 < s <= (N - 1) // 2): return False
+    w = pow(s, -1, N)
+    point = add(mul(int.from_bytes(digest, "big") * w % N), mul(r * w % N, lift(key)))
+    return point is not None and point[0] % N == r
+
+
+def winnow_ecdsa(key, digest, aux):
+    """SecpCt.Ecdsa.sign: the secret number hashed from the key, masked by a hash of aux, and the digest."""
+    mask = tagged("winnow/ecdsa/aux", aux)
+    t = bytes(a ^ b for a, b in zip(key, mask))
+    k = int.from_bytes(tagged("winnow/ecdsa/nonce", t + digest), "big") % N
+    r = mul(k)[0] % N
+    s = pow(k, -1, N) * (int.from_bytes(digest, "big") + r * int.from_bytes(key, "big")) % N
+    return der(r, min(s, N - s))
+
+
+# ---- a lock
+
+def bounds(length):
+    b = length - 28
+    return 1 << (8 * b - 9), (1 << (8 * b - 1)) - 1
+
+
+REACH = bounds(59)[1]
+
+
+def opening(s): return der(R_X, s) + b"\x01"
+
+
+def generate(seed, level):
+    lock = tagged("Winnow/Pqsb/Lock", seed + bytes([level]))
+    ser32 = lambda n: n.to_bytes(4, "big")
+    order = list(range(POOL))
+    for step in range(POOL - 1):
+        i = POOL - 1 - step
+        drawn = int.from_bytes(tagged("Winnow/Pqsb/Order", lock + ser32(step))[:16], "big") % (i + 1)
+        order[i], order[drawn] = order[drawn], order[i]
+    lowest = REACH + 1
+    width = ((N - 1) // 2 - lowest + 1) // POOL
+    room = width - (2 * REACH + 1)
+    scalars = []
+    for place in range(POOL):
+        wide = tagged("Winnow/Pqsb/Scalar", lock + ser32(place) + b"\x00") + tagged("Winnow/Pqsb/Scalar", lock + ser32(place) + b"\x01")
+        scalars.append(lowest + order[place] * width + 2 * REACH + 1 + int.from_bytes(wide, "big") % room)
+    n = 0
+    while not 0 < int.from_bytes(tagged("Winnow/Pqsb/Key", lock + ser32(n)), "big") < N: n += 1
+    key = tagged("Winnow/Pqsb/Key", lock + ser32(n))
+    ordered = sorted(scalars)
+    assert all(REACH < s <= (N - 1) // 2 for s in scalars) and all(b - a > 2 * REACH for a, b in zip(ordered, ordered[1:]))
+    return order, scalars, key
+
+
+OP = dict(PICK=0x79, ROLL=0x7a, HASH160=0xa9, EQUALVERIFY=0x88, ADD=0x93, RIPEMD160=0xa6, DROP2=0x6d, OVER=0x78,
+          CHECKSIGVERIFY=0xad, SIZE=0x82, CODESEPARATOR=0xab, CHECKSIG=0xac)
+
+
+def number(n):
+    if n == 0: return b"\x00"
+    if n <= 16: return bytes([0x50 + n])
+    assert n < 128
+    return bytes([1, n])
+
+
+def script_of(commitments, key, limits):
+    """The script, each depth counted on a model of the stack: the witness's items by name, the pool above them."""
+    stack = ["signature"]
+    for i in reversed(range(POSITIONS)):
+        stack += ([("tag", i)] if i < PINS else []) + [("T", i), ("A", i), ("opening", i), ("B", i), ("index", i)]
+    out = b""
+    for c in reversed(commitments):            # commitments[0] ends on top
+        out += bytes([20]) + c
+        stack.append("commitment")
+    depth = lambda item: len(stack) - 1 - stack.index(item)
+    def take_commitment():                      # OP_ROLL with a number on top: the number goes, a commitment comes up
+        stack.pop()
+        stack.remove("commitment")
+        stack.append("chosen")
+    for i in range(POSITIONS):
+        if i < PINS:
+            out += number(depth(("index", i))) + bytes([OP["PICK"]]); stack.append("number")
+        else:
+            out += number(depth(("index", i))) + bytes([OP["ROLL"]]); stack.remove(("index", i)); stack.append("number")
+        out += bytes([OP["ROLL"]]); take_commitment()
+        out += number(depth(("opening", i))) + bytes([OP["PICK"], OP["HASH160"], OP["EQUALVERIFY"]]); stack.pop()
+        if i < PINS:
+            out += number(depth(("index", i))) + bytes([OP["ROLL"]]); stack.remove(("index", i)); stack.append("number")
+            if i: out += number(i) + bytes([OP["ADD"]])
+            out += bytes([OP["ROLL"]]); take_commitment()
+            out += number(depth(("tag", i))) + bytes([OP["ROLL"], OP["RIPEMD160"], OP["EQUALVERIFY"]])
+            stack.remove(("tag", i)); stack.pop()
+    left = stack.count("commitment")
+    assert left % 2 == 0 and stack[-left:] == ["commitment"] * left
+    out += bytes([OP["DROP2"]]) * (left // 2)
+    codes = [0]
+    for i in range(POSITIONS):
+        out += bytes([OP["OVER"]]) + number(3) + bytes([OP["PICK"], OP["CHECKSIGVERIFY"]])
+        out += number(3) + bytes([OP["PICK"], OP["SIZE"]]) + number(limits[i]) + bytes([OP["EQUALVERIFY"], OP["OVER"], OP["CHECKSIGVERIFY"]])
+        out += bytes([OP["CODESEPARATOR"]]); codes.append(len(out))
+        out += bytes([OP["CHECKSIGVERIFY"], OP["CHECKSIGVERIFY"]])
+    return out + bytes([33]) + key + bytes([OP["CHECKSIG"]]), codes
+
+
+class Lock:
+    def __init__(self, seed, level):
+        self.seed, self.level = seed, level
+        self.order, self.scalars, self.key = generate(seed, level)
+        self.limits = [FIRST[level]] + [59] * (POSITIONS - 1)
+        self.openings = [opening(s) for s in self.scalars]
+        self.commitments = [hash160(o) for o in self.openings]
+        self.public = compressed(mul(int.from_bytes(self.key, "big")))
+        self.script, self.codes = script_of(self.commitments, self.public, self.limits)
+        assert len(self.script) == 1985 and len(set(self.commitments)) == POOL
+        self.script_pub_key = b"\x00\x20" + sha256(self.script)
+
+    def match(self, length, z1, z0):
+        d = 2 * (z0 - z1) % N
+        least, greatest = bounds(length)
+        for place, s in enumerate(self.scalars):
+            for e in (1, -1):
+                t = (d + e * s) % N
+                if least <= min(t, N - t) <= greatest: return place, e
+        return None
+
+
+def picks(entries):
+    pool, indexes, pinned = list(range(POOL)), [], []
+    for i, e in enumerate(entries):
+        if e not in pool: return None
+        d = pool.index(e); pool.pop(d); indexes.append(d)
+        if i < PINS:
+            if d + i >= len(pool) or pool[d + i] in entries[i + 1:]: return None
+            pinned.append(pool.pop(d + i))
+    return indexes, pinned
+
+
+def arrangements(entries, pinned):
+    """The orders a forger has: every choice of four of the openings for the pinned positions that the pins take
+    with the spend's own tags, times the orders of the five that are left."""
+    count = 0
+    for chosen in itertools.permutations(entries, PINS):
+        pool, tags, ok = list(range(POOL)), set(pinned), True
+        for i, e in enumerate(chosen):
+            d = pool.index(e); pool.pop(d)
+            if d + i >= len(pool) or pool[d + i] not in tags: ok = False; break
+            tags.discard(pool.pop(d + i))
+        count += ok
+    return count * 120
+
+
+# ---- transactions
+
+def var(b):
+    n = len(b)
+    return (bytes([n]) if n < 253 else b"\xfd" + n.to_bytes(2, "little")) + b
+
+
+def preimage_parts(lock, code, outpoint, amount, sequence, output):
+    """A BIP143 preimage for ALL, cut where the locktime goes."""
+    seq = sequence.to_bytes(4, "little")
+    out = output[0].to_bytes(8, "little") + var(output[1])
+    return ((2).to_bytes(4, "little") + sha256d(outpoint) + sha256d(seq) + outpoint + var(lock.script[code:])
+            + amount.to_bytes(8, "little") + seq + sha256d(out))
+
+
+def digest(parts, locktime):
+    return sha256d(parts + locktime.to_bytes(4, "little") + (1).to_bytes(4, "little"))
+
+
+def search(lock, outpoint, amount, output, job, limit):
+    """(locktime, tries) of the first solution of a job, the first position tested by a lookup in its windows."""
+    sequence = 0x80000000 | job
+    parts = [preimage_parts(lock, code, outpoint, amount, sequence, output) for code in lock.codes]
+    mid = [hashlib.sha256(p) for p in parts[:2]]
+    least, greatest = bounds(lock.limits[0])
+    centres = sorted(c for s in lock.scalars for c in (s, N - s))
+    # a number within the first position's distance of a centre has that centre's first sixteen bits, or the next
+    tops = {((c >> 240) + k) % 65536 for c in centres for k in (-1, 0, 1)}
+    for n in range(limit):
+        tail = (500000000 + n).to_bytes(4, "little") + b"\x01\x00\x00\x00"
+        z = []
+        for m in mid:
+            h = m.copy(); h.update(tail)
+            z.append(int.from_bytes(sha256(h.digest()), "big"))
+        d = 2 * (z[1] - z[0]) % N               # passes within the distance of s (sign −1) or of −s (sign +1)
+        if d >> 240 not in tops: continue
+        # the centres are apart but for the highest number and its negation, which lie side by side: two centres
+        # either side of d are all that can be near it
+        at = bisect_left(centres, d)
+        near = (centres[(at + j) % len(centres)] for j in (-2, -1, 0, 1))
+        if not any(least <= min((d - c) % N, (c - d) % N) <= greatest for c in near): continue
+        ds = [int.from_bytes(digest(p, 500000000 + n), "big") for p in parts]
+        found = [lock.match(lock.limits[i], ds[i], ds[i + 1]) for i in range(POSITIONS)]
+        if None in found: continue
+        entries = [place for place, _ in found]
+        got = picks(entries)
+        if got and arrangements(entries, got[1]) <= 120:
+            return 500000000 + n, n + 1
+    return None
+
+
+def spend(lock, outpoint, amount, output, job, locktime):
+    sequence = 0x80000000 | job
+    ds = [digest(preimage_parts(lock, code, outpoint, amount, sequence, output), locktime) for code in lock.codes]
+    found = [lock.match(lock.limits[i], int.from_bytes(ds[i], "big"), int.from_bytes(ds[i + 1], "big")) for i in range(POSITIONS)]
+    entries = [place for place, _ in found]
+    indexes, pinned = picks(entries)
+    assert arrangements(entries, pinned) == 120
+    r_inverse = pow(R_X, -1, N)
+    groups = []
+    for i, (place, e) in enumerate(found):
+        s, z1, z0 = lock.scalars[place], int.from_bytes(ds[i], "big"), int.from_bytes(ds[i + 1], "big")
+        t = (2 * (z0 - z1) + e * s) % N
+        T = der(R_X, min(t, N - t)) + b"\x01"
+        c = e * s * HALF % N
+        A, B = compressed(mul((c - z1) * r_inverse % N)), compressed(mul((-c - z0) * r_inverse % N))
+        sigma = lock.openings[place]
+        assert len(T) == lock.limits[i] and hash160(sigma) == lock.commitments[place]
+        assert verifies(sigma, A, ds[i]) and verifies(T, B, ds[i]) and verifies(sigma, B, ds[i + 1]) and verifies(T, A, ds[i + 1])
+        group = [T, A, sigma, B, bytes([indexes[i]]) if indexes[i] else b""]
+        if i < PINS:
+            tag = sha256(lock.openings[pinned[i]])
+            assert ripemd160(tag) == lock.commitments[pinned[i]]
+            group = [tag] + group
+        groups.append(group)
+    ordinary = winnow_ecdsa(lock.key, ds[-1], tagged("Winnow/Pqsb/Aux", lock.key)) + b"\x01"
+    assert verifies(ordinary, lock.public, ds[-1])
+    witness = [ordinary] + [item for group in reversed(groups) for item in group] + [lock.script]
+    assert len(witness) == 51 and all(len(item) <= 80 for item in witness[:-1])
+    base = (2).to_bytes(4, "little") + b"\x01" + outpoint + b"\x00" + sequence.to_bytes(4, "little") + b"\x01" + \
+        output[0].to_bytes(8, "little") + var(output[1])
+    tx = base[:4] + b"\x00\x01" + base[4:] + bytes([len(witness)]) + b"".join(var(item) for item in witness) + locktime.to_bytes(4, "little")
+    return tx, entries, [e for _, e in found], pinned
+
+
+def main():
+    account_seed = bytes.fromhex("000102030405060708090a0b0c0d0e0f")
+    path = [H + 86, H + 1, H + 0]
+    seeds = [lock_seed(account_seed, path, index) for index in (0, 1, 7)]
+    locks = []
+    for seed, level in [(seeds[0], 64), (seeds[0], 72), (seeds[0], 80), (seeds[0], 88), (seeds[1], 64)]:
+        lock = Lock(seed, level)
+        locks.append({"seed": seed.hex(), "level": level, "key": lock.public.hex(), "cellOrder": lock.order,
+                      "scalars": sha256(b"".join(s.to_bytes(32, "big") for s in lock.scalars)).hex(),
+                      "commitments": sha256(b"".join(lock.commitments)).hex(), "script": sha256(lock.script).hex()})
+    spends = []
+    # level 64 from several coins and jobs, and one of level 72: job 0 of the first that has a solution in it
+    cases = [(64, f"pqsb vector {n}", job) for n, job in ((0, 0), (1, 0), (2, 3), (3, 0), (4, 1))] + [(72, "pqsb vector 72", 0)]
+    for level, label, job in cases:
+        lock = Lock(sha256(label.encode()), level)
+        outpoint = sha256((label + " coin").encode()) + (1).to_bytes(4, "little")
+        amount = 100000
+        output = (98000, b"\x51\x20" + sha256((label + " output").encode()))
+        found = search(lock, outpoint, amount, output, job, 1 << 29 if level == 72 else 400000)
+        if not found:
+            print(f"{label}: no solution in the tries allowed, left out", flush=True)
+            continue
+        locktime, tries = found
+        tx, entries, signs, pinned = spend(lock, outpoint, amount, output, job, locktime)
+        spends.append({"seed": lock.seed.hex(), "level": level, "outpoint": outpoint.hex(), "amount": amount,
+                       "outputValue": output[0], "outputScript": output[1].hex(), "job": job, "locktime": locktime,
+                       "tries": tries, "places": entries, "signs": signs, "pinned": pinned, "tx": tx.hex()})
+        print(f"{label}: level {level}, job {job}, {tries} tries", flush=True)
+    account = {"seed": account_seed.hex(), "path": "m/86'/1'/0'",
+               "locks": [{"index": i, "seed": s.hex()} for i, s in zip((0, 1, 7), seeds)]}
+    body = json.dumps({"source": "scripts/pqsb-vectors", "account": account, "locks": locks, "spends": spends}, indent=1)
+    OUT.write_text(body + "\n")
+    print(f"{len(locks)} locks, {len(spends)} spends")
+
+
+main()
