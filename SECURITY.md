@@ -54,6 +54,14 @@ The AES code behind backup encryption (`Lean/Winnow/Crypto/AES.lean`,
 checked by published test vectors and against CryptoKit, so its answers are
 right; only its timing can leak.
 
+The search that moves a quantum-safe lock out (`Lean/Winnow/Pqsb/Search.lean`,
+Signet only) is not constant-time either, and cannot be: it compares, sorts and
+looks up the lock's secret numbers as plain integers, and which transactions it
+tries further depends on them. Those numbers protect one coin, once, and are
+shown in part by the spend the search ends with. The lock's ordinary key, and the
+two keys made for each position of its spend, go through `Lean/SecpCt` like every
+other key. [docs/quantum-safe-locks.md](docs/quantum-safe-locks.md) has the rest.
+
 That is an acceptable risk for this app because of how it is used:
 
 - Signing is rare and the user approves each payment on screen. Nothing outside

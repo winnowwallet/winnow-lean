@@ -847,11 +847,76 @@ private def deviceSync : Target := {
       | _ => throw (IO.userError "an account already here was taken or kept against a removal it could follow")
     return true }
 
+/-! ## PQSB locks (`Winnow.Pqsb`)
+
+A lock's script is found on the chain by its hash and read back from a witness, and the interpreter that runs a
+spend is given whatever a transaction carries. Neither may take anything but what this wallet would have written,
+and the interpreter must refuse without a panic whatever it is given. -/
+
+private def pqsbLock (level : Pqsb.Level) : Pqsb.Lock :=
+  { level, key := gCompressed
+    commitments := (Array.range Pqsb.poolSize).map fun i => (sha256 (le32 i.toUInt32)).extract 0 20 }
+
+private def pqsbScript : Target := {
+  name := "pqsb-script"
+  seeds := Pqsb.Level.all.toArray.map fun level => (pqsbLock level).script
+  check := fun _ data => do
+    let some lock := Pqsb.recognise data | return false
+    require (lock.wellFormed && lock.script == data) "a recognised script is not the script of the lock read from it"
+    require (Pqsb.recognise lock.script == some lock) "a lock's script is not recognised as that lock"
+    require ((lock.codeStarts.toList.drop 1).all fun at_ => data.data[at_ - 1]? == some Script.Op.codeSeparator)
+      "a script code does not begin after an OP_CODESEPARATOR"
+    return true }
+
+/-- The two mainnet spends of a lock, each as the coin's amount (eight bytes) and the transaction. -/
+private def pqsbMainnet : Array ByteArray :=
+  match Json.parse (include_str "Vectors/pqsb-mainnet-spends.json") with
+  | .error _ => #[]
+  | .ok file => ((file.getObjValAs? (Array Json) "spends").toOption.getD #[]).filterMap fun v => do
+    let text (k : String) : String := (v.getObjValAs? String k).toOption.getD ""
+    let funding ← (Transaction.decode (ofHex! (text "funding"))).toOption
+    let coin ← funding.outputs[(v.getObjValAs? Nat "vout").toOption.getD 0]?
+    some (u64LE coin.value.toUInt64 ++ ofHex! (text "spend"))
+
+private def pqsbSpend : Target := {
+  name := "pqsb-spend"
+  -- the mainnet spends, and a script of OP_1 alone
+  seeds := pqsbMainnet.push (u64LE 100000 ++ segwitTransaction [ofHex! "51"])
+  check := fun _ data => do
+    if data.size < 8 then return false
+    let .ok tx := Transaction.decode (data.extract 8 data.size) | return false
+    let some input := tx.inputs[0]? | return false
+    let some script := input.witness.back? | return false
+    -- whatever script the witness carries, the coin is locked to it: the interpreter is what is under test
+    let coin : Transaction.Output :=
+      { value := (readLE data 0 8).toInt64, scriptPubKey := ⟨#[0x00, 0x20]⟩ ++ sha256 script }
+    match Pqsb.Interpreter.verifyInput tx 0 coin with
+    | .error _ =>
+      require (Pqsb.verifySpend tx 0 coin).toOption.isNone "a spend the interpreter refuses was verified"
+      return false
+    | .ok () =>
+      require (script.size ≤ Pqsb.Interpreter.maxScriptSize) "a script over 10,000 bytes was run"
+      if (Pqsb.recognise script).isSome then
+        match Pqsb.verifySpend tx 0 coin with
+        | .error .notStandard => pure ()
+        | .error _ => throw (IO.userError "an accepted spend of a lock cannot be read back")
+        | .ok report =>
+          let some (_, opened, _) := Pqsb.readWitness input.witness
+            | throw (IO.userError "an accepted spend of a lock has another witness shape")
+          require (report.arrangements ≥ Pqsb.cutoff) "an accepted spend leaves fewer arrangements than there are"
+          require ((report.gates ++ report.pinned).toList.eraseDups.length == Pqsb.positions + Pqsb.pins)
+            "an accepted spend takes a commitment twice"
+          require ((opened.zip report.gates).all fun (o, place) => report.lock.commitments[place]? == some (hash160 o.opening))
+            "an accepted opening does not hash to the commitment at its place"
+          require (report.lengths == Pqsb.lengths report.lock.level) "an accepted T has another length than its position's"
+      return true }
+
 private def targets : Array Target :=
   #[psbt, descriptor, transaction, block, messages, framing, filter, address, importBundle, census, dnsJSON,
     fundingSources, controlBlock, personPaste, silentPaymentAddress, addressProgram, silentPaymentKeys,
     persistedPeers, rangeScan, broadcastStore, walletState, ledgerFrames, ledgerCommands,
-    ecdsaDer, ecdsaVerify, ecdsaSign, schnorrSign, constantTimeArithmetic, segwitDescriptor, segwitSpend, deviceSync]
+    ecdsaDer, ecdsaVerify, ecdsaSign, schnorrSign, constantTimeArithmetic, segwitDescriptor, segwitSpend, deviceSync,
+    pqsbScript, pqsbSpend]
 
 /-- `winnowwallet/winnow-stitch`'s way in: the check of the target called `name` on `data` (`TestKit.Fuzz.foreign`). -/
 @[export winnow_fuzz_check]

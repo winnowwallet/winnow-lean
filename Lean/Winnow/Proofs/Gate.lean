@@ -5,6 +5,7 @@ import Winnow.Proofs.DeviceSyncProofs
 import Winnow.Proofs.Custody
 import Winnow.Proofs.Spend
 import Winnow.Proofs.Selection
+import Winnow.Proofs.Pqsb
 
 /-! # `Winnow/Proofs/Gate.lean`: Single Auditable Verification Gate
 
@@ -343,6 +344,51 @@ example : knownRemoved "a" none none
   decide
 
 end deviceSync
+
+/-! ## Quantum-safe locks: a signed spend is set once, and a backup never takes a record back -/
+
+section pqsb
+open Winnow.PqsbLock Winnow.Proofs.Pqsb
+
+example : ∀ {r r' : PqsbLockRecord} {raw : ByteArray}, r.signedTx = none → r.signedWith raw = some r' →
+    r'.signedTx = some raw ∧ r'.phase = .signed :=
+  @signedWith_sets
+
+example : ∀ {r r' : PqsbLockRecord} {known raw : ByteArray}, r.signedTx = some known →
+    r.signedWith raw = some r' → r' = r :=
+  @signedWith_keeps
+
+example : ∀ {r r' : PqsbLockRecord} {known raw : ByteArray}, r.signedTx = some known →
+    r.signedWith raw = some r' → r'.signedTx = some known :=
+  @signedWith_signedTx
+
+example : ∀ (r : PqsbLockRecord) (through : UInt32) (complete : Bool), (r.scanned through complete).signedTx = r.signedTx :=
+  scanned_signedTx
+example : ∀ (r : PqsbLockRecord) (txid : ByteArray), (r.expecting txid).signedTx = r.signedTx := expecting_signedTx
+example : ∀ (r : PqsbLockRecord) (old replacement : ByteArray), (r.replaced old replacement).signedTx = r.signedTx :=
+  replaced_signedTx
+example : ∀ (r : PqsbLockRecord) (d : Deposit), (r.paid d).signedTx = r.signedTx := paid_signedTx
+example : ∀ (r : PqsbLockRecord), r.takenOver.signedTx = r.signedTx := takenOver_signedTx
+example : ∀ (r : PqsbLockRecord) (cursor tried : Nat), (r.progressed cursor tried).signedTx = r.signedTx := progressed_signedTx
+example : ∀ (r : PqsbLockRecord), r.searchDropped.signedTx = r.signedTx := searchDropped_signedTx
+example : ∀ (r : PqsbLockRecord) (txid : ByteArray) (height : UInt32), (r.spentBy txid height).signedTx = r.signedTx :=
+  spentBy_signedTx
+example : ∀ (r : PqsbLockRecord) (fork : UInt32), (r.rolledBack fork).signedTx = r.signedTx := rolledBack_signedTx
+example : ∀ {r r' : PqsbLockRecord} {s : Search}, r.searching s = some r' → r'.signedTx = r.signedTx :=
+  @searching_signedTx
+
+example : ∀ {ours : PqsbLockRecord} {raw : ByteArray} (theirs : PqsbLockRecord), ours.signedTx = some raw →
+    (ours.merge theirs).signedTx = some raw :=
+  @merge_keeps_signed
+
+example : ∀ (ours theirs : PqsbLockRecord), ours.phase.rank ≤ (ours.merge theirs).phase.rank := merge_rank
+
+-- The hypotheses hold of something: a funded record with no spend is signed, and a signed one takes its own
+-- spend again and no other
+example : ∃ r r' : PqsbLockRecord, r.signedTx = none ∧ r.signedWith ⟨#[1]⟩ = some r' ∧ r'.signedTx = some ⟨#[1]⟩ :=
+  ⟨{ index := 0, level := .l64, script := .empty, phase := .funded }, _, rfl, rfl, rfl⟩
+
+end pqsb
 
 end Winnow.Proofs.Gate
 

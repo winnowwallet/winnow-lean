@@ -15,6 +15,8 @@ Developer guides in this repository:
 - [Security records](security/README.md): dated reports, claims and evidence.
 - [Out-of-band private payments](out-of-band-payments.md): the proposal for a card per person
   (issue #94), the constructions it was compared with, and what is built so far.
+- [Quantum-safe locks](quantum-safe-locks.md): PQSB locks on Signet: the construction, the rules that keep a
+  lock to one spend, what was checked against mainnet and Bitcoin Core, and what is open before mainnet.
 
 These guides describe the Lean app. The CI and release guide keeps the Swift
 app's CI at its end, under "History (Swift app)". [PORT.md](../PORT.md) records

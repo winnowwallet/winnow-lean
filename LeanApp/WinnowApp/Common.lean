@@ -106,6 +106,10 @@ def Model.fail (m : Model) (target : FailTarget) (cancelled : Bool := false) (me
   | .settings t => m.failSettings t cancelled message
   | .people t => m.failPeople t cancelled message
   | .multisig t => m.failMultisig t cancelled message
+  -- a cancelled authentication is a decision: the screen is as it was, with nothing to say
+  | .locks =>
+    { m with lockForm := { m.lockForm with creating := false, finding := false, reviewing := false, starting := false,
+                                             error := if cancelled then none else some message } }
 
 /-! ## Continued background sync (iOS 26 `BGContinuedProcessingTask`) -/
 

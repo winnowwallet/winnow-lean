@@ -367,6 +367,7 @@ where onArea (h : Host) (m : Model) : Model × List Cmd :=
   | .ledgerAddressShown .. | .ledgerRegistered .. =>
     m.onMultisigHost h
   | .signerSaved .. | .signerRenamed .. | .signerRemoved .. => m.onSignerHost h
+  | .locks .. | .lockCreated .. | .locksFound .. | .lockMoveReviewed .. | .lockChanged .. => m.onLockHost h
 
 /-- Switch to the other network's wallet (`switchNetwork`): a new generation, nothing carried over. -/
 def Model.switchNetwork (m : Model) (net : Network) : Model × List Cmd :=
@@ -377,7 +378,8 @@ def Model.switchNetwork (m : Model) (net : Network) : Model × List Cmd :=
   let s := { m.settings with network := net }
   let m0 := m.nextWallet
   let m' := { m0 with settings := s, stage := Stage.loading, status := ({} : Status), records := ({} : Records),
-                      multisig := ({} : MultisigOverview), collect := m0.collect.cleared,
+                      multisig := ({} : MultisigOverview), locks := ({} : LocksOverview), lockForm := ({} : LockForm),
+                      collect := m0.collect.cleared,
                       phase := SyncPhase.idle, walletID := none, routes := [], sheets := [], confirm := none,
                       send := ({} : SendState), nearbyLedger := none, ledgerSetup := none }
   (m', endCont ++ [.stopNetworking, .stopWatchingAddress, .saveSettings s, .openWallet m'.generation net false])
@@ -435,6 +437,7 @@ def step (msg : Msg) (m : Model) : Model × List Cmd :=
   | .people p => stepPeople p m
   | .multisig mm => stepMultisig mm m
   | .signer sm => stepSigner sm m
+  | .lock lm => stepLock lm m
   | .cloud cm => stepCloud cm m
   | .ledgerCard lm => stepLedgerCard lm m
   | .host h => onHost h m

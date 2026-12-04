@@ -222,6 +222,13 @@ def accountsBalanceLine (m : Model) : List H :=
   [.identified Ids.accountsBalanceText
     (caption s!"of which {satsText m.status.accountsBalance} in {count} multisig account{if count == 1 then "" else "s"}, needs co-signers")]
 
+/-- What the wallet's quantum-safe locks hold, which the headline does not count: a lock's coin is not the
+wallet's until it is moved out. Nothing when no lock holds anything. -/
+def locksBalanceLine (m : Model) : List H :=
+  let locked := m.locks.locked
+  if locked ≤ 0 then [] else
+  [.identified Ids.locksBalanceText (caption s!"and {satsText locked} in quantum-safe locks, not counted above")]
+
 /-- `PeerRoutingBanner`: the home's routing line (a lock when every peer is behind Tor or I2P; a short warning
 when any peer can see the phone's IP address, its whole message in an alert). -/
 def peerRoutingBanner (m : Model) : H :=
@@ -242,7 +249,8 @@ def balanceSection (m : Model) : H :=
   let status := syncLine m ++ tag
   .section "" ""
     ([.identified Ids.walletNameButton (Html.symbol "person.crop.circle" (.button m.walletLabel .plain (some (.home .openWallets))))] ++
-     [.col ([caption "Balance", balanceText m] ++ accountsBalanceLine m ++ (if status.isEmpty then [] else [.row status]))] ++
+     [.col ([caption "Balance", balanceText m] ++ accountsBalanceLine m ++ locksBalanceLine m ++
+            (if status.isEmpty then [] else [.row status]))] ++
      (match networkWarningLabel m with
       | some label => [compactWarning Ids.homeNetworkWarning label .network]
       | none => []) ++
