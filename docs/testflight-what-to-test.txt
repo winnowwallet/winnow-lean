@@ -1,6 +1,9 @@
 Winnow: the same wallet, rewritten in Lean
 
-New in 0.9.34: quantum-safe locks, on Signet only
+New in 0.9.35: a Zcash speed test
+Winnow is to hold Zcash, with its proving and scanning written in Lean. Before that is built, this build measures whether a phone is fast enough for it. Settings → About → Zcash speed test → Run. It uses no key and no network, and sends nothing. It takes a minute or two on every core and warms the phone: run it plugged in, out of Low Power Mode, and keep Winnow open until it ends. Then "Copy results" and send them with the phone model. Nothing else about your wallet changes.
+
+Since 0.9.34: quantum-safe locks, on Signet only
 A lock is an address whose coins are moved out by showing secrets that only hashes commit to (PQSB, Espresso Systems, 2026-12-04), found by a search this phone does. It is days old and unreviewed, so it is not offered on mainnet. Test coins only.
 
 To try it:
