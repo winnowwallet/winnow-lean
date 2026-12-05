@@ -1,14 +1,15 @@
 name: Beta feedback
 
-# TestFlight's screenshot feedback: the photos testers send with "Send Beta Feedback", and what they wrote,
-# read from App Store Connect with the key the release uses (scripts/beta-feedback fetch). By hand only.
+# TestFlight's screenshot and crash feedback: the photos, crash logs and comments testers send with
+# TestFlight, read from App Store Connect with the key the release uses (scripts/beta-feedback fetch). By hand only.
 #
 # This repository is public, and so are a run's log and its artifacts: anyone signed in to GitHub can download
-# them. The photos are of a wallet (addresses, amounts), from people who sent them to the developer and not to
-# the public. So a run:
+# them. The photos, crash logs and comments are of a wallet (addresses, amounts, device state), from people
+# who sent them to the developer and not to the public. So a run:
 #   - uploads one sealed file (AES-256 with an HMAC, scripts/beta-feedback seal) that only
 #     BETA_FEEDBACK_PASSPHRASE opens, and refuses to run where that secret is not set;
-#   - writes nothing a tester sent to its log: how many submissions and photos, and of what dates;
+#   - writes nothing a tester sent or crashed on to its log: how many submissions, photos, crashes and crash
+#     logs, and of what dates;
 #   - leaves testers' e-mail addresses out unless `testers` asks for them;
 #   - keeps the artifact three days.
 #
