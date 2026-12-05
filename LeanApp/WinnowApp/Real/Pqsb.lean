@@ -217,6 +217,20 @@ def rollBack (a : PqsbApp) (fork : UInt32) : IO Unit := do
   catch e =>
     if let some env ← a.env.get then env.journal "locks.rollBackFailed" [("fork", toString fork), ("error", toString e)]
 
+/-- Any unconfirmed CPFP child transaction currently pending in `broadcaster` that spends `(parentTxid, 0)`. -/
+def pendingChildFor (broadcaster : Winnow.IO.TxBroadcaster) (parentTxid : ByteArray) :
+    IO (Option (Transaction × Option Float)) := do
+  let st ← broadcaster.state.get
+  let mut best : Option (Transaction × Option Float) := none
+  for (_, (e : Winnow.IO.PendingTx)) in st.pending.toList do
+    if e.confirmedAtHeight.isNone &&
+        e.transaction.inputs.any (fun i => i.previousOutput.txid == parentTxid && i.previousOutput.vout == 0) then
+      best := match best with
+        | none => some (e.transaction, e.feeRate)
+        | some (prevTx, prevRate) =>
+          if e.feeRate.getD 0 > prevRate.getD 0 then some (e.transaction, e.feeRate) else some (prevTx, prevRate)
+  return best
+
 /-- Signed spends no block has yet are the broadcaster's to announce: once after the store is read, so a
 phone restored from a backup, whose broadcaster knows nothing, goes on announcing them. -/
 def announcePending (a : PqsbApp) (env : Env) : IO Unit := do
@@ -227,7 +241,10 @@ def announcePending (a : PqsbApp) (env : Env) : IO Unit := do
     if r.phase != .signed then continue
     let some raw := r.signedTx | continue
     match ← (runNet (stack.broadcaster.broadcast raw none)).toBaseIO with
-    | .ok txid => env.journal "locks.announced" [("id", r.id), ("txid", Winnow.displayHex txid)]
+    | .ok txid =>
+      env.journal "locks.announced" [("id", r.id), ("txid", Winnow.displayHex txid)]
+      if let some (childTx, childRate) ← pendingChildFor stack.broadcaster txid then
+        discard <| (runNet (stack.broadcaster.broadcast (childTx.serialized true) childRate)).toBaseIO
     | .error e => env.journal "locks.announceFailed" [("id", r.id), ("error", toString e)]
 
 /-- Range scans one look for the locks behind may make before the pass goes on; each is a minute at most. -/
@@ -618,8 +635,8 @@ def startLockMove (a : PqsbApp) (env : Env) (move : LockMove) : IO Unit := do
     ("threads", toString (← a.threadCount))]
   discard <| IO.asTask (prio := .dedicated) (a.run env job secrets lock template)
 
-/-- `Backend.cancelLockMove`: the search stops, and the lock forgets it. -/
-def cancelLockMove (a : PqsbApp) (env : Env) (id : String) : IO Unit := do
+/-- Stop the running search job for `id` (if any) and wait for its threads to finish and write their checkpoint. -/
+private def stopLockJob (a : PqsbApp) (id : String) : IO Unit := do
   for job in ← a.jobs.get do
     if job.id == id then
       job.stop.set
@@ -627,10 +644,19 @@ def cancelLockMove (a : PqsbApp) (env : Env) (id : String) : IO Unit := do
         if ← job.done.get then break
         IO.sleep 50
   a.jobs.modify (·.filter (·.id != id))
+
+/-- `Backend.cancelLockMove`: the search stops, and the lock forgets it. -/
+def cancelLockMove (a : PqsbApp) (env : Env) (id : String) : IO Unit := do
+  a.stopLockJob id
   let r ← a.change id fun r => pure r.searchDropped
   env.journal "locks.searchCancelled" [("id", r.id)]
 
-/-- `Backend.announceLock`: the signed spend, as it is, to the broadcaster again. -/
+/-- `Backend.pauseLockMove`: stops a running search without dropping its progress, keeping its checkpoint on disk. -/
+def pauseLockMove (a : PqsbApp) (env : Env) (id : String) : IO Unit := do
+  a.stopLockJob id
+  env.journal "locks.searchPaused" [("id", id)]
+
+/-- `Backend.announceLock`: the signed spend, as it is, to the broadcaster again (plus any pending CPFP child). -/
 def announceLock (a : PqsbApp) (env : Env) (id : String) : IO Unit := do
   let r ← a.record id
   let some raw := r.signedTx | failText "That lock has no signed spend."
@@ -638,6 +664,136 @@ def announceLock (a : PqsbApp) (env : Env) (id : String) : IO Unit := do
   let some stack := (← env.get).stack | failText "Winnow is not connected to the network."
   let txid ← runNet (stack.broadcaster.broadcast raw none)
   env.journal "locks.announced" [("id", r.id), ("txid", Winnow.displayHex txid)]
+  if let some (childTx, childRate) ← pendingChildFor stack.broadcaster txid then
+    discard <| runNet (stack.broadcaster.broadcast (childTx.serialized true) childRate)
+
+/-- Shared validation for a signed, unconfirmed lock spend eligible for CPFP bumping. -/
+private def signedSpendDetails (a : PqsbApp) (env : Env) (id : String) :
+    IO (PqsbLockRecord × Wallet × Transaction × Transaction.Output × Int × Nat) := do
+  requireOffered env
+  let r ← a.record id
+  unless r.phase == .signed do failText "Only a signed, unconfirmed lock spend can be bumped."
+  let some coin := r.coin? | failText "The lock has not been paid."
+  let some parentRaw := r.signedTx | failText "That lock has no signed spend."
+  let .ok parentTx := Transaction.decode parentRaw | failText "The signed spend could not be decoded."
+  let some parentOut := parentTx.outputs[0]? | failText "The signed spend has no output."
+  let w ← needWallet env
+  let parentFee := (coin.amount - parentOut.value).toInt
+  let parentVsize := TransactionBuilder.vsize parentTx
+  return (r, w, parentTx, parentOut, parentFee, parentVsize)
+
+/-- Looks up the wallet key metadata for `scriptPubKey` so a CPFP child can spend it. -/
+private def childCoinKey (w : Wallet) (scriptPubKey : ByteArray) : IO CoinKey := do
+  let map ← runWM (w.watchMap (← w.state))
+  let some ck := map[scriptPubKey]? | failText "The signed spend's output is not owned by this wallet."
+  return ck
+
+/-- `Backend.previewLockBump`: computes a 1-input CPFP child transaction spending the unconfirmed signed
+lock spend's output back to this wallet at a combined package rate of `milli` thousandths of sat/vB. -/
+def previewLockBump (a : PqsbApp) (env : Env) (id : String) (milli : Nat) : IO LockBump := do
+  let (_, w, parentTx, parentOut, parentFee, parentVsize) ← a.signedSpendDetails env id
+  discard <| childCoinKey w parentOut.scriptPubKey
+  let rate := rateOfMilli milli
+  unless rate.isFinite && rate > 0 && rate ≤ 10_000 do
+    failText (FeeBumpError.invalidFeeRate rate).description
+  requireRelayFloors env rate
+  let parentTxid := parentTx.txid
+  let prevChild ← match (← env.get).stack with
+    | some s => pendingChildFor s.broadcaster parentTxid
+    | none => pure none
+  let (currentVsize, currentFee, prevChildFee, prevChildRate) := match prevChild with
+    | some (prevTx, _) =>
+      let prevVsize := TransactionBuilder.vsize prevTx
+      let prevOutVal := (prevTx.outputs[0]?.map (·.value)).getD 0
+      let pFee := (parentOut.value - prevOutVal).toInt
+      let pRate := if prevVsize > 0 then Float.ofInt pFee / prevVsize.toFloat else 0
+      (parentVsize + prevVsize, parentFee + pFee, pFee, pRate)
+    | none => (parentVsize, parentFee, (0 : Int), (0 : Float))
+  let currentRate := if currentVsize > 0 then Float.ofInt currentFee / currentVsize.toFloat else 0
+  unless rate > currentRate do
+    failText (FeeBumpError.feeRateNotHigher currentRate rate).description
+  let (destAddress, destScript) ← destination w
+  let childVsize := (TransactionBuilder.signedVSize 1 #[{ value := 0, scriptPubKey := destScript }]).toNat
+  let packageVsize := parentVsize + childVsize
+  let targetPackageFee : Int := ((packageVsize * milli + 999) / 1000 : Nat)
+  let minChildOwnFee : Int := ((childVsize * max 1000 milli + 999) / 1000 : Nat)
+  let incrementalBumpFee : Int :=
+    if prevChild.isSome then prevChildFee + ((childVsize * 1000 + 999) / 1000 : Nat) else 0
+  let mut childFee := max (max (targetPackageFee - parentFee) minChildOwnFee) incrementalBumpFee
+  if prevChild.isSome && childVsize > 0 && Float.ofInt childFee / childVsize.toFloat ≤ prevChildRate then
+    childFee := childFee + 1
+  let packageFee := parentFee + childFee
+  let packageRateMilli := if packageVsize > 0 then (packageFee.toNat * 1000) / packageVsize else 0
+  let receives := parentOut.value.toInt - childFee
+  let dust := CoinSelection.dustThreshold destScript
+  unless receives ≥ dust do
+    failText s!"The lock's output ({satsText parentOut.value.toInt}) cannot pay a {satsText childFee} child fee and leave at least {satsText dust}."
+  return {
+    id, parentTxid := Winnow.displayHex parentTxid, parentVsize, parentFee, childVsize, childFee,
+    packageFee, packageRateMilli, destination := destAddress, receives, replacesChild := prevChild.isSome }
+
+/-- `Backend.bumpLockFee`: after device authentication, signs and broadcasts the reviewed CPFP child
+transaction without ever modifying or re-signing the lock spend itself. -/
+def bumpLockFee (a : PqsbApp) (env : Env) (bump : LockBump) : IO String := exclusively env do
+  let (r, w, parentTx, parentOut, parentFee, parentVsize) ← a.signedSpendDetails env bump.id
+  let some stack := (← env.get).stack | failWith .noStack
+  let parentTxid := parentTx.txid
+  unless Winnow.displayHex parentTxid == bump.parentTxid &&
+      bump.parentVsize == parentVsize && bump.parentFee == parentFee &&
+      bump.receives == parentOut.value.toInt - bump.childFee &&
+      bump.packageFee == parentFee + bump.childFee do
+    failWith .sendReviewChanged
+  let some destScript := (AddressDecoder.scriptPubKey bump.destination w.network).toOption | failWith .sendReviewChanged
+  let expectedChildVsize := (TransactionBuilder.signedVSize 1 #[{ value := 0, scriptPubKey := destScript }]).toNat
+  unless bump.childVsize == expectedChildVsize && bump.childFee ≥ (expectedChildVsize : Int) &&
+      bump.receives ≥ CoinSelection.dustThreshold destScript do
+    failWith .sendReviewChanged
+  let prevChild ← pendingChildFor stack.broadcaster parentTxid
+  unless bump.replacesChild == prevChild.isSome do failWith .sendReviewChanged
+  if let some (prevTx, _) := prevChild then
+    let prevVsize := TransactionBuilder.vsize prevTx
+    let prevOutVal := (prevTx.outputs[0]?.map (·.value)).getD 0
+    let prevChildFee := (parentOut.value - prevOutVal).toInt
+    let prevChildRate := if prevVsize > 0 then Float.ofInt prevChildFee / prevVsize.toFloat else 0
+    unless bump.childFee ≥ prevChildFee + ((expectedChildVsize * 1000 + 999) / 1000 : Nat) &&
+        Float.ofInt bump.childFee / expectedChildVsize.toFloat > prevChildRate do
+      failWith .sendReviewChanged
+  let ck ← childCoinKey w parentOut.scriptPubKey
+  let childRate := Float.ofInt bump.childFee / expectedChildVsize.toFloat
+  requireRelayFloors env childRate
+  let parentUtxo : WalletUTXO := {
+    txid := parentTxid, vout := 0, amount := parentOut.value, scriptPubKey := parentOut.scriptPubKey,
+    chain := ck.chain, index := ck.index, height := 0, card := ck.card }
+  let tipHeight ← stack.chain.height
+  let childOutput : Payment := { amount := Int64.ofInt bump.receives, scriptPubKey := destScript }
+  let unsigned ← match TransactionBuilder.build #[parentUtxo.outpoint] #[childOutput] none
+      (sequence := TransactionBuilder.defaultSequence) (locktime := tipHeight) with
+    | .ok t => pure t
+    | .error e => failText s!"The child transaction could not be built ({e.name})."
+  let (_, signedChild) ← runWM (w.sign unsigned #[parentUtxo] none none)
+  match Wallet.checkStandardSize signedChild with
+  | .ok () => pure ()
+  | .error e => failText e.description
+  unless signedChild.inputs.size == 1 && signedChild.inputs[0]!.previousOutput == parentUtxo.outpoint &&
+      signedChild.outputs == #[{ value := childOutput.amount, scriptPubKey := childOutput.scriptPubKey }] do
+    failWith .sendReviewChanged
+  let c ← env.get
+  discard <| (env.walletWrite c.walletSerial "locks.bumpReceive" w.freshReceiveAddress).toBaseIO
+  -- Ensure the signed parent spend is queued for relay alongside the child, then broadcast the child.
+  if (← stack.broadcaster.rawTransaction parentTxid).isNone then
+    if let some parentRaw := r.signedTx then
+      let parentRate := if parentVsize > 0 then some (Float.ofInt parentFee / parentVsize.toFloat) else none
+      discard <| (runNet (stack.broadcaster.broadcast parentRaw parentRate)).toBaseIO
+  let childRaw := signedChild.serialized true
+  let exactRate := Float.ofInt bump.childFee / (TransactionBuilder.vsize signedChild).toFloat
+  let childTxid ← runNet (stack.broadcaster.broadcast childRaw (some exactRate))
+  if let some (prevTx, _) := prevChild then
+    if prevTx.txid != childTxid then
+      runNet (stack.broadcaster.cancel prevTx.txid)
+  env.journal "locks.childBumped"
+    [("id", r.id), ("parentTxid", bump.parentTxid), ("childTxid", Winnow.displayHex childTxid),
+     ("packageFee", toString bump.packageFee)]
+  return Winnow.displayHex childTxid
 
 /-- The rate, measured once, on a thread of its own: a third of a second on every thread a search uses. -/
 def measure (a : PqsbApp) : IO Unit := do
@@ -649,7 +805,7 @@ def measure (a : PqsbApp) : IO Unit := do
 
 /-- A lock as the screens show it. -/
 def info (a : PqsbApp) (network : Tx.BitcoinNetwork) (tip : UInt32) (outputScript : ByteArray) (behind : Bool)
-    (r : PqsbLockRecord) : IO LockInfo := do
+    (broadcaster : Option Winnow.IO.TxBroadcaster) (r : PqsbLockRecord) : IO LockInfo := do
   let job := (← a.jobs.get).find? (·.id == r.id)
   let running ← match job with
     | some job => do pure !(← job.done.get)
@@ -665,12 +821,32 @@ def info (a : PqsbApp) (network : Tx.BitcoinNetwork) (tip : UInt32) (outputScrip
     | .spent => .spent | .spentElsewhere => .spentElsewhere
     | .funded => if running then .searching else .funded
   let coin := r.coin?
+  let decodedSigned := r.signedTx.bind fun raw => (Transaction.decode raw).toOption
+  let parentVsize := (decodedSigned.map TransactionBuilder.vsize).getD 0
+  let parentFee : Int := match coin, decodedSigned.bind (·.outputs[0]?) with
+    | some c, some o => (c.amount - o.value).toInt
+    | _, _ => 0
+  let child ← match r.phase == .signed, broadcaster, decodedSigned with
+    | true, some b, some tx => pendingChildFor b tx.txid
+    | _, _, _ => pure none
+  let (effectiveRateMilli, childTxid, childReceives) := match child, decodedSigned.bind (·.outputs[0]?) with
+    | some (childTx, _), some parentOut =>
+      let childVsize := TransactionBuilder.vsize childTx
+      let childOutVal : Int64 := match childTx.outputs[0]? with | some o => o.value | none => 0
+      let childFee := (parentOut.value - childOutVal).toInt
+      let pkgVsize := parentVsize + childVsize
+      let pkgFee := parentFee + childFee
+      let rateMilli := if pkgVsize > 0 then (pkgFee.toNat * 1000) / pkgVsize else 0
+      (rateMilli, some (Winnow.displayHex childTx.txid), some childOutVal.toInt)
+    | _, _ =>
+      let rateMilli := if parentVsize > 0 then (parentFee.toNat * 1000) / parentVsize else 0
+      (rateMilli, none, none)
   -- what the last look said; before any has, a wallet with blocks left to scan is what a new lock waits for
   let note := (← a.checkNote.get) <|> (if behind then some waitingForSyncText else none)
-  return {
+  return ({
     id := r.id, level := r.level.bits, phase
-    address := if r.phase == .checking then "" else (AddressDecoder.address r.scriptPubKey network).getD ""
-    checkNote := if r.phase == .checking then note.getD "" else ""
+    address := if r.phase == PqsbLock.Phase.checking then "" else (AddressDecoder.address r.scriptPubKey network).getD ""
+    checkNote := if r.phase == PqsbLock.Phase.checking then note.getD "" else ""
     amount := (coin.map (·.amount.toInt)).getD 0
     confirmations := match coin with
       | some coin => if tip ≥ coin.height then (tip - coin.height).toNat + 1 else 0
@@ -678,12 +854,13 @@ def info (a : PqsbApp) (network : Tx.BitcoinNetwork) (tip : UInt32) (outputScrip
     neededConfirmations := neededConfirmations network
     laterPayments := r.deposits.size - 1
     minimumAmount := (PqsbLockRecord.minimumDeposit r.level outputScript cushionRate).toInt
-    tried, interrupted := r.phase == .funded && !running && r.search.isSome, failure
+    tried, interrupted := r.phase == PqsbLock.Phase.funded && !running && r.search.isSome, failure
     spendTxid := ((r.spendTxid <|> r.signedTxid?).map Winnow.displayHex).getD ""
-    receives := match r.search, r.signedTx.bind fun raw => (Transaction.decode raw).toOption with
-      | _, some tx => (tx.outputs[0]?.map (·.value.toInt)).getD 0
+    receives := match r.search, decodedSigned with
+      | _, some tx => match tx.outputs[0]? with | some o => o.value.toInt | none => 0
       | some s, none => s.outputValue.toInt
-      | none, none => 0 }
+      | none, none => 0
+    parentFee, parentVsize, effectiveRateMilli, childTxid, childReceives } : LockInfo)
 
 /-- `Backend.locksOverview`: the locks the person made or that were found paid, the levels, and the rate. -/
 def overview (a : PqsbApp) (env : Env) : IO LocksOverview := do
@@ -699,7 +876,8 @@ def overview (a : PqsbApp) (env : Env) : IO LocksOverview := do
   let outputScript := addressSizedScript
   let shown := store.records.filter fun r => r.offered || !r.deposits.isEmpty
   let behind := (← w.state).nextScanHeight != height + 1
-  let locks ← shown.toList.mapM (a.info w.network height outputScript behind)
+  let broadcaster := c.stack.map (·.broadcaster)
+  let locks ← shown.toList.mapM (a.info w.network height outputScript behind broadcaster)
   return {
     available := true, locks, notice := store.notice
     levels := offeredLevels.map fun level =>
@@ -728,7 +906,10 @@ def install (a : PqsbApp) (env : Env) (base : Backend) : Backend :=
     previewLockMove := a.previewLockMove env
     startLockMove := a.startLockMove env
     cancelLockMove := a.cancelLockMove env
+    pauseLockMove := a.pauseLockMove env
     announceLock := a.announceLock env
+    previewLockBump := a.previewLockBump env
+    bumpLockFee := a.bumpLockFee env
     previewSend := fun inputs => do
       let lock ← a.guardSend env inputs
       let preview ← base.previewSend inputs

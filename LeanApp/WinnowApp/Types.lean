@@ -722,6 +722,16 @@ structure LockInfo where
   spendTxid : String := ""
   /-- What the spend pays this wallet, once signed or while searched for. -/
   receives : Int := 0
+  /-- The fee paid by the signed spend (sats); 0 before signed or when unknown. -/
+  parentFee : Int := 0
+  /-- The virtual size of the signed spend (vbytes); 0 before signed. -/
+  parentVsize : Nat := 0
+  /-- Effective fee rate of the signed spend (and any pending CPFP child) in thousandths of sat/vB. -/
+  effectiveRateMilli : Nat := 0
+  /-- The pending CPFP child transaction ID (display hex), if one has been broadcast. -/
+  childTxid : Option String := none
+  /-- What the wallet receives after the pending CPFP child fee, if one exists. -/
+  childReceives : Option Int := none
   deriving Repr, Inhabited, BEq
 
 /-- A level a lock can be made at, with what its search takes on this device. -/
@@ -762,6 +772,22 @@ structure LockMove where
   typicalSeconds : Option Nat := none
   /-- A search interrupted earlier is taken up again, with the fee chosen then. -/
   resumes : Bool := false
+  deriving Repr, Inhabited, BEq
+
+/-- A CPFP child transaction reviewed for a stuck signed lock spend: spends the lock spend's output
+back to this wallet at a higher combined package fee rate, without ever re-signing the lock itself. -/
+structure LockBump where
+  id : String
+  parentTxid : String
+  parentVsize : Nat
+  parentFee : Int
+  childVsize : Nat
+  childFee : Int
+  packageFee : Int
+  packageRateMilli : Nat
+  destination : String
+  receives : Int
+  replacesChild : Bool := false
   deriving Repr, Inhabited, BEq
 
 end WinnowApp

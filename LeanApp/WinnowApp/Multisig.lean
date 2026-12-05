@@ -169,7 +169,7 @@ def CollectForm.cleared (f : CollectForm) : CollectForm :=
 over. Networking goes on: the peers, the chain and the scan are the network's, and every wallet kept there is
 scanned for. `open'` is the command that opens the place, given the new generation. -/
 def Model.switchWallet (m : Model) (open' : Nat → Cmd) : Model × List Cmd :=
-  let (m, endCont) := m.endContinuedSync false
+  let (m, endCont) := m.endAllContinued
   let m0 := m.nextWallet
   let m' := { m0 with stage := Stage.loading, status := ({} : Status), records := ({} : Records),
                       multisig := ({} : MultisigOverview), collect := m0.collect.cleared,

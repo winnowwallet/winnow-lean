@@ -109,6 +109,7 @@ def Model.fail (m : Model) (target : FailTarget) (cancelled : Bool := false) (me
   -- a cancelled authentication is a decision: the screen is as it was, with nothing to say
   | .locks =>
     { m with lockForm := { m.lockForm with creating := false, finding := false, reviewing := false, starting := false,
+                                             bumpReviewing := false, bumping := false,
                                              error := if cancelled then none else some message } }
 
 /-! ## Continued background sync (iOS 26 `BGContinuedProcessingTask`) -/
@@ -213,6 +214,115 @@ def Model.onContinuedTaskExpired (m : Model) (id : String) (tag : Option Nat) : 
     if id' == id then
       ({ m with continuedSync := none, continuedSyncOutcome := .expired },
        [.completeBackgroundTask id false tag] ++ stop)
+    else (m, [])
+  | none => (m, [])
+
+/-! ## Continued background lock search (iOS 26 `BGContinuedProcessingTask`) -/
+
+/-- End any active continued lock search, answering `bgtask.complete` when iOS had launched it. -/
+def Model.endContinuedLockSearch (m : Model) (success : Bool)
+    (outcome : ContinuedLockSearchOutcome := if success then .completed else .none) : Model × List Cmd :=
+  let base := { m with continuedLockSearch := none, continuedLockSearchOutcome := outcome }
+  match m.continuedLockSearch with
+  | some (.running id _ _ _ tag _ _) => (base, [.completeBackgroundTask id success tag])
+  | some (.requested ..) => (base, [])
+  | none => (m, [])
+
+/-- End all active continued background tasks (sync and lock search) when switching wallets/networks or deleting. -/
+def Model.endAllContinued (m : Model) : Model × List Cmd :=
+  let (m1, cs1) := m.endContinuedSync false
+  let (m2, cs2) := m1.endContinuedLockSearch false
+  ({ m2 with continuedLockSearchRefusedFor := none }, cs1 ++ cs2)
+
+/-- Ask iOS (while foreground-active) to keep a PQSB lock search running if the person leaves the app. -/
+def Model.requestContinuedLockSearch (m : Model) (lockId : String) (level tried : Nat)
+    (seenSearching : Bool := false) : Model × List Cmd :=
+  if !m.active || m.continuedLockSearchRefusedFor == some lockId then (m, []) else
+  let net := m.settings.network
+  let title := lockSearchTitle level
+  let (completed, total, subtitle) := lockSearchProgress level tried
+  let submit (extra : List Cmd) : Model × List Cmd :=
+    let serial := m.continuedLockSearchSerial + 1
+    let id := lockSearchTaskID net serial
+    ({ m with continuedLockSearch := some (.requested id lockId level net seenSearching),
+              continuedLockSearchSerial := serial, continuedLockSearchOutcome := .none },
+     extra ++ [.continueBackgroundLockSearch id title subtitle])
+  match m.continuedLockSearch with
+  | some (.requested id' lid lvl n seen) =>
+    if lid == lockId && n == net then
+      ({ m with continuedLockSearch := some (.requested id' lid lvl n (seen || seenSearching)) }, [])
+    else submit []
+  | some (.running id' lid lvl n tag seen lastTried) =>
+    if lid == lockId && n == net then
+      ({ m with continuedLockSearch := some (.running id' lid lvl n tag (seen || seenSearching) (max lastTried tried)) },
+       [.progressBackgroundLockSearch id' tag completed total title subtitle])
+    else submit [.completeBackgroundTask id' false tag]
+  | none => submit []
+
+/-- Advance or complete a continued lock search on a fresh `LocksOverview`. If a search is running while
+backgrounded without an active continued task, pause it cleanly so its checkpoint is saved on disk. -/
+def Model.advanceContinuedLockSearch (m : Model) (o : LocksOverview) : Model × List Cmd :=
+  match o.locks.find? (·.phase == .searching) with
+  | some l =>
+    match m.continuedLockSearch with
+    | none =>
+      if m.active then m.requestContinuedLockSearch l.id l.level l.tried (seenSearching := true)
+      else (m, [.pauseLockMove m.generation l.id])
+    | some cs =>
+      if cs.lockId != l.id then
+        if m.active then m.requestContinuedLockSearch l.id l.level l.tried (seenSearching := true)
+        else
+          let (m', endCs) := m.endContinuedLockSearch false .none
+          (m', endCs ++ [.pauseLockMove m'.generation l.id])
+      else
+        match cs with
+        | .requested id lid lvl n _ =>
+          ({ m with continuedLockSearch := some (.requested id lid lvl n true) }, [])
+        | .running id lid lvl n tag _ lastTried =>
+          let (completed, total, subtitle) := lockSearchProgress lvl l.tried
+          let changed := l.tried > lastTried || !cs.seenSearching
+          ({ m with continuedLockSearch := some (.running id lid lvl n tag true (max lastTried l.tried)) },
+           if changed then [.progressBackgroundLockSearch id tag completed total (lockSearchTitle lvl) subtitle] else [])
+  | none =>
+    let m := { m with continuedLockSearchRefusedFor := none }
+    match m.continuedLockSearch with
+    | none => (m, [])
+    | some cs =>
+      match o.locks.find? (·.id == cs.lockId) with
+      | some l =>
+        if l.phase == .signed || l.phase == .spent then m.endContinuedLockSearch true .completed
+        else if cs.seenSearching || l.failure.isSome then m.endContinuedLockSearch false .none
+        else (m, [])
+      | none =>
+        if cs.seenSearching then m.endContinuedLockSearch false .none else (m, [])
+
+/-- iOS launched a continued lock search task (`{"bgtask":{"id","kind":"continued","tag"}}`). -/
+def Model.onContinuedLockTaskLaunched (m : Model) (id : String) (tag : Option Nat) : Model × List Cmd :=
+  match m.continuedLockSearch with
+  | some cs =>
+    if cs.id == id then
+      let tried := ((m.locks.locks.find? (·.id == cs.lockId)).map (·.tried)).getD 0
+      let (completed, total, subtitle) := lockSearchProgress cs.level tried
+      ({ m with continuedLockSearch := some (.running id cs.lockId cs.level cs.network tag cs.seenSearching tried) },
+       [.progressBackgroundLockSearch id tag completed total (lockSearchTitle cs.level) subtitle])
+    else (m, [.completeBackgroundTask id false tag])
+  | none => (m, [.completeBackgroundTask id false tag])
+
+/-- iOS expired or the person cancelled a continued lock search task: pause the search (saving its
+checkpoint cleanly) before completing the task. -/
+def Model.onContinuedLockTaskExpired (m : Model) (id : String) (tag : Option Nat) : Model × List Cmd :=
+  match m.continuedLockSearch with
+  | some (.running id' lockId _ _ launchTag _ _) =>
+    if id' == id && sameLaunch tag launchTag then
+      ({ m with continuedLockSearch := none, continuedLockSearchOutcome := .expired,
+                continuedLockSearchRefusedFor := some lockId },
+       [.expireLockSearch m.generation lockId id launchTag])
+    else (m, [])
+  | some (.requested id' lockId _ _ _) =>
+    if id' == id then
+      ({ m with continuedLockSearch := none, continuedLockSearchOutcome := .expired,
+                continuedLockSearchRefusedFor := some lockId },
+       [.expireLockSearch m.generation lockId id tag])
     else (m, [])
   | none => (m, [])
 

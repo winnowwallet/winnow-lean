@@ -31,8 +31,14 @@ def Model.background (m : Model) : Model × List Cmd :=
     | some i => m1.closeFrom i
     | none => (m1, [])
   let stopNet : List Cmd := if m.continuedSync.isSome then [] else [.stopNetworking]
+  -- if a lock search is running without an active/requested continued task, pause it cleanly now so its checkpoint is saved
+  let pauseLock : List Cmd :=
+    if m.continuedLockSearch.isSome then []
+    else match m.locks.locks.find? (·.phase == .searching) with
+      | some l => [.pauseLockMove m2.generation l.id]
+      | none => []
   -- `BackgroundSyncScheduler.shared.schedule()` on every trip to the background
-  (m2, stopNet ++ [.stopWatchingAddress, .scheduleBackgroundTasks, .cloudScene false] ++ m.discardExport ++ cs)
+  (m2, stopNet ++ pauseLock ++ [.stopWatchingAddress, .scheduleBackgroundTasks, .cloudScene false] ++ m.discardExport ++ cs)
 
 /-- An answer for the current generation of the wallet's tasks. -/
 def Model.current (m : Model) (g : Nat) : Bool := g == m.generation
@@ -107,7 +113,7 @@ def Model.onWalletHost (m : Model) (h : Host) : Model × List Cmd :=
   | .deleted g =>
     -- the wallet is gone whether or not the scene left the front meanwhile
     if !m.sameWallet g then (m, []) else
-    let (m, endCont) := m.endContinuedSync false
+    let (m, endCont) := m.endAllContinued
     let m' := m.nextWallet
     let m' := { m' with stage := Stage.loading, walletID := none, status := ({} : Status), records := ({} : Records),
                         multisig := ({} : MultisigOverview), collect := m'.collect.cleared }
@@ -254,7 +260,10 @@ def Model.onSystemHost (m : Model) (h : Host) : Model × List Cmd :=
   | .captured on => ({ m with captured := on }, [])
   | .backgroundRefresh available => ({ m with backgroundRefreshAvailable := available }, [])
   | .bgtask id kind tag =>
-    if kind == "continued" then m.onContinuedTaskLaunched id tag else
+    if kind == "continued" then
+      if id.startsWith lockSearchPrefix then m.onContinuedLockTaskLaunched id tag
+      else m.onContinuedTaskLaunched id tag
+    else
     -- `handle(_:)`: ask for the next checks first; a task launched before the wallet opened waits for boot
     -- each identifier waits, and a second launch of one replaces it: the shell has ended the first
     if m.stage == .loading then
@@ -262,7 +271,10 @@ def Model.onSystemHost (m : Model) (h : Host) : Model × List Cmd :=
         [.scheduleBackgroundTasks])
     else (m, [.scheduleBackgroundTasks, .runBackgroundTask id kind tag m.settings])
   | .bgtaskExpired id kind tag =>
-    if kind == "continued" || m.continuedSync.any (·.id == id) then m.onContinuedTaskExpired id tag else
+    if kind == "continued" || m.continuedSync.any (·.id == id) || m.continuedLockSearch.any (·.id == id) then
+      if id.startsWith lockSearchPrefix || m.continuedLockSearch.any (·.id == id) then m.onContinuedLockTaskExpired id tag
+      else m.onContinuedTaskExpired id tag
+    else
     -- expired before boot ran it: no run exists, so the task is answered here, once, unsuccessfully, with
     -- its launch's tag; otherwise its run is expired, and an expiry after the run completed, or one naming an
     -- older launch than the one waiting or running, changes nothing (records-test's `backgroundTaskCommands`)
@@ -280,6 +292,20 @@ def Model.onSystemHost (m : Model) (h : Host) : Model × List Cmd :=
     | none =>
       if err == "unavailable" then
         ({ m with continuedSyncOutcome := .refused err detail }, [])
+      else (m, [])
+    | _ => (m, [])
+  | .continuedLockSearchRefused id err detail =>
+    match m.continuedLockSearch with
+    | some (.requested id' lockId _ _ _) =>
+      if id' == id then
+        let m' := { m with continuedLockSearch := none,
+                             continuedLockSearchOutcome := .refused err detail,
+                             continuedLockSearchRefusedFor := some lockId }
+        (m', if m'.active then [] else [.pauseLockMove m'.generation lockId])
+      else (m, [])
+    | none =>
+      if err == "unavailable" then
+        ({ m with continuedLockSearchOutcome := .refused err detail }, [])
       else (m, [])
     | _ => (m, [])
   | .scene active =>
@@ -359,7 +385,7 @@ where onArea (h : Host) (m : Model) : Model × List Cmd :=
   | .pasteParsed .. | .senderLookup .. =>
     m.onPeopleHost h
   | .copiedExpired .. | .captured .. | .backgroundRefresh .. | .bgtask .. | .bgtaskExpired ..
-  | .continuedSyncRefused .. | .scene .. | .sceneInactive | .ledgerScanDue .. | .ledgersNearby .. =>
+  | .continuedSyncRefused .. | .continuedLockSearchRefused .. | .scene .. | .sceneInactive | .ledgerScanDue .. | .ledgersNearby .. =>
     m.onSystemHost h
   | .pasted target text => m.onPasted target text
   | .multisig .. | .multisigChecked .. | .multisigAdded .. | .multisigCreated .. | .multisigRemoved ..
@@ -367,14 +393,15 @@ where onArea (h : Host) (m : Model) : Model × List Cmd :=
   | .ledgerAddressShown .. | .ledgerRegistered .. =>
     m.onMultisigHost h
   | .signerSaved .. | .signerRenamed .. | .signerRemoved .. => m.onSignerHost h
-  | .locks .. | .lockCreated .. | .locksFound .. | .lockMoveReviewed .. | .lockChanged .. => m.onLockHost h
+  | .locks .. | .lockCreated .. | .locksFound .. | .lockMoveReviewed .. | .lockChanged ..
+  | .lockBumpReviewed .. | .lockBumped .. => m.onLockHost h
 
 /-- Switch to the other network's wallet (`switchNetwork`): a new generation, nothing carried over. -/
 def Model.switchNetwork (m : Model) (net : Network) : Model × List Cmd :=
   if net == m.settings.network then (m, []) else
   -- a test session locked to one network stays there
   if m.forcedNetwork.any (· != net) then (m, []) else
-  let (m, endCont) := m.endContinuedSync false
+  let (m, endCont) := m.endAllContinued
   let s := { m.settings with network := net }
   let m0 := m.nextWallet
   let m' := { m0 with settings := s, stage := Stage.loading, status := ({} : Status), records := ({} : Records),

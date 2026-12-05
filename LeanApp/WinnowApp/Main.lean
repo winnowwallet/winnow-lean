@@ -27,6 +27,11 @@ initialize lastPostedSnapshot : IO.Ref String ← IO.mkRef ""
 /-- Whether an iOS 26 continued background sync is live: the status watcher sends periodic progress heartbeats
 while waiting on slow peers so iOS does not expire the task for silence. -/
 initialize continuedSyncActive : IO.Ref Bool ← IO.mkRef false
+/-- Whether an iOS 26 continued background lock search is live, its watcher token, and the wallet generation
+for `.locks` posts so progress continues even after foreground networking stops. -/
+initialize continuedLockSearchActive : IO.Ref Bool ← IO.mkRef false
+initialize lockWatcherToken : IO.Ref Nat ← IO.mkRef 0
+initialize lockSearchGen : IO.Ref Nat ← IO.mkRef 0
 /-- The background checks running, by task identifier, each with the serial of its launch here and the
 shell's tag for it (`BackgroundSyncRun`): at most one per identifier, since a later launch supersedes the
 run before it. -/
@@ -649,6 +654,26 @@ def answerBackgroundTask (fx : Effects Host) (id : String) (success : Bool) (tag
   discard <| fx.ask "bgtask.complete" (Json.mkObj ([("id", Json.str id), ("success", Json.bool success)] ++
     tag.toList.map fun t => ("tag", toJson t)))
 
+/-- `bgtask.progress`: shared helper for continued background sync and continued lock search. -/
+def sendBackgroundProgress (fx : Effects Host) (activeFlag : IO.Ref Bool) (id : String) (tag : Option Nat)
+    (completed total : Nat) (title subtitle : String) : IO Unit := discard <| IO.asTask do
+  activeFlag.set true
+  let args := Json.mkObj (
+    [("id", Json.str id), ("completed", toJson completed), ("total", toJson total),
+     ("title", Json.str title), ("subtitle", Json.str subtitle)] ++
+    tag.toList.map fun t => ("tag", toJson t))
+  discard <| fx.ask "bgtask.progress" args
+
+/-- `bgtask.continue`: submit a continued processing task and decode the shell's acceptance/refusal. -/
+def askContinueBackgroundTask (fx : Effects Host) (id title subtitle : String) : IO (Bool × String × String) := do
+  let args := Json.mkObj [("id", Json.str id), ("title", Json.str title), ("subtitle", Json.str subtitle)]
+  let r ← IO.wait (← fx.ask "bgtask.continue" args)
+  let ok := (r.getObjValAs? Bool "ok").toOption.getD false
+  let err := (r.getObjValAs? String "error").toOption.getD "unknown"
+  let detail := (r.getObjValAs? String "detail").toOption.getD ""
+  journal "bgtask.continue" [("id", id), ("ok", toString ok), ("error", if ok then "" else err)]
+  return (ok, err, detail)
+
 /-- The shell's capabilities: the clipboard, timers, links, the journal, iCloud and background tasks. -/
 def performShell (b : Backend) (fx : Effects Host) (c : Cmd) : IO Unit := do
   match c with
@@ -713,26 +738,51 @@ def performShell (b : Backend) (fx : Effects Host) (c : Cmd) : IO Unit := do
       -- an expiry naming an older launch than the run registered under `id` leaves that run alone
       | none => pure ()
   | .completeBackgroundTask id success tag => do
-      -- expired before boot ran it, or a continued sync that finished/expired
+      -- expired before boot ran it, or a continued sync / lock search that finished/expired
       if id.startsWith Real.backgroundContinuedPrefix then continuedSyncActive.set false
+      if id.startsWith WinnowApp.lockSearchPrefix then
+        continuedLockSearchActive.set false
+        lockWatcherToken.modify (· + 1)
       answerBackgroundTask fx id success tag
   | .continueBackgroundSync id title subtitle => discard <| IO.asTask do
-      let args := Json.mkObj [("id", Json.str id), ("title", Json.str title), ("subtitle", Json.str subtitle)]
-      let r ← IO.wait (← fx.ask "bgtask.continue" args)
-      let ok := (r.getObjValAs? Bool "ok").toOption.getD false
-      let err := (r.getObjValAs? String "error").toOption.getD "unknown"
-      let detail := (r.getObjValAs? String "detail").toOption.getD ""
-      journal "bgtask.continue" [("id", id), ("ok", toString ok), ("error", if ok then "" else err)]
+      let (ok, err, detail) ← askContinueBackgroundTask fx id title subtitle
       unless ok do
         continuedSyncActive.set false
         fx.post (.continuedSyncRefused id err detail)
-  | .progressBackgroundSync id tag completed total title subtitle => discard <| IO.asTask do
-      continuedSyncActive.set true
-      let args := Json.mkObj (
-        [("id", Json.str id), ("completed", toJson completed), ("total", toJson total),
-         ("title", Json.str title), ("subtitle", Json.str subtitle)] ++
-        tag.toList.map fun t => ("tag", toJson t))
-      discard <| fx.ask "bgtask.progress" args
+  | .continueBackgroundLockSearch id title subtitle => discard <| IO.asTask do
+      let (ok, err, detail) ← askContinueBackgroundTask fx id title subtitle
+      if !ok then
+        continuedLockSearchActive.set false
+        lockWatcherToken.modify (· + 1)
+        fx.post (.continuedLockSearchRefused id err detail)
+      else
+        continuedLockSearchActive.set true
+        let token ← lockWatcherToken.modifyGet fun t => (t + 1, t + 1)
+        discard <| IO.asTask (prio := .dedicated) do
+          let mut lastLocks : Option LocksOverview := none
+          let mut idleTicks : Nat := 0
+          while (← lockWatcherToken.get) == token && (← continuedLockSearchActive.get) do
+            try
+              let locks ← b.locksOverview
+              if !locks.locks.any (·.phase == .searching) then
+                if lastLocks != some locks then
+                  fx.post (.locks (← lockSearchGen.get) locks)
+                break
+              if lastLocks != some locks then
+                lastLocks := some locks
+                idleTicks := 0
+                fx.post (.locks (← lockSearchGen.get) locks)
+              else
+                idleTicks := idleTicks + 1
+                if idleTicks ≥ 5 then
+                  idleTicks := 0
+                  fx.post (.locks (← lockSearchGen.get) locks)
+            catch _ => pure ()
+            IO.sleep 1000
+  | .progressBackgroundSync id tag completed total title subtitle =>
+      sendBackgroundProgress fx continuedSyncActive id tag completed total title subtitle
+  | .progressBackgroundLockSearch id tag completed total title subtitle =>
+      sendBackgroundProgress fx continuedLockSearchActive id tag completed total title subtitle
   | .backgroundRefreshStatus =>
     fx.cap "bgtask.refreshStatus" Json.null fun r =>
       .backgroundRefresh ((r.getObjValAs? String "status").toOption.getD "available" == "available")
@@ -754,6 +804,7 @@ def performLocks (b : Backend) (fx : Effects Host) (c : Cmd) : IO Unit := do
   match c with
   | .locksOverview g => background fx g (.multisig .overview) do
       -- the screens are open: what a search takes here is worth measuring
+      lockSearchGen.set g
       b.measureLockSearch
       return .locks g (← b.locksOverview)
   | .createLock g level =>
@@ -767,14 +818,33 @@ def performLocks (b : Backend) (fx : Effects Host) (c : Cmd) : IO Unit := do
       return .lockMoveReviewed g (← b.previewLockMove id priority none)
   | .startLockMove g move =>
       authenticated fx g .locks s!"Move {satsText move.receives} out of this lock to your wallet" do
+        lockSearchGen.set g
         b.startLockMove move
         return .lockChanged g move.id
   | .cancelLockMove g id => background fx g .locks do
+      continuedLockSearchActive.set false
+      lockWatcherToken.modify (· + 1)
       b.cancelLockMove id
       return .lockChanged g id
+  | .pauseLockMove g id => background fx g .locks do
+      continuedLockSearchActive.set false
+      lockWatcherToken.modify (· + 1)
+      b.pauseLockMove id
+      return .lockChanged g id
+  | .expireLockSearch g lockId taskId tag => discard <| IO.asTask (prio := .dedicated) do
+      continuedLockSearchActive.set false
+      lockWatcherToken.modify (· + 1)
+      try b.pauseLockMove lockId catch _ => pure ()
+      answerBackgroundTask fx taskId false tag
+      fx.post (.lockChanged g lockId)
   | .announceLock g id => background fx g .locks do
       b.announceLock id
       return .lockChanged g id
+  | .previewLockBump g id _ milli => background fx g .locks do
+      return .lockBumpReviewed g (← b.previewLockBump id milli)
+  | .bumpLockFee g bump =>
+      authenticated fx g .locks "Send a child transaction to speed up this lock spend" do
+        return .lockBumped g bump.id (← b.bumpLockFee bump)
   | _ => pure ()
 
 def perform (c : Cmd) (fx : Effects Host) : IO Unit := do
@@ -805,11 +875,12 @@ def perform (c : Cmd) (fx : Effects Host) : IO Unit := do
   | .abandonSpend .. | .scanLedgers .. | .askBluetooth =>
     performMultisig b fx c
   | .locksOverview .. | .createLock .. | .findLocks .. | .takeOverLock .. | .previewLockMove .. | .startLockMove ..
-  | .cancelLockMove .. | .announceLock .. =>
+  | .cancelLockMove .. | .pauseLockMove .. | .expireLockSearch .. | .announceLock .. | .previewLockBump .. | .bumpLockFee .. =>
     performLocks b fx c
   | .copy .. | .timer .. | .openURL .. | .setAppearance .. | .journal .. | .unlockRecords .. | .discoverCloud | .setAutomaticCloud .. | .restoreCloud ..
   | .suspendCloud | .cloudScene .. | .scheduleBackgroundTasks | .runBackgroundTask .. | .expireBackgroundTask ..
   | .completeBackgroundTask .. | .continueBackgroundSync .. | .progressBackgroundSync ..
+  | .continueBackgroundLockSearch .. | .progressBackgroundLockSearch ..
   | .backgroundRefreshStatus | .paste .. =>
     performShell b fx c
 

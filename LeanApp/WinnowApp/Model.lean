@@ -456,6 +456,11 @@ structure LockForm where
   reviewing : Bool := false
   move : Option LockMove := none
   starting : Bool := false
+  /-- CPFP child fee bump for a stuck signed lock spend. -/
+  bumpRateText : String := ""
+  bumpReviewing : Bool := false
+  bump : Option LockBump := none
+  bumping : Bool := false
   error : Option String := none
   deriving Repr, Inhabited
 
@@ -593,6 +598,69 @@ def continuedSyncProgress (p : SyncPhase) : Nat × Nat × String :=
   | .synced => (99, 100, "Finishing sync…")
   | .peerDiscoveryFailed => (0, 100, "No peers reachable")
 
+/-- An iOS 26 `BGContinuedProcessingTask` (`bgtask.continue`) keeping a PQSB lock search alive after the
+person leaves the app. Requested while foreground-active; iOS launches it with a `tag`, receives progress
+updates (`bgtask.progress`), and ends it when the search finds a spend, fails, is cancelled, switches
+wallets/networks, or iOS/the person expires it (`bgtaskExpired`, which saves the search checkpoint). -/
+inductive ContinuedLockSearch where
+  | requested (id lockId : String) (level : Nat) (network : Network) (seenSearching : Bool := false)
+  | running (id lockId : String) (level : Nat) (network : Network) (tag : Option Nat)
+      (seenSearching : Bool := false) (lastTried : Nat := 0)
+  deriving Repr, BEq, Inhabited
+
+def ContinuedLockSearch.id : ContinuedLockSearch → String
+  | .requested id .. | .running id .. => id
+
+def ContinuedLockSearch.lockId : ContinuedLockSearch → String
+  | .requested _ lockId .. | .running _ lockId .. => lockId
+
+def ContinuedLockSearch.level : ContinuedLockSearch → Nat
+  | .requested _ _ level .. | .running _ _ level .. => level
+
+def ContinuedLockSearch.network : ContinuedLockSearch → Network
+  | .requested _ _ _ n .. | .running _ _ _ n .. => n
+
+def ContinuedLockSearch.seenSearching : ContinuedLockSearch → Bool
+  | .requested _ _ _ _ seen | .running _ _ _ _ _ seen _ => seen
+
+def ContinuedLockSearch.withSeen (c : ContinuedLockSearch) (seen : Bool) : ContinuedLockSearch :=
+  match c with
+  | .requested id lid lvl n _ => .requested id lid lvl n seen
+  | .running id lid lvl n tag _ lastTried => .running id lid lvl n tag seen lastTried
+
+/-- Last observed outcome of an iOS 26 continued background lock search (`bgtask.continue`). -/
+inductive ContinuedLockSearchOutcome where
+  | none
+  | completed
+  | expired
+  | refused (error : String) (detail : String := "")
+  deriving Repr, BEq, Inhabited
+
+/-- Wildcard Info.plist identifier (`BGTaskSchedulerPermittedIdentifiers`) for continued lock searches. -/
+def lockSearchWildcard : String := "com.btcswift.app.lock-search.*"
+def lockSearchPrefix : String := "com.btcswift.app.lock-search."
+def lockSearchTaskID (n : Network) (serial : Nat := 1) : String :=
+  s!"{lockSearchPrefix}{n.name}-{serial}"
+
+/-- Privacy-safe Live Activity title for a continued lock search: level only, never balances, addresses,
+or wallet names. -/
+def lockSearchTitle (level : Nat) : String := s!"Level {level} lock search"
+
+/-- Expected tries for a level (`2^(logTries/100)`), rounded. -/
+def expectedLockTries : Nat → Nat
+  | 64 => 56_658
+  | 72 => 14_504_473
+  | 80 => 3_713_145_000
+  | _ => 100_000_000
+
+/-- Privacy-safe Live Activity progress `(completed, total, subtitle)` for `bgtask.progress`.
+`LNBackgroundTasks` clamps `completed` to `total - 1` so only `bgtask.complete` finishes the task. -/
+def lockSearchProgress (level tried : Nat) : Nat × Nat × String :=
+  let expected := expectedLockTries level
+  let total := max 100 (if tried < expected then expected else tried + max 1 (expected / 4))
+  let subtitle := if tried == 0 then "Starting search…" else s!"{groupDigits tried} transactions tried"
+  (tried, total, subtitle)
+
 /-- The wallet's answer at boot. -/
 inductive BootResult where
   | opened (walletID : String)
@@ -691,6 +759,14 @@ structure Model where
   continuedSyncSerial : Nat := 0
   /-- Last observed outcome of a continued background sync, shown in Settings → Network → Sync. -/
   continuedSyncOutcome : ContinuedSyncOutcome := .none
+  /-- An active or requested iOS 26 continued background lock search (`bgtask.continue`). -/
+  continuedLockSearch : Option ContinuedLockSearch := none
+  /-- Monotonic counter giving each submitted lock-search `BGContinuedProcessingTaskRequest` a unique suffix. -/
+  continuedLockSearchSerial : Nat := 0
+  /-- Last observed outcome of a continued background lock search. -/
+  continuedLockSearchOutcome : ContinuedLockSearchOutcome := .none
+  /-- Lock id for which `bgtask.continue` was refused/expired so we do not re-submit on every poll. -/
+  continuedLockSearchRefusedFor : Option String := none
   /-- The generation whose 30 s Ledger scan is ticking (one chain per generation). -/
   ledgerScanGen : Option Nat := none
   /-- The Ledger the nearby card offers. -/
@@ -790,6 +866,10 @@ inductive Host where
   | lockMoveReviewed (gen : Nat) (move : LockMove)
   /-- A lock's search began or was stopped, its spend was announced again, or it was taken over. -/
   | lockChanged (gen : Nat) (id : String)
+  /-- A CPFP child fee bump was reviewed for a signed lock spend. -/
+  | lockBumpReviewed (gen : Nat) (bump : LockBump)
+  /-- A CPFP child transaction for a signed lock spend was signed and broadcast. -/
+  | lockBumped (gen : Nat) (id childTxid : String)
   | ledgerAddressShown (gen : Nat) (id : String) (index : Nat) (r : Except String String)
   | pasted (target : PasteTarget) (text : String)
   | copiedExpired (key : String)
@@ -808,6 +888,8 @@ inductive Host where
   /-- `bgtask.continue` was refused (before iOS 26, Mac, or system refusal): drop the pending request,
   record the reason for Settings → Network → Sync, and stop networking if the app already moved to the background. -/
   | continuedSyncRefused (id : String) (error : String := "unavailable") (detail : String := "")
+  /-- `bgtask.continue` for a lock search was refused: clear the pending request and pause if backgrounded. -/
+  | continuedLockSearchRefused (id : String) (error : String := "unavailable") (detail : String := "")
   /-- Time for the next nearby-Ledger scan of generation `gen` (every 30 s while the app is open). -/
   | ledgerScanDue (gen : Nat) (again : Bool)
   /-- The Ledgers a scan saw (none: Bluetooth off, not allowed, or nothing in range). -/
@@ -1067,6 +1149,9 @@ inductive LockMsg where
   | start
   | cancel
   | announce
+  | setBumpRate (s : String)
+  | reviewBump
+  | bump
   deriving Inhabited
 
 inductive Msg where
@@ -1207,7 +1292,14 @@ inductive Cmd where
   /-- After device authentication ("Move this lock's coins to your wallet"). -/
   | startLockMove (gen : Nat) (move : LockMove)
   | cancelLockMove (gen : Nat) (id : String)
+  /-- Pause a running search without dropping its progress, saving its checkpoint on disk. -/
+  | pauseLockMove (gen : Nat) (id : String)
+  /-- Save a running search's checkpoint cleanly and then complete its expired `BGContinuedProcessingTask`. -/
+  | expireLockSearch (gen : Nat) (lockId taskId : String) (tag : Option Nat)
   | announceLock (gen : Nat) (id : String)
+  | previewLockBump (gen : Nat) (id rateText : String) (milli : Nat)
+  /-- After device authentication ("Speed up this lock spend"). -/
+  | bumpLockFee (gen : Nat) (bump : LockBump)
   /-- `e2e?.journal(name, fields:)` for what happens in the Model (test mode only; nothing otherwise). -/
   | journal (name : String) (fields : List (String × String))
   /-- Ask the shell whether Background App Refresh is on (`bgtask.refreshStatus`). -/
@@ -1240,6 +1332,10 @@ inductive Cmd where
   /-- Report progress for a running continued sync (`bgtask.progress`); iOS expires continued work that
   reports no progress. -/
   | progressBackgroundSync (id : String) (tag : Option Nat) (completed total : Nat) (title subtitle : String)
+  /-- Submit an iOS 26 continued processing task (`bgtask.continue`) while foreground-active for a lock search. -/
+  | continueBackgroundLockSearch (id title subtitle : String)
+  /-- Report progress for a running continued lock search (`bgtask.progress`). -/
+  | progressBackgroundLockSearch (id : String) (tag : Option Nat) (completed total : Nat) (title subtitle : String)
   /-- Look for Ledgers advertising nearby, without connecting (`ble.scan`). -/
   | scanLedgers (gen : Nat)
   /-- Ask for Bluetooth (`ble.state`, which makes iOS ask the person the first time). -/

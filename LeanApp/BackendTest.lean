@@ -2179,7 +2179,7 @@ def pqsbFlow (dir : String) (n : Node) : IO Unit := do
   check "locks: and this time the spend is kept and announced" (saved.phase == .signed && (← waitUntil 20_000 (do return (← n.mempool).contains saved.spendTxid))) (showLock saved)
   Faults.arm none
 
-  -- 5. A search interrupted (the app's end) and taken up again: level 72, on one thread so that it lasts.
+  -- 5. A search interrupted (paused) and taken up again: level 72, on one thread so that it lasts.
   let (third, _) ← fundedLock n ivy 72 150_000 mineAddr
   locks.threads.set (some 1)
   let move3 ← ivy.previewLockMove third 1 none
@@ -2187,12 +2187,13 @@ def pqsbFlow (dir : String) (n : Node) : IO Unit := do
   let running ← lockNamed ivy third
   check "locks: a search under way shows as one" (running.phase == .searching || running.phase == .signed) (showLock running)
   discard <| waitUntil 60_000 (do let l ← lockNamed ivy third; return l.tried > 0 || l.phase == .signed)
-  locks.stopJobs
+  ivy.pauseLockMove third
   let stopped ← lockNamed ivy third
   if stopped.phase == .signed then
     check "locks: the search was over before it could be interrupted" true
   else
-    check "locks: interrupted, the lock remembers how far the search was" (stopped.phase == .funded && stopped.interrupted && stopped.tried > 0) (showLock stopped)
+    check "locks: paused, the lock saves its search checkpoint" (stopped.phase == .funded && stopped.interrupted && stopped.tried > 0) (showLock stopped)
+    checkJournal "locks.searchPaused" ["id"] (field · "id" == third)
     locks.threads.set none
     let again3 ← ivy.previewLockMove third 1 none
     check "locks: it resumes for the output it was begun for" (again3.resumes && again3.destination == move3.destination && again3.receives == move3.receives)
@@ -2300,11 +2301,69 @@ def pqsbFlow (dir : String) (n : Node) : IO Unit := do
   let without := ImportBundle.decode (← kit.exportBundle false)
   check "locks: the wallet's backup is still made, without the locks" ((without.toOption.map (·.locks.size)) == some 0)
 
-  -- 9. Deleted with locks that hold coins, the wallet leaves its lock file; it holds no secret.
+  -- 9. CPFP child fee bump for a stuck signed lock spend (never re-signing the lock itself).
+  let (sixth, _) ← fundedLock n ivy 64 200_000 mineAddr
+  let move6 ← ivy.previewLockMove sixth 0 (some 1_000)
+  ivy.startLockMove move6
+  let signed6 ← waitLock ivy sixth 120_000 fun l => l.phase == .signed || l.failure.isSome
+  check "locks CPFP: low-fee signed spend enters mempool"
+    (signed6.phase == .signed && (← waitUntil 20_000 (do return (← n.mempool).contains signed6.spendTxid))) (showLock signed6)
+  refusedWith "locks CPFP refused: non-signed lock" (ivy.previewLockBump fourth 5_000)
+    "Only a signed, unconfirmed lock spend can be bumped."
+  refusedWith "locks CPFP refused: rate not higher than parent" (ivy.previewLockBump sixth 500)
+    "Choose a fee rate above 1.00 sat/vB (requested 0.50 sat/vB)."
+  match ← attempt (ivy.previewLockBump sixth 500_000) with
+  | .ok _ => check "locks CPFP refused: rate exceeding lock output" false "accepted"
+  | .error e =>
+      let ok := e.startsWith s!"The lock's output ({satsText signed6.receives}) cannot pay a " &&
+        e.endsWith "sats child fee and leave at least 330 sats."
+      check "locks CPFP refused: rate exceeding lock output" ok e
+  let bump1 ← ivy.previewLockBump sixth 5_000
+  check "locks CPFP: preview sizes child and covers package fee rate"
+    (bump1.parentTxid == signed6.spendTxid && bump1.parentVsize > 0 && bump1.childVsize == 111 &&
+     !bump1.replacesChild && bump1.receives == signed6.receives - bump1.childFee &&
+     (bump1.parentFee + bump1.childFee) * 1000 ≥ (bump1.parentVsize + bump1.childVsize) * 5_000) (reprStr bump1)
+  refusedWith "locks CPFP refused: tampered review" (ivy.bumpLockFee { bump1 with childFee := bump1.childFee - 1 })
+    "The available coins, fee, or change changed. Review the payment again before signing."
+  let child1 ← ivy.bumpLockFee bump1
+  let afterBump1 ← lockNamed ivy sixth
+  check "locks CPFP: signed spend txid is untouched and child tx is in mempool"
+    (afterBump1.phase == .signed && afterBump1.spendTxid == signed6.spendTxid &&
+     afterBump1.childTxid == some child1 && afterBump1.childReceives == some bump1.receives &&
+     afterBump1.effectiveRateMilli ≥ 5_000 &&
+     (← waitUntil 20_000 (do return (← n.mempool).contains child1))) (reprStr afterBump1)
+  let entry1 ← n.json #["getmempoolentry", child1]
+  let depends1 := (entry1.getObjValAs? (Array String) "depends").toOption.getD #[]
+  let ancSize1 := (entry1.getObjValAs? Nat "ancestorsize").toOption.getD 0
+  check "locks CPFP: Core mempool links child to signed parent with package size"
+    (depends1 == #[signed6.spendTxid] && ancSize1 == bump1.parentVsize + bump1.childVsize)
+    s!"depends={depends1} ancSize={ancSize1}"
+  -- Second CPFP bump replaces child1 via RBF while parent remains identical.
+  refusedWith "locks CPFP refused: second bump below current package rate" (ivy.previewLockBump sixth 4_000)
+    "Choose a fee rate above 5.00 sat/vB (requested 4.00 sat/vB)."
+  let bump2 ← ivy.previewLockBump sixth 12_000
+  check "locks CPFP: second preview marks replacesChild and increments fee"
+    (bump2.replacesChild && bump2.childFee ≥ bump1.childFee + bump2.childVsize) (reprStr bump2)
+  let child2 ← ivy.bumpLockFee bump2
+  check "locks CPFP: second child replaces first in mempool while parent stays"
+    (child2 != child1 && (← waitUntil 20_000 (do
+      let mp ← n.mempool
+      return mp.contains signed6.spendTxid && mp.contains child2 && !mp.contains child1))) s!"child1={child1} child2={child2}"
+  let balBefore := (← ivy.snapshot).1.balance
+  n.mine 1 mineAddr
+  n.waitFilterIndex
+  let spent6 ← waitLock ivy sixth 60_000 (·.phase == .spent)
+  let (after6, _) ← syncUntil ivy 60_000 fun s p => p == .synced && s.balance == balBefore + bump2.receives
+  check "locks CPFP: parent and child confirm together, lock is spent, wallet receives net of both fees"
+    (spent6.phase == .spent && spent6.spendTxid == signed6.spendTxid && after6.balance == balBefore + bump2.receives)
+    s!"phase={reprStr spent6.phase} bal={after6.balance} want={balBefore + bump2.receives}"
+
+  -- 10. Deleted with locks that hold coins, the wallet leaves its lock file; it holds no secret.
   let file := System.FilePath.mk dirIvy / Real.PqsbStore.fileName ivyID
   check "locks: the lock file is the wallet's, in the network's directory" (← file.pathExists) file.toString
   let text ← IO.FS.readFile file
-  check "locks: sealed, and with no private key in it" (text.startsWith "winnow-store-mac-v1 " && (text.splitOn "prv").length == 1)
+  check "locks: sealed, and with no private key in it"
+    (text.startsWith "winnow-store-mac-v1 " && (text.splitOn "tprv").length == 1 && (text.splitOn "xprv").length == 1)
   ivy.stopNetworking
   ivy.deleteWallet
   check "locks: the wallet deleted, the file of its locks that still hold coins stays" (← file.pathExists)

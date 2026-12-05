@@ -100,14 +100,19 @@ The levels above are what is left against someone who can forge it.
   index, then tagged hashes. So the recovery phrase gives every lock again, and a wallet that holds only
   its account key can make locks.
 - **A lock is paid once**, from this wallet, and **moved out once, whole**, to an address of this wallet,
-  with a fee fixed before the search. Paying another wallet straight from a lock is not built.
+  with a fee fixed before the search. If an unconfirmed spend stalls, a separate CPFP child transaction
+  spending the wallet's output can pay for both (`Real/Pqsb.lean`, `Locks.lean`) without touching or
+  re-signing the lock's spend. Paying another wallet straight from a lock is not built.
+- **Background search**: when a search is running and the app leaves the screen, Winnow asks iOS 26 for a
+  continued-processing task (`com.btcswift.app.lock-search.*`, `Project.lean`) to keep searching in the
+  background with progress updates. On expiration or refusal (or if backgrounded without a task), the search
+  pauses cleanly and saves its checkpoint before completing the system task.
 - **Where**: Settings → Security → Quantum-safe locks, on Signet (and regtest in tests). The row is not
   there on mainnet (`Network.offersLocks`). The home says what the locks hold on a line of its own: a lock's
   coin is not in the wallet's balance until it is moved out.
 
-Not built, each under "Open": mainnet; the paper's legacy form; paying someone else from a lock; raising a
-stuck spend's fee with a child transaction; a second payment to a lock; locks following the iCloud device
-sync; a search that goes on while the app is not on screen; any search engine but the Lean one.
+Not built, each under "Open": mainnet; the paper's legacy form; paying someone else from a lock; a second
+payment to a lock; locks following the iCloud device sync; any search engine but the Lean one.
 
 ## One spend, ever
 
@@ -155,7 +160,7 @@ restore) is therefore exactly wrong for a lock. The rules the code enforces:
 | funded | paid, and this device's to spend | review the move, then search |
 | inherited | paid by a payment this device did not make | take it over, after a warning |
 | searching | a search is running | stop it; nothing has been shown |
-| signed | the spend is kept and announced | announce it again |
+| signed | the spend is kept and announced | announce it again, or raise its effective fee with a CPFP child spend |
 | spent | a block has the spend | nothing: the lock is used up |
 | spent elsewhere | a block spent the coin with another transaction | nothing |
 
@@ -218,7 +223,9 @@ seven tenths of the average, and one in twenty takes three times as long.
 above, a recent iPhone should make something like 4 to 7 million tries a second, which would put level 80 at
 roughly 10 to 15 minutes with the app on screen. That is an estimate, and the app does not rely on it: the
 list of levels shows what this device measures, a third of a second of the real search on first opening.
-iOS suspends the search when the app leaves the screen; the lock remembers how far it was.
+When the app leaves the screen during a search, Winnow asks iOS 26 for a `BGContinuedProcessingTask`
+(`com.btcswift.app.lock-search.*`) to keep searching in the background with progress updates; when iOS
+expires or refuses the task, the search pauses cleanly and saves its checkpoint before completing it.
 
 ## Backup and recovery
 
@@ -281,7 +288,7 @@ Not established:
 
 ## Results
 
-All on 2026-12-04, on the branch `pqsb/locks`.
+Updated on the branch `swarm-locks-enhancer-b9cbc3e9` (original baseline 2026-12-04 on `pqsb/locks`):
 
 - `pqsb-test`: 332 checks. The lock's numbers; script numbers; the interpreter on small scripts and its
   refusals; the two mainnet spends; the count of arrangements against all 362,880 orders tried one by one;
@@ -290,51 +297,48 @@ All on 2026-12-04, on the branch `pqsb/locks`.
   record's transitions, merge and JSON; the search's hashing against `Secp/Sha256.lean`; the table and the
   lookup against the plain test; the fast search against the plain one.
 - `pqsb-regtest` (`scripts/ci-regtest pqsb`): 26 checks against Bitcoin Core 31.1, levels 64 and 72.
-- `fuzz`: two targets, `pqsb-script` and `pqsb-spend` (the mainnet spends mutated), 10,000 cases each.
-- `backend-test` (`pqsbFlow`, `backend-test --locks`): 59 checks through the app's backend against a regtest
-  node: made, looked for, paid, moved out; a payment too small and a second payment refused; the spend's
+- `fuzz`: two targets, `pqsb-script` and `pqsb-spend` (the mainnet spends mutated), 10,000 cases each (baseline).
+- `backend-test` (`pqsbFlow`, `backend-test --locks`): 72 checks through the app's backend against Bitcoin Core 31.1:
+  made, looked for, paid, moved out; a payment too small and a second payment refused; the spend's
   block reorganised away and back; an older backup imported over a spent lock; the save of the spend failing;
-  a level 72 search interrupted and resumed; a search cancelled; the deposit's block reorganised away and
-  back; a lock paid by another wallet, taken over and moved out; a phone restored from an older backup
-  finding the locks; a phone restored from a newer one receiving a signed lock; a lock file that no longer
-  verifies; the lock file after the wallet is deleted.
+  a search paused with its checkpoint (`locks.searchPaused`) and a level 72 search resumed and completed; a search
+  cancelled; the deposit's block reorganised away and back; a lock paid by another wallet, taken over and
+  moved out; a phone restored from an older backup finding the locks; a phone restored from a newer one
+  receiving a signed lock; a lock file that no longer verifies; CPFP fee bumping of a low-fee signed spend
+  (rate/balance/tamper refusals, package fee sizing, Core `getmempoolentry` `depends`/`ancestorsize`, RBF
+  replacement of the child while the signed lock spend stays unchanged, parent and child confirming together);
+  the lock file after the wallet is deleted.
 - `backend-test` (`tallLocksFlow`, `backend-test --locks-tall`): 7 checks on a chain of 1,650 blocks, where a
   range scan needs a filter checkpoint: a new lock looked for and found unused with no checkpoint between the
   wallet's first block and the tip; the lock found paid by an app opened again a block later; a second lock
-  looked for then; no look refused. Before the fix the first of these waited out its minute.
+  looked for then; no look refused. Before the fix the first of these waited out its minute (baseline).
 - `io-test`: where a range scan begins and ends (`RangeScan.anchoredFrom`, `RangeScan.run`), on fixed cases,
   each held to the rule it is there to satisfy, and a range that is refused as asked scanned to its end from
-  the checkpoint below, against the node.
-- `records-test`: the two screens over the model alone (`lockScreens`: what each phase shows and offers, the
-  command each tap asks for, what the answers do), and a failure routed to them.
+  the checkpoint below, against the node (baseline).
+- `records-test`: 2,222 checks total, including `lockScreens` (what each phase shows and offers, the CPFP fee
+  bump review/send UI, the command each tap asks for, what the answers do, failure routing) and
+  `continuedLockSearch` (12 checks covering `Model` transitions and `perform` shell ordering for pausing and
+  saving checkpoints before `bgtask.complete` on expiration).
 - The journey `quantumSafeLock`: a level 64 lock made, a payment too small refused, the lock paid, its spend's
-  save failed once, the search resumed, the spend announced and mined. Headless against the app itself
-  (`scripts/journeys --wire quantumSafeLock`, which CI runs with the other journeys), and once in a simulator
-  with XCTest's touches (`scripts/journeys quantumSafeLock`: iPhone 17 Pro, iOS 27.2, 58 s). It is not among
-  the journeys CI runs in simulators, whose recordings become the website's video.
-- Proofs: fifteen theorems restated in `Winnow/Proofs/Gate.lean`.
-- The iOS app builds for the simulator, and the screens were looked at there in the journey's screenshots.
-- A phone: 0.9.34 (build 42) on TestFlight, Signet. A level 80 lock was made and stayed on "Looking through
-  the chain": the range scan above. No lock has been paid or moved out on a phone yet.
+  save failed once, the search resumed, the spend announced and mined (`scripts/journeys --wire quantumSafeLock`
+  passed headless against the app; the baseline also ran once in an XCTest simulator, iPhone 17 Pro, iOS 27.2, 58 s).
+- Proofs and static checks: fifteen theorems restated in `Winnow/Proofs/Gate.lean`; `scripts/check-core`,
+  `scripts/check-proofs`, and `scripts/check-shell-names` pass.
+- No physical iPhone has run `BGContinuedProcessingTask` (`com.btcswift.app.lock-search.*`) or paid/moved a lock on device yet (0.9.34 TestFlight baseline hit the earlier range-scan issue before the scanner fix).
 
 ## Open
 
-1. **Mainnet.** Before it: an outside review of this implementation; a phone measured; and items 2 and 3.
+1. **Mainnet.** Before it: an outside review of this implementation; a phone measured; and item 2.
 2. **Two devices, one wallet.** Two phones with the same phrase can each make the same lock, and each can
    sign it. The rules above narrow this (looking before showing, inherited locks, the merge), and nothing on
    the chain or in a backup can close it: neither phone sees the other's spend before it is announced.
    Making the whole spend a function of the phrase and the coin alone, with no choice of address or fee,
    would close it, at the price of a fee chosen in advance.
-3. **A spend that does not confirm.** The fee cannot be raised by signing again. The move pays this wallet,
-   so a child transaction could pay for both; that is not built. Today a stuck spend waits for fees to fall,
-   and the review says so before the search starts.
-4. **A second payment to a lock** is written down and shown, and is not spent by anything here.
-5. **Device sync.** Lock records travel in backups, not in the device sync's stamps: a lock made on one
+3. **A second payment to a lock** is written down and shown, and is not spent by anything here.
+4. **Device sync.** Lock records travel in backups, not in the device sync's stamps: a lock made on one
    phone reaches another when that phone restores, or when it looks for locks.
-6. **The background.** iOS suspends the search with the app. A continued-processing task could keep it
-   going; not built.
-7. **The legacy form** needs a miner's cooperation, and Winnow has no way to hand a transaction to one.
-8. **A lock paid before a restored wallet's backup** is not found by looking for locks.
+5. **The legacy form** needs a miner's cooperation, and Winnow has no way to hand a transaction to one.
+6. **A lock paid before a restored wallet's backup** is not found by looking for locks.
 
 ## References
 
