@@ -17,14 +17,33 @@ arithmetic under them costs once compiled, on whatever device runs it.
 | `scripts/pasta-constants` | Every constant the Lean states, derived with the Python standard library and none of the Lean code. |
 
 The multiplication the curve and the FFT use is on the processor's widening multiply. Lean has no operation
-for the high word of a product, so `PastaCt.mulHi` and `PastaCt.mulAddHi` give compiled code one C expression
-each (`@[extern c inline]`, over `unsigned __int128`), with the four 32-bit products as their definition; no C
-file is involved, and the 32-bit and 64-bit layouts built from Lean's own operations are still timed beside it.
-On an Apple M5 Max, one core: a multiplication 26 ns on 32-bit limbs and 14 on the widening multiply; with the
-field operations inlined and the running value of each loop kept in place, the ladder 164 µs to 76, a
-2,048-point multi-scalar multiplication 26.5 ms to 12.6, and the projection for a two-action proof 2.5 s to
-1.5. The same routines in C: 61 µs, 9.8 ms and 0.75 s; and an FFT of 2^14 in 1.3 ms against Lean's 9.7, which
-is the widest gap left.
+for the high word of a product or a 64-bit carry/borrow, so `PastaCt.mulHi`, `PastaCt.mulAddHi`,
+`PastaCt.adcHi`, and `PastaCt.sbbHi` give compiled code one C expression each (`@[extern c inline]`, over
+`unsigned __int128`), with the four 32-bit products and `carryOf`/`borrowOf` as their definitions; no C file is
+involved, and the 32-bit and 64-bit layouts built from Lean's own operations are still timed beside it.
+
+### Benchmarks: 0.9.37 Baselines vs. Post-Optimization
+
+The 0.9.37 Zcash speed test on **iPhone 17 Pro Max (6 cores)** ran close to the **Apple M5 Max** baseline and
+confirmed the arithmetic is fast enough to proceed in Lean without native routines. Subsequent Lean
+optimizations—128-bit `adcHi`/`sbbHi` carries, `UInt64`-limb exponentiation and variable-time scalar
+multiplication without `Nat` (`Fp.inv`, `Fq.inv`, `Fq.sqrt?`, `Jac.mul`), and an in-place radix-2/4 `USize`
+FFT (`uget`/`uset`/`uswapAt` with zero per-butterfly cell allocations)—closed the 7× FFT gap down to ~1.24×
+of C and brought the projected two-action proof under a second on one M5 Max core:
+
+| Operation | 0.9.37 iPhone 17 Pro Max (6 cores) | 0.9.37 M5 Max | Post-opt M5 Max (18 cores) | C (`zcash-bench-native`, M5 Max) |
+|---|---|---|---|---|
+| Field multiply (32-bit / 64-bit / wide / MontX) | 34.3 / 45.3 / 26.2 / 17.1 ns | 14.0 ns (`MontX`) | 28.9 / 23.4 / 14.1 / 15.3 ns | 10.4 ns (in-loop) |
+| Field add (allocating / in place) | 10.3 ns / 7.0 ns | 7.6 ns | 7.8 ns / 4.4 ns | 1.0 ns (in-loop) |
+| Constant-time ladder (256 bits) | 87.8 µs | 75 µs | 72.0 µs | 64.6 µs |
+| Double-and-add (255 bits, variable-time) | 75.8 µs | 71 µs | 42.9 µs | 38.8 µs |
+| Trial decryptions/sec (1 core / all cores) | 7,159 / 17,182 | 8,000 (1 core) | 11,577 / 91,261 | — |
+| MSM, 2,048 points (1 core) | 15.2 ms | 12.6 ms | 11.6 ms | 10.2 ms |
+| MSM threads (multi-core wall / speed-up) | 2: 18.1 ms (1.6×), 4: 22.9 ms (2.6×), 6: 28.3 ms (3.2×) | — | 2: 11.9 ms (1.9×), 4: 12.1 ms (3.8×), 18: 16.9 ms (12.3×) | — |
+| FFT (2¹⁴ points) | 9.81 ms (9810.5 µs) | 9.7 ms | 1.74 ms (1739.1 µs) | 1.40 ms (1397.4 µs) |
+| Projected 2-action proof (1 core) | 1.6 s (55 MSMs 837.1 ms, 4,096 folds 310.7 ms, 50 FFTs 490.5 ms) | 1.5 s | 0.9 s (55 MSMs 641.7 ms, 4,096 folds 175.9 ms, 50 FFTs 86.9 ms) | 0.79 s |
+
+**Verdict (0.9.37):** fast enough on iPhone 17 Pro Max to proceed in Lean without native routines.
 
 Each routine is first checked against a slower, plainer one (products against `Nat`, the ladder against
 double-and-add, the bucket method against separate multiplications, the FFT against Horner's rule), and nothing

@@ -120,6 +120,47 @@ def mulNat (k : Nat) (p : Aff) : Jac := Id.run do
     if k.testBit i then r := addMixed r p
   r
 
+private def mulLoopStarted (w : UInt64) (i : UInt32) (p : @& Aff) (r : Jac) : Jac :=
+  if h : i = 0 then r
+  else
+    let i' := i - 1
+    let r := double r
+    let r := if ((w >>> i'.toUInt64) &&& 1) != 0 then addMixed r p else r
+    mulLoopStarted w i' p r
+termination_by i.toNat
+decreasing_by exact ui32_pred_lt h
+
+private def mulFindTop (w : UInt64) (i : UInt32) (p : @& Aff) : UInt32 × Jac :=
+  if h : i = 0 then (0, identity)
+  else
+    let i' := i - 1
+    if ((w >>> i'.toUInt64) &&& 1) != 0 then (i', ofAff p)
+    else mulFindTop w i' p
+termination_by i.toNat
+decreasing_by exact ui32_pred_lt h
+
+/-- Double and add over the four `UInt64` limbs of `k` (least significant first), without `Nat`. -/
+def mul (k : Fe) (p : @& Aff) : Jac :=
+  if k.a3 != 0 then
+    let (i, r) := mulFindTop k.a3 64 p
+    let r := mulLoopStarted k.a3 i p r
+    let r := mulLoopStarted k.a2 64 p r
+    let r := mulLoopStarted k.a1 64 p r
+    mulLoopStarted k.a0 64 p r
+  else if k.a2 != 0 then
+    let (i, r) := mulFindTop k.a2 64 p
+    let r := mulLoopStarted k.a2 i p r
+    let r := mulLoopStarted k.a1 64 p r
+    mulLoopStarted k.a0 64 p r
+  else if k.a1 != 0 then
+    let (i, r) := mulFindTop k.a1 64 p
+    let r := mulLoopStarted k.a1 i p r
+    mulLoopStarted k.a0 64 p r
+  else if k.a0 != 0 then
+    let (i, r) := mulFindTop k.a0 64 p
+    mulLoopStarted k.a0 i p r
+  else identity
+
 end Jac
 
 structure Proj where
@@ -179,16 +220,23 @@ def double (p : Proj) : Proj :=
 
 def choose (m : UInt64) (p q : Proj) : Proj := ⟨Fe.choose m p.x q.x, Fe.choose m p.y q.y, Fe.choose m p.z q.z⟩
 
+private def mulCtWord (w : UInt64) (i : UInt32) (p : @& Proj) (r : Proj) : Proj :=
+  if h : i = 0 then r
+  else
+    let i' := i - 1
+    let r := double r
+    let bit := (w >>> i'.toUInt64) &&& 1
+    mulCtWord w i' p (addIf (mask bit) p r)
+termination_by i.toNat
+decreasing_by exact ui32_pred_lt h
+
 /-- The ladder for a secret scalar (four words, least significant first): every bit does a doubling and an
 addition, and a mask keeps one of the two results. -/
-def mulCt (k : Fe) (p : Proj) : Proj := Id.run do
-  let mut r := identity
-  for word in [k.a3, k.a2, k.a1, k.a0] do
-    for i in [0:64] do
-      r := double r
-      let bit := (word >>> (63 - i).toUInt64) &&& 1
-      r := addIf (mask bit) p r
-  r
+def mulCt (k : Fe) (p : @& Proj) : Proj :=
+  let r := mulCtWord k.a3 64 p identity
+  let r := mulCtWord k.a2 64 p r
+  let r := mulCtWord k.a1 64 p r
+  mulCtWord k.a0 64 p r
 
 def toAff? (p : Proj) : Option Aff :=
   if p.z.isZero then none else

@@ -18,18 +18,26 @@ namespace PastaCt
 /-- The carry out of `a + b + carry in`, given the sum `s` (as 0 or 1). -/
 @[inline] def carryOf (a b s : UInt64) : UInt64 := ((a &&& b) ||| ((a ||| b) &&& ~~~s)) >>> 63
 
+/-- The carry out of `a + b + k` (for `k` of 0 or 1), computed in 128 bits so no carry is rebuilt from top
+bits; `carryOf` is what it means and what a proof would be about. -/
+@[extern c inline "(uint64_t)(((unsigned __int128)#1 + (unsigned __int128)#2 + (unsigned __int128)#3) >> 64)"]
+def adcHi (a b k : UInt64) : UInt64 := carryOf a b (a + b + k)
+
 /-- `a + b + k` for a carry `k` of 0 or 1: the sum and the carry out. -/
 @[inline] def adc (a b k : UInt64) : UInt64 × UInt64 :=
-  let s := a + b + k
-  (s, carryOf a b s)
+  (a + b + k, adcHi a b k)
 
 /-- The borrow out of `a - b - borrow in`, given the difference `d` (as 0 or 1). -/
 @[inline] def borrowOf (a b d : UInt64) : UInt64 := ((~~~a &&& b) ||| ((~~~a ||| b) &&& d)) >>> 63
 
+/-- The borrow out of `a - b - k` (for `k` of 0 or 1), computed in 128 bits so no borrow is rebuilt from top
+bits; `borrowOf` is what it means and what a proof would be about. -/
+@[extern c inline "(uint64_t)(((unsigned __int128)#1 - (unsigned __int128)#2 - (unsigned __int128)#3) >> 127)"]
+def sbbHi (a b k : UInt64) : UInt64 := borrowOf a b (a - b - k)
+
 /-- `a - b - k` for a borrow `k` of 0 or 1: the difference and the borrow out. -/
 @[inline] def sbb (a b k : UInt64) : UInt64 × UInt64 :=
-  let d := a - b - k
-  (d, borrowOf a b d)
+  (a - b - k, sbbHi a b k)
 
 def low32 : UInt64 := 0xFFFFFFFF
 

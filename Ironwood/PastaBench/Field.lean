@@ -43,30 +43,30 @@ def ofNat (n : Nat) : Fe := ⟨n.toUInt64, (n >>> 64).toUInt64, (n >>> 128).toUI
 
 end Fe
 
-/-- `x − m` when `x ≥ m`, else `x`, for `x < 2m`. -/
-@[inline] def canon (p0 p1 p2 p3 u0 u1 u2 u3 : UInt64) : Fe :=
-  let (v0, k) := sbb u0 p0 0
-  let (v1, k) := sbb u1 p1 k
-  let (v2, k) := sbb u2 p2 k
-  let (v3, k) := sbb u3 p3 k
+/-- `x − m` when `x ≥ m`, else `x`, for `x < 2m`, given bitwise-negated modulus limbs `np = ~~~p`. -/
+@[inline] def canon (np0 np1 np2 np3 u0 u1 u2 u3 : UInt64) : Fe :=
+  let (v0, k) := adc u0 np0 1
+  let (v1, k) := adc u1 np1 k
+  let (v2, k) := adc u2 np2 k
+  let (v3, k) := adc u3 np3 k
   let m := mask k
-  ⟨select m u0 v0, select m u1 v1, select m u2 v2, select m u3 v3⟩
+  ⟨select m v0 u0, select m v1 u1, select m v2 u2, select m v3 u3⟩
 
 /-- `a + b`: both are below the modulus, which is below 2²⁵⁵, so the sum cannot carry out. -/
-@[inline] def addCore (p0 p1 p2 p3 : UInt64) (a b : Fe) : Fe :=
+@[inline] def addCore (np0 np1 np2 np3 : UInt64) (a b : Fe) : Fe :=
   let (s0, k) := adc a.a0 b.a0 0
   let (s1, k) := adc a.a1 b.a1 k
   let (s2, k) := adc a.a2 b.a2 k
   let (s3, _) := adc a.a3 b.a3 k
-  canon p0 p1 p2 p3 s0 s1 s2 s3
+  canon np0 np1 np2 np3 s0 s1 s2 s3
 
 /-- `a − b`: on a borrow the modulus is added back. -/
 @[inline] def subCore (p0 p1 p2 p3 : UInt64) (a b : Fe) : Fe :=
-  let (d0, k) := sbb a.a0 b.a0 0
-  let (d1, k) := sbb a.a1 b.a1 k
-  let (d2, k) := sbb a.a2 b.a2 k
-  let (d3, k) := sbb a.a3 b.a3 k
-  let m := mask k
+  let (d0, k) := adc a.a0 (~~~b.a0) 1
+  let (d1, k) := adc a.a1 (~~~b.a1) k
+  let (d2, k) := adc a.a2 (~~~b.a2) k
+  let (d3, k) := adc a.a3 (~~~b.a3) k
+  let m := k - 1
   let (d0, k) := adc d0 (p0 &&& m) 0
   let (d1, k) := adc d1 (p1 &&& m) k
   let (d2, k) := adc d2 (p2 &&& m) k
@@ -86,12 +86,12 @@ coming out, so four words hold it. -/
   let (k, r2) := mulAdd m p3 s3 k
   (r0, r1, r2, s4 + k)
 
-@[inline] def mul (p0 p1 p2 p3 inv : UInt64) (a b : Fe) : Fe :=
+@[inline] def mul (p0 p1 p2 p3 inv np0 np1 np2 np3 : UInt64) (a b : Fe) : Fe :=
   let (t0, t1, t2, t3) := step p0 p1 p2 p3 inv a.a0 b.a0 b.a1 b.a2 b.a3 0 0 0 0
   let (t0, t1, t2, t3) := step p0 p1 p2 p3 inv a.a1 b.a0 b.a1 b.a2 b.a3 t0 t1 t2 t3
   let (t0, t1, t2, t3) := step p0 p1 p2 p3 inv a.a2 b.a0 b.a1 b.a2 b.a3 t0 t1 t2 t3
   let (t0, t1, t2, t3) := step p0 p1 p2 p3 inv a.a3 b.a0 b.a1 b.a2 b.a3 t0 t1 t2 t3
-  canon p0 p1 p2 p3 t0 t1 t2 t3
+  canon np0 np1 np2 np3 t0 t1 t2 t3
 
 end Mont64
 
@@ -111,12 +111,12 @@ namespace MontW
   let (k, r2) := mulAddW m p3 s3 k
   (r0, r1, r2, s4 + k)
 
-@[inline] def mul (p0 p1 p2 p3 inv : UInt64) (a b : Fe) : Fe :=
+@[inline] def mul (p0 p1 p2 p3 inv np0 np1 np2 np3 : UInt64) (a b : Fe) : Fe :=
   let (t0, t1, t2, t3) := step p0 p1 p2 p3 inv a.a0 b.a0 b.a1 b.a2 b.a3 0 0 0 0
   let (t0, t1, t2, t3) := step p0 p1 p2 p3 inv a.a1 b.a0 b.a1 b.a2 b.a3 t0 t1 t2 t3
   let (t0, t1, t2, t3) := step p0 p1 p2 p3 inv a.a2 b.a0 b.a1 b.a2 b.a3 t0 t1 t2 t3
   let (t0, t1, t2, t3) := step p0 p1 p2 p3 inv a.a3 b.a0 b.a1 b.a2 b.a3 t0 t1 t2 t3
-  canon p0 p1 p2 p3 t0 t1 t2 t3
+  canon np0 np1 np2 np3 t0 t1 t2 t3
 
 end MontW
 
@@ -135,12 +135,12 @@ namespace MontX
   let (k, r2) := mulAddX m p3 s3 k
   (r0, r1, r2, s4 + k)
 
-@[inline] def mul (p0 p1 p2 p3 inv : UInt64) (a b : Fe) : Fe :=
+@[inline] def mul (p0 p1 p2 p3 inv np0 np1 np2 np3 : UInt64) (a b : Fe) : Fe :=
   let (t0, t1, t2, t3) := step p0 p1 p2 p3 inv a.a0 b.a0 b.a1 b.a2 b.a3 0 0 0 0
   let (t0, t1, t2, t3) := step p0 p1 p2 p3 inv a.a1 b.a0 b.a1 b.a2 b.a3 t0 t1 t2 t3
   let (t0, t1, t2, t3) := step p0 p1 p2 p3 inv a.a2 b.a0 b.a1 b.a2 b.a3 t0 t1 t2 t3
   let (t0, t1, t2, t3) := step p0 p1 p2 p3 inv a.a3 b.a0 b.a1 b.a2 b.a3 t0 t1 t2 t3
-  canon p0 p1 p2 p3 t0 t1 t2 t3
+  canon np0 np1 np2 np3 t0 t1 t2 t3
 
 end MontX
 
@@ -179,7 +179,7 @@ namespace Mont32
   let v := t8 + c
   (r0, r1, r2, r3, r4, r5, r6, v &&& 0xFFFFFFFF, v >>> 32)
 
-@[inline] def mul (q0 q1 q2 q3 q4 q5 q6 q7 inv : UInt64) (p0 p1 p2 p3 : UInt64) (a b : Fe) : Fe :=
+@[inline] def mul (q0 q1 q2 q3 q4 q5 q6 q7 inv : UInt64) (np0 np1 np2 np3 : UInt64) (a b : Fe) : Fe :=
   let x0 := a.a0 &&& 0xFFFFFFFF; let x1 := a.a0 >>> 32
   let x2 := a.a1 &&& 0xFFFFFFFF; let x3 := a.a1 >>> 32
   let x4 := a.a2 &&& 0xFFFFFFFF; let x5 := a.a2 >>> 32
@@ -204,7 +204,7 @@ namespace Mont32
   let (t0, t1, t2, t3, t4, t5, t6, t7, t8) := red q0 q1 q2 q3 q4 q5 q6 q7 inv t0 t1 t2 t3 t4 t5 t6 t7 t8
   let (t0, t1, t2, t3, t4, t5, t6, t7, t8) := row x7 y0 y1 y2 y3 y4 y5 y6 y7 t0 t1 t2 t3 t4 t5 t6 t7 t8
   let (t0, t1, t2, t3, t4, t5, t6, t7, _) := red q0 q1 q2 q3 q4 q5 q6 q7 inv t0 t1 t2 t3 t4 t5 t6 t7 t8
-  canon p0 p1 p2 p3 (t0 ||| (t1 <<< 32)) (t2 ||| (t3 <<< 32)) (t4 ||| (t5 <<< 32)) (t6 ||| (t7 <<< 32))
+  canon np0 np1 np2 np3 (t0 ||| (t1 <<< 32)) (t2 ||| (t3 <<< 32)) (t4 ||| (t5 <<< 32)) (t6 ||| (t7 <<< 32))
 
 end Mont32
 
@@ -220,21 +220,24 @@ def one : Fe := ⟨0x34786d38fffffffd, 0x992c350be41914ad, 0xffffffffffffffff, 0
 def zero : Fe := ⟨0, 0, 0, 0⟩
 def modulus : Nat := 0x40000000000000000000000000000000224698fc094cf91b992d30ed00000001
 
-@[inline] def add (a b : Fe) : Fe := addCore 0x992d30ed00000001 0x224698fc094cf91b 0 0x4000000000000000 a b
+@[inline] def add (a b : Fe) : Fe := addCore 0x66d2cf12fffffffe 0xddb96703f6b306e4 0xffffffffffffffff 0xbfffffffffffffff a b
 @[inline] def sub (a b : Fe) : Fe := subCore 0x992d30ed00000001 0x224698fc094cf91b 0 0x4000000000000000 a b
 
 def mul64 (a b : Fe) : Fe :=
-  Mont64.mul 0x992d30ed00000001 0x224698fc094cf91b 0 0x4000000000000000 0x992d30ecffffffff a b
+  Mont64.mul 0x992d30ed00000001 0x224698fc094cf91b 0 0x4000000000000000 0x992d30ecffffffff
+    0x66d2cf12fffffffe 0xddb96703f6b306e4 0xffffffffffffffff 0xbfffffffffffffff a b
 
 def mul32 (a b : Fe) : Fe :=
   Mont32.mul 0x00000001 0x992d30ed 0x094cf91b 0x224698fc 0 0 0 0x40000000 0xffffffff
-    0x992d30ed00000001 0x224698fc094cf91b 0 0x4000000000000000 a b
+    0x66d2cf12fffffffe 0xddb96703f6b306e4 0xffffffffffffffff 0xbfffffffffffffff a b
 
 def mulW (a b : Fe) : Fe :=
-  MontW.mul 0x992d30ed00000001 0x224698fc094cf91b 0 0x4000000000000000 0x992d30ecffffffff a b
+  MontW.mul 0x992d30ed00000001 0x224698fc094cf91b 0 0x4000000000000000 0x992d30ecffffffff
+    0x66d2cf12fffffffe 0xddb96703f6b306e4 0xffffffffffffffff 0xbfffffffffffffff a b
 
 @[inline] def mulX (a b : Fe) : Fe :=
-  MontX.mul 0x992d30ed00000001 0x224698fc094cf91b 0 0x4000000000000000 0x992d30ecffffffff a b
+  MontX.mul 0x992d30ed00000001 0x224698fc094cf91b 0 0x4000000000000000 0x992d30ecffffffff
+    0x66d2cf12fffffffe 0xddb96703f6b306e4 0xffffffffffffffff 0xbfffffffffffffff a b
 
 end Fp
 
@@ -245,21 +248,24 @@ def one : Fe := ⟨0x5b2b3e9cfffffffd, 0x992c350be3420567, 0xffffffffffffffff, 0
 def zero : Fe := ⟨0, 0, 0, 0⟩
 def modulus : Nat := 0x40000000000000000000000000000000224698fc0994a8dd8c46eb2100000001
 
-@[inline] def add (a b : Fe) : Fe := addCore 0x8c46eb2100000001 0x224698fc0994a8dd 0 0x4000000000000000 a b
+@[inline] def add (a b : Fe) : Fe := addCore 0x73b914defffffffe 0xddb96703f66b5722 0xffffffffffffffff 0xbfffffffffffffff a b
 @[inline] def sub (a b : Fe) : Fe := subCore 0x8c46eb2100000001 0x224698fc0994a8dd 0 0x4000000000000000 a b
 
 def mul64 (a b : Fe) : Fe :=
-  Mont64.mul 0x8c46eb2100000001 0x224698fc0994a8dd 0 0x4000000000000000 0x8c46eb20ffffffff a b
+  Mont64.mul 0x8c46eb2100000001 0x224698fc0994a8dd 0 0x4000000000000000 0x8c46eb20ffffffff
+    0x73b914defffffffe 0xddb96703f66b5722 0xffffffffffffffff 0xbfffffffffffffff a b
 
 def mul32 (a b : Fe) : Fe :=
   Mont32.mul 0x00000001 0x8c46eb21 0x0994a8dd 0x224698fc 0 0 0 0x40000000 0xffffffff
-    0x8c46eb2100000001 0x224698fc0994a8dd 0 0x4000000000000000 a b
+    0x73b914defffffffe 0xddb96703f66b5722 0xffffffffffffffff 0xbfffffffffffffff a b
 
 def mulW (a b : Fe) : Fe :=
-  MontW.mul 0x8c46eb2100000001 0x224698fc0994a8dd 0 0x4000000000000000 0x8c46eb20ffffffff a b
+  MontW.mul 0x8c46eb2100000001 0x224698fc0994a8dd 0 0x4000000000000000 0x8c46eb20ffffffff
+    0x73b914defffffffe 0xddb96703f66b5722 0xffffffffffffffff 0xbfffffffffffffff a b
 
 @[inline] def mulX (a b : Fe) : Fe :=
-  MontX.mul 0x8c46eb2100000001 0x224698fc0994a8dd 0 0x4000000000000000 0x8c46eb20ffffffff a b
+  MontX.mul 0x8c46eb2100000001 0x224698fc0994a8dd 0 0x4000000000000000 0x8c46eb20ffffffff
+    0x73b914defffffffe 0xddb96703f66b5722 0xffffffffffffffff 0xbfffffffffffffff a b
 
 end Fq
 
@@ -283,32 +289,96 @@ namespace PastaBench
     if e.testBit i then r := mul r a
   r
 
+theorem ui32_pred_lt {i : UInt32} (h : i ≠ 0) : (i - 1).toNat < i.toNat := by
+  have hi : 1 ≤ i.toNat := Nat.pos_of_ne_zero fun h0 => h (UInt32.toNat_inj.mp h0)
+  rw [UInt32.toNat_sub_of_le _ _ hi]
+  exact Nat.sub_lt hi Nat.zero_lt_one
+
+@[specialize] private def powLoopStarted (mul : Fe → Fe → Fe) (a : Fe) (w : UInt64) (i : UInt32) (r : Fe) : Fe :=
+  if h : i = 0 then r
+  else
+    let i' := i - 1
+    let r := mul r r
+    let r := if ((w >>> i'.toUInt64) &&& 1) != 0 then mul a r else r
+    powLoopStarted mul a w i' r
+termination_by i.toNat
+decreasing_by exact ui32_pred_lt h
+
+@[specialize] private def powFindTop (one a : Fe) (w : UInt64) (i : UInt32) : UInt32 × Fe :=
+  if h : i = 0 then (0, one)
+  else
+    let i' := i - 1
+    if ((w >>> i'.toUInt64) &&& 1) != 0 then (i', a)
+    else powFindTop one a w i'
+termination_by i.toNat
+decreasing_by exact ui32_pred_lt h
+
+/-- `a ^ e` over the four `UInt64` limbs of `e` (least significant first), without `Nat`. -/
+@[specialize] def powFe (mul : Fe → Fe → Fe) (one a e : Fe) : Fe :=
+  if e.a3 != 0 then
+    let (i, r) := powFindTop one a e.a3 64
+    let r := powLoopStarted mul a e.a3 i r
+    let r := powLoopStarted mul a e.a2 64 r
+    let r := powLoopStarted mul a e.a1 64 r
+    powLoopStarted mul a e.a0 64 r
+  else if e.a2 != 0 then
+    let (i, r) := powFindTop one a e.a2 64
+    let r := powLoopStarted mul a e.a2 i r
+    let r := powLoopStarted mul a e.a1 64 r
+    powLoopStarted mul a e.a0 64 r
+  else if e.a1 != 0 then
+    let (i, r) := powFindTop one a e.a1 64
+    let r := powLoopStarted mul a e.a1 i r
+    powLoopStarted mul a e.a0 64 r
+  else if e.a0 != 0 then
+    let (i, r) := powFindTop one a e.a0 64
+    powLoopStarted mul a e.a0 i r
+  else one
+
+@[specialize] private def sqPow (mul : Fe → Fe → Fe) (x : Fe) (k : UInt32) : Fe :=
+  if h : k = 0 then x
+  else sqPow mul (mul x x) (k - 1)
+termination_by k.toNat
+decreasing_by exact ui32_pred_lt h
+
+@[specialize] private def findOrder (mul : Fe → Fe → Fe) (one bb : Fe) (i m : UInt32) : UInt32 :=
+  if h : i < m then
+    if bb == one then i
+    else findOrder mul one (mul bb bb) (i + 1) m
+  else i
+termination_by m.toNat - i.toNat
+decreasing_by
+  have hlt : i.toNat < m.toNat := h
+  have hm : m.toNat < 2^32 := UInt32.toNat_lt_size m
+  have h11 : (1 : UInt32).toNat = 1 := rfl
+  have h1 : (i + 1).toNat = i.toNat + 1 := by
+    rw [UInt32.toNat_add, h11, Nat.mod_eq_of_lt (by omega)]
+  omega
+
+@[specialize] private def sqrtLoop (mul : Fe → Fe → Fe) (one x b c : Fe) (m fuel : UInt32) : Option Fe :=
+  if h : fuel = 0 then none
+  else if b == one then some x
+  else
+    let i := findOrder mul one b 0 m
+    if i == m then none
+    else
+      let wv := sqPow mul c (m - i - 1)
+      let x' := mul wv x
+      let c' := mul wv wv
+      let b' := mul c' b
+      sqrtLoop mul one x' b' c' i (fuel - 1)
+termination_by fuel.toNat
+decreasing_by exact ui32_pred_lt h
+
 /-- Tonelli–Shanks for a field whose `m − 1 = 2³² · t`: a square root, or none. Not constant-time: for points
-that arrive in the open. `root` has order exactly 2³². -/
-@[specialize] def sqrtWith (mul : Fe → Fe → Fe) (one root : Fe) (t : Nat) (a : Fe) : Option Fe := Id.run do
-  if a.isZero then return some a
-  let w := powWith mul one a ((t - 1) / 2)
-  let mut x := mul a w
-  let mut b := mul x w
-  let mut c := root
-  let mut m := 32
-  for _ in [0:33] do
-    if b == one then return some x
-    -- the least i with b^(2^i) = 1
-    let mut i := 0
-    let mut bb := b
-    while i < m && bb != one do
-      bb := mul bb bb
-      i := i + 1
-    if i == m then return none
-    let mut wv := c
-    for _ in [0:m - i - 1] do
-      wv := mul wv wv
-    x := mul x wv
-    c := mul wv wv
-    b := mul b c
-    m := i
-  return none
+that arrive in the open. `root` has order exactly 2³². `tHalf` is `(t − 1) / 2` in `Fe` form. -/
+@[specialize] def sqrtWith (mul : Fe → Fe → Fe) (one root : Fe) (tHalf : Fe) (a : Fe) : Option Fe :=
+  if a.isZero then some a
+  else
+    let w := powFe mul one a tHalf
+    let x := mul a w
+    let b := mul x w
+    sqrtLoop mul one x b root 32 33
 
 namespace Fp
 @[inline] def mul (a b : Fe) : Fe := mulX a b
@@ -316,10 +386,12 @@ def ofNatM (n : Nat) : Fe := mul (Fe.ofNat (n % modulus)) r2
 def toNatM (a : Fe) : Nat := (mul a (Fe.ofNat 1)).toNat
 def neg (a : Fe) : Fe := sub zero a
 def pow (a : Fe) (e : Nat) : Fe := powWith mul one a e
-def inv (a : Fe) : Fe := pow a (modulus - 2)
+private def invExp : Fe := Fe.ofNat (modulus - 2)
+private def sqrtExp : Fe := Fe.ofNat (((modulus - 1) >>> 32 - 1) / 2)
+def inv (a : Fe) : Fe := powFe mul one a invExp
 /-- Of order exactly 2³² (`scripts/pasta-constants`). -/
 def root : Fe := ofNatM 0x2bce74deac30ebda362120830561f81aea322bf2b7bb7584bdad6fabd87ea32f
-def sqrt? (a : Fe) : Option Fe := sqrtWith mul one root ((modulus - 1) >>> 32) a
+def sqrt? (a : Fe) : Option Fe := sqrtWith mul one root sqrtExp a
 end Fp
 
 namespace Fq
@@ -328,9 +400,11 @@ def ofNatM (n : Nat) : Fe := mul (Fe.ofNat (n % modulus)) r2
 def toNatM (a : Fe) : Nat := (mul a (Fe.ofNat 1)).toNat
 def neg (a : Fe) : Fe := sub zero a
 def pow (a : Fe) (e : Nat) : Fe := powWith mul one a e
-def inv (a : Fe) : Fe := pow a (modulus - 2)
+private def invExp : Fe := Fe.ofNat (modulus - 2)
+private def sqrtExp : Fe := Fe.ofNat (((modulus - 1) >>> 32 - 1) / 2)
+def inv (a : Fe) : Fe := powFe mul one a invExp
 def root : Fe := ofNatM 0x2de6a9b8746d3f589e5c4dfd492ae26e9bb97ea3c106f049a70e2c1102b6d05f
-def sqrt? (a : Fe) : Option Fe := sqrtWith mul one root ((modulus - 1) >>> 32) a
+def sqrt? (a : Fe) : Option Fe := sqrtWith mul one root sqrtExp a
 end Fq
 
 end PastaBench

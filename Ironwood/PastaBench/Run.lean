@@ -102,13 +102,17 @@ def checkCurve (say : String → IO Unit) : IO Bool := do
   -- the ladder with complete formulas against double-and-add in Jacobian coordinates
   let ks := draws 0x99 Fp.modulus 12
   let mut same := true
+  let mut sameVar := true
   for k in ks.push 0 |>.push 1 |>.push (Fp.modulus - 1) do
     let a := (Proj.mulCt (Fe.ofNat k) (Proj.ofAff generator)).toAff?
     let b := (Jac.mulNat k generator).toAff?
+    let c := (Jac.mul (Fe.ofNat k) generator).toAff?
     if a != b then same := false
+    if c != b then sameVar := false
     if let some p := a then
       if !onCurve p then same := false
   ok := (← expect say "the constant-time ladder equals double-and-add on 15 scalars" same) && ok
+  ok := (← expect say "variable-time Jac.mul equals Jac.mulNat on 15 scalars" sameVar) && ok
   -- square roots and decompression
   let mut roots := true
   for a in draws 0x77 Fq.modulus 50 do
@@ -320,8 +324,8 @@ def run (quick : Bool) (say : String → IO Unit) : IO Bool := do
   say s!"     2^14 points: {fmt fft14Ns}"
 
   say "\nVariable-time scalar multiplication (what folding the commitment generators does):"
-  let kn := (draw 0xF01D Fp.modulus).2
-  let (varNs, _) ← best (if quick then 5 else 40) (do let p ← opaqueIO g2; pure (Jac.mulNat kn p))
+  let kn := Fe.ofNat (draw 0xF01D Fp.modulus).2
+  let (varNs, _) ← best (if quick then 5 else 40) (do let p ← opaqueIO g2; pure (Jac.mul kn p))
   say s!"     double-and-add, 255 bits: {fmt varNs}"
 
   say "\nThreads (the same multi-scalar multiplication on each of several dedicated threads at once):"
