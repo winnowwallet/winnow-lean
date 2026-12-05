@@ -1,0 +1,13 @@
+#!/bin/sh
+# Compiles native/pasta_native.c with the compiler and the flags lake uses for Lean's own C, then builds
+# zcash-bench-native, which links it.
+#
+#   native/build && .lake/build/bin/zcash-bench-native
+set -eu
+cd "$(dirname "$0")/.."
+LEAN="$(lean --print-prefix)"
+"$LEAN/bin/clang" -c -o native/pasta_native.o native/pasta_native.c \
+  -I "$LEAN/include" --sysroot "$LEAN" -nostdinc -isystem "$LEAN/include/clang" \
+  -ffp-contract=off -fdata-sections -ffunction-sections -fvisibility=hidden \
+  -Wall -Wextra -O3 -DNDEBUG -DLEAN_EXPORTING
+lake build zcash-bench-native

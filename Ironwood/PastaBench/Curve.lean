@@ -10,7 +10,14 @@ Two sets of formulas, as the real code will have:
 
 * `Jac`: Jacobian coordinates with the usual special cases, for work on numbers that are not secret (MSM).
 * `Proj`: the complete formulas of Renes, Costello and Batina for a = 0 (the ones SecpCt/Point.lean proves for
-  secp256k1, with 3b = 15), with no cases, for the ladder that carries a secret scalar. -/
+  secp256k1, with 3b = 15), with no cases, for the ladder that carries a secret scalar.
+
+Where a result is kept. Compiled, an operation writes its result into the cells of one of its arguments when
+nothing else holds them, and allocates new ones otherwise. Which argument is fixed here by marking the other
+`@&`: the point that is only read. So the running value of a loop goes where the cells are taken from (the
+first argument of `double` and `addMixed`, the second of `add'` and `addIf`), and a loop written the other way
+round allocates four cells a step. lean-unique's checker, given `@*` on that argument, names each call that
+does. -/
 
 namespace PastaBench
 open PastaCt
@@ -49,29 +56,32 @@ def double (p : Jac) : Jac :=
   let yz := mul p.y p.z
   ⟨x3, y3, add yz yz⟩
 
-/-- madd-2007-bl: a Jacobian point plus an affine one. -/
-def addMixed (p : Jac) (q : Aff) : Jac :=
+/-- madd-2007-bl: a Jacobian point plus an affine one, kept in `p`'s cells. Where the two are the same point
+it doubles `q`, not `p`: a use of `p` that late keeps `p` holding its coordinates through the whole function,
+and a cell with a second holder is never written in place (three cells a call, when this said `double p`). -/
+def addMixed (p : Jac) (q : @& Aff) : Jac :=
   if p.isIdentity then ofAff q else
-  let z1z1 := mul p.z p.z
+  let ⟨x, y, z⟩ := p
+  let z1z1 := mul z z
   let u2 := mul q.x z1z1
-  let s2 := mul (mul q.y p.z) z1z1
-  let h := sub u2 p.x
-  let rr := sub s2 p.y
-  if h.isZero then (if rr.isZero then double p else identity) else
+  let s2 := mul (mul q.y z) z1z1
+  let h := sub u2 x
+  let rr := sub s2 y
+  if h.isZero then (if rr.isZero then double (ofAff q) else identity) else
   let hh := mul h h
   let i := add hh hh; let i := add i i
   let j := mul h i
   let r := add rr rr
-  let v := mul p.x i
+  let v := mul x i
   let x3 := sub (sub (mul r r) j) (add v v)
-  let yj := mul p.y j
+  let yj := mul y j
   let y3 := sub (mul r (sub v x3)) (add yj yj)
-  let zh := add p.z h
+  let zh := add z h
   let z3 := sub (sub (mul zh zh) z1z1) hh
   ⟨x3, y3, z3⟩
 
-/-- add-2007-bl. -/
-def add' (p q : Jac) : Jac :=
+/-- add-2007-bl, kept in `q`'s cells. -/
+def add' (p : @& Jac) (q : Jac) : Jac :=
   if p.isIdentity then q else if q.isIdentity then p else
   let z1z1 := mul p.z p.z
   let z2z2 := mul q.z q.z
@@ -124,8 +134,8 @@ def identity : Proj := ⟨Fq.zero, Fq.one, Fq.zero⟩
 def ofAff (p : Aff) : Proj := ⟨p.x, p.y, Fq.one⟩
 def b3 : Fe := Fq.ofNatM 15
 
-/-- Complete addition (a = 0): fourteen multiplications, no cases. -/
-def add' (p q : Proj) : Proj :=
+/-- The three coordinates of the complete sum (a = 0): fourteen multiplications, no cases. -/
+@[inline] def sum (p q : Proj) : Fe × Fe × Fe :=
   let xx := mul p.x q.x
   let yy := mul p.y q.y
   let zz := mul p.z q.z
@@ -137,7 +147,19 @@ def add' (p q : Proj) : Proj :=
   let plus := add yy bzz
   let minus := sub yy bzz
   let bxz := mul b3 xz
-  ⟨sub (mul xy minus) (mul yz bxz), add (mul plus minus) (mul bxz xx3), add (mul yz plus) (mul xx3 xy)⟩
+  (sub (mul xy minus) (mul yz bxz), add (mul plus minus) (mul bxz xx3), add (mul yz plus) (mul xx3 xy))
+
+/-- Complete addition, kept in `q`'s cells. -/
+def add' (p : @& Proj) (q : Proj) : Proj :=
+  let (x, y, z) := sum p q
+  ⟨x, y, z⟩
+
+/-- `p + q` where the mask is all ones and `q` where it is all zeros, kept in `q`'s cells: the sum is always
+worked out, and the mask keeps one of the two. What a step of the ladder does after its doubling, without a
+second point to hold the sum. -/
+def addIf (m : UInt64) (p : @& Proj) (q : Proj) : Proj :=
+  let (x, y, z) := sum p q
+  ⟨Fe.choose m x q.x, Fe.choose m y q.y, Fe.choose m z q.z⟩
 
 /-- Complete doubling: X₃ = 2XY(Y² − 9bZ²), Y₃ = (Y² − 9bZ²)(Y² + 3bZ²) + 24bY²Z², Z₃ = 8Y³Z. -/
 def double (p : Proj) : Proj :=
@@ -165,7 +187,7 @@ def mulCt (k : Fe) (p : Proj) : Proj := Id.run do
     for i in [0:64] do
       r := double r
       let bit := (word >>> (63 - i).toUInt64) &&& 1
-      r := choose (mask bit) (add' r p) r
+      r := addIf (mask bit) p r
   r
 
 def toAff? (p : Proj) : Option Aff :=
@@ -215,8 +237,8 @@ def msm (bases : Array Aff) (scalars : Array Fe) (c : Nat := 8) : Jac := Id.run 
     let mut running := Jac.identity
     let mut sum := Jac.identity
     for j' in [0:buckets.size] do
-      running := running.add' buckets[buckets.size - 1 - j']!
-      sum := sum.add' running
+      running := buckets[buckets.size - 1 - j']!.add' running
+      sum := running.add' sum
     acc := acc.add' sum
   acc
 

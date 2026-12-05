@@ -48,6 +48,26 @@ def low32 : UInt64 := 0xFFFFFFFF
   let (l, k2) := adc l d 0
   (h + k1 + k2, l)
 
+/-- The high word of `a · b`. Lean has no operation for it, and the processor has one instruction. Compiled
+code gets that instruction from the one C expression here, written out wherever this is used; the body, from
+`mulWide`'s four 32-bit products, is what it means and what a proof would be about. -/
+@[extern c inline "(uint64_t)(((unsigned __int128)#1 * (unsigned __int128)#2) >> 64)"]
+def mulHi (a b : UInt64) : UInt64 := (mulWide a b).1
+
+/-- `mulAdd` on `mulHi`: `a · b + c + d` as (high word, low word). -/
+@[inline] def mulAddW (a b c d : UInt64) : UInt64 × UInt64 :=
+  let h := mulHi a b
+  let (l, k1) := adc (a * b) c 0
+  let (l, k2) := adc l d 0
+  (h + k1 + k2, l)
+
+/-- The high word of `a · b + c + d`, the sum made in 128 bits so no carry is rebuilt from top bits. -/
+@[extern c inline "(uint64_t)(((unsigned __int128)#1 * (unsigned __int128)#2 + (unsigned __int128)#3 + (unsigned __int128)#4) >> 64)"]
+def mulAddHi (a b c d : UInt64) : UInt64 := (mulAdd a b c d).1
+
+/-- `mulAdd` on `mulAddHi`. -/
+@[inline] def mulAddX (a b c d : UInt64) : UInt64 × UInt64 := (mulAddHi a b c d, a * b + c + d)
+
 /-- All ones for a bit of 1, all zeros for a bit of 0. -/
 @[inline] def mask (bit : UInt64) : UInt64 := 0 - bit
 

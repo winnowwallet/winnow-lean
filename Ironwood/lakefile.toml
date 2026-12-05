@@ -15,3 +15,11 @@ name = "PastaBench"
 [[lean_exe]]
 name = "zcash-bench"
 root = "ZcashBench"
+
+# The same routines in C beside the Lean ones: native/pasta_native.c, compiled by native/build, which also
+# builds this. Not a default target, and nothing else imports PastaBench.Native, so the app's build never
+# meets the C.
+[[lean_exe]]
+name = "zcash-bench-native"
+root = "ZcashBenchNative"
+moreLinkArgs = ["native/pasta_native.o"]

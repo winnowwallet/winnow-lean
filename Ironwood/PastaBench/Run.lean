@@ -179,6 +179,19 @@ def timeField (say : String → IO Unit) (name : String) (op : Fe → Fe → Fe)
   say s!"     {name}: {ns10 / 10}.{ns10 % 10} ns  (end {a.a0 % 1000})"
   return ns10
 
+/-- As `timeField` with the running value passed second. A compiled field operation writes its result into the
+cell of its second argument when nothing else holds that cell, and allocates a new one otherwise; its first
+argument is only read. So this is the operation without an allocation, and `timeField` is it with one. -/
+def timeFieldInPlace (say : String → IO Unit) (name : String) (op : Fe → Fe → Fe) (x y : Fe) (n : Nat) : IO Nat := do
+  let t0 ← IO.monoNanosNow
+  let mut a := x
+  for _ in [0:n] do
+    a := op y a
+  let t1 ← IO.monoNanosNow
+  let ns10 := (t1 - t0) * 10 / n
+  say s!"     {name}: {ns10 / 10}.{ns10 % 10} ns  (end {a.a0 % 1000})"
+  return ns10
+
 /-- The checks, then the timings; each line goes to `say`. False if a check failed (and then nothing is timed).
 `quick` shortens every timing, for a smoke test. -/
 def run (quick : Bool) (say : String → IO Unit) : IO Bool := do
@@ -193,6 +206,12 @@ def run (quick : Bool) (say : String → IO Unit) : IO Bool := do
   ok := (← checkMul say "Fp, 32-bit limbs" Fp.modulus Fp.r2 Fp.mul32 20000) && ok
   ok := (← checkMul say "Fq, 64-bit limbs" Fq.modulus Fq.r2 Fq.mul64 20000) && ok
   ok := (← checkMul say "Fq, 32-bit limbs" Fq.modulus Fq.r2 Fq.mul32 20000) && ok
+  ok := (← checkMul say "Fp, wide multiply" Fp.modulus Fp.r2 Fp.mulW 20000) && ok
+  ok := (← checkMul say "Fq, wide multiply" Fq.modulus Fq.r2 Fq.mulW 20000) && ok
+  ok := (← checkMul say "Fp, wide multiply-add" Fp.modulus Fp.r2 Fp.mulX 20000) && ok
+  ok := (← checkMul say "Fq, wide multiply-add" Fq.modulus Fq.r2 Fq.mulX 20000) && ok
+  ok := (← checkMul say "Fp, as used below" Fp.modulus Fp.r2 Fp.mul 20000) && ok
+  ok := (← checkMul say "Fq, as used below" Fq.modulus Fq.r2 Fq.mul 20000) && ok
   ok := (← checkAddSub say "Fp" Fp.modulus Fp.add Fp.sub 20000) && ok
   ok := (← checkAddSub say "Fq" Fq.modulus Fq.add Fq.sub 20000) && ok
   ok := (← checkCurve say) && ok
@@ -207,11 +226,20 @@ def run (quick : Bool) (say : String → IO Unit) : IO Bool := do
   let x := Fp.ofNatM 0x1234567890abcdef1234567890abcdef
   let y := Fp.ofNatM (Fp.modulus - 12345)
   let n := if quick then 2000000 else 20000000
-  let _ ← timeField say "Fp multiply, 64-bit limbs" Fp.mul64 x y n
-  let mulNs10 ← timeField say "Fp multiply, 32-bit limbs" Fp.mul32 x y n
+  let m64 ← timeField say "Fp multiply, 64-bit limbs" Fp.mul64 x y n
+  let m32 ← timeField say "Fp multiply, 32-bit limbs" Fp.mul32 x y n
   let _ ← timeField say "Fq multiply, 64-bit limbs" Fq.mul64 x y n
   let _ ← timeField say "Fq multiply, 32-bit limbs" Fq.mul32 x y n
-  let _ ← timeField say "Fp add                   " Fp.add x y n
+  let mW ← timeField say "Fp multiply, wide multiply    " Fp.mulW x y n
+  let _ ← timeField say "Fq multiply, wide multiply    " Fq.mulW x y n
+  let mX ← timeField say "Fp multiply, wide multiply-add" Fp.mulX x y n
+  let _ ← timeField say "Fq multiply, wide multiply-add" Fq.mulX x y n
+  let mulNs10 ← timeField say "Fp multiply, as used below    " Fp.mul x y n
+  let _ ← timeField say "Fq multiply, as used below    " Fq.mul x y n
+  let addNs ← timeField say "Fp add                   " Fp.add x y n
+  let addIn ← timeFieldInPlace say "Fp add, in place              " Fp.add x y n
+  let _ ← timeFieldInPlace say "Fp multiply, 32-bit, in place " Fp.mul32 x y n
+  let _ ← timeFieldInPlace say "Fp multiply, wide, in place   " Fp.mulX x y n
   let _ ← timeField say "Fp subtract              " Fp.sub x y n
   let (invNs, _) ← best 200 (do let v ← opaqueIO x; pure (Fq.inv v))
   say s!"     Fq inverse: {fmt invNs}"
@@ -235,7 +263,7 @@ def run (quick : Bool) (say : String → IO Unit) : IO Bool := do
   let (caddNs, _) ← best 3 (do
     let mut p := Proj.ofAff (← opaqueIO g2)
     let q := Proj.ofAff g
-    for _ in [0:reps] do p := p.add' q
+    for _ in [0:reps] do p := q.add' p
     pure p)
   say s!"     complete addition: {fmt (caddNs / reps)}"
 
@@ -269,7 +297,8 @@ def run (quick : Bool) (say : String → IO Unit) : IO Bool := do
   for t in scanners do
     let _ ← IO.ofExcept (← IO.wait t)
   let wall := (← IO.monoNanosNow) - t0
-  say s!"     => about {cores * each * 1000000000 / wall} a second on all {cores} cores at once"
+  let allCores := cores * each * 1000000000 / wall
+  say s!"     => about {allCores} a second on all {cores} cores at once"
 
   say "\nMulti-scalar multiplication on Vesta, 2,048 points, full-size scalars:"
   let bases := someBases 2048
@@ -315,6 +344,16 @@ def run (quick : Bool) (say : String → IO Unit) : IO Bool := do
   say "\nProjection for one two-action proof on one core (estimated counts; the quotient's arithmetic not included):"
   say s!"     {msms} MSMs: {fmt (msms * msmNs)};  {folds} generator folds: {fmt (folds * varNs)};  {ffts} FFTs of 2^14: {fmt (ffts * fft14Ns)}"
   say s!"     => about {proofNs / 1000000000}.{proofNs % 1000000000 / 100000000} s, at {mulNs10 / 10}.{mulNs10 % 10} ns a field multiplication"
+
+  -- the figures that answer the questions this is run for, together at the end, where one picture of the
+  -- screen takes them all
+  let t (ns10 : Nat) : String := s!"{ns10 / 10}.{ns10 % 10}"
+  say "\nIn short:"
+  say s!"     multiply {t m32} ns on 32-bit limbs, {t m64} on 64-bit, {t mW} wide, {t mX} wide with the add"
+  say s!"     add {t addNs} ns, {t addIn} in place; {cores} cores"
+  say s!"     ladder {fmt ladderNs}; MSM of 2,048 {fmt msmNs}; FFT of 2^14 {fmt fft14Ns}; double-and-add {fmt varNs}"
+  say s!"     {1000000000 / trialNs} trial decryptions a second on one core, {allCores} on all"
+  say s!"     a two-action proof projected at {proofNs / 1000000000}.{proofNs % 1000000000 / 100000000} s on one core"
   return true
 
 end PastaBench

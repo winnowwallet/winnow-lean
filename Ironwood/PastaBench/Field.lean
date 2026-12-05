@@ -5,12 +5,17 @@ import PastaCt.Word
 Both fields are 2²⁵⁴ + (a 126-bit number) + 1, so neither has secp256k1's shortcut for reduction: an element is
 kept in Montgomery form (`x·2²⁵⁶ mod m`), four words, least significant first, always below the modulus.
 
-Lean has no 64×64→128 multiply, so the question this file exists to answer is which way of building one costs
+Lean has no 64×64→128 multiply, so the question this file exists to answer is which way of getting one costs
 least once compiled:
 
 * `Mont64`: 64-bit limbs, each product built from four 32-bit products (`mulWide`), as SecpCt does.
 * `Mont32`: the same four words split into eight 32-bit limbs for the multiplication, where a limb product
   plus two limbs fits a word and no carry has to be reconstructed.
+* `MontW`: 64-bit limbs on the processor's own widening multiply, which `PastaCt.mulHi` hands to compiled code
+  as one C expression, with `mulWide`'s four products as what it means.
+* `MontX`: `MontW` with each multiply-and-add summed in 128 bits (`PastaCt.mulAddHi`). On an M5 Max a
+  multiplication is 26 ns by `Mont32`, 19 by `MontW` and 14 by `MontX`, so `MontX` is the one the curve and the
+  FFT use; all four are timed, since a phone may answer differently.
 
 Each core takes the modulus limbs as arguments and is inlined into the two fields, so the compiler sees them as
 constants (a zero limb, a limb that is a power of two, a limb that is 1). Nothing here is proved. -/
@@ -90,6 +95,55 @@ coming out, so four words hold it. -/
 
 end Mont64
 
+/- `Mont64` with each product from the processor's widening multiply (`mulHi`) in place of four 32-bit
+products: 16 low and 16 high multiplications where `Mont64` and `Mont32` do 88. -/
+namespace MontW
+
+@[inline] def step (p0 p1 p2 p3 inv ai b0 b1 b2 b3 t0 t1 t2 t3 : UInt64) : UInt64 × UInt64 × UInt64 × UInt64 :=
+  let (k, s0) := mulAddW ai b0 t0 0
+  let (k, s1) := mulAddW ai b1 t1 k
+  let (k, s2) := mulAddW ai b2 t2 k
+  let (s4, s3) := mulAddW ai b3 t3 k
+  let m := s0 * inv
+  let (k, _) := mulAddW m p0 s0 0
+  let (k, r0) := mulAddW m p1 s1 k
+  let (k, r1) := mulAddW m p2 s2 k
+  let (k, r2) := mulAddW m p3 s3 k
+  (r0, r1, r2, s4 + k)
+
+@[inline] def mul (p0 p1 p2 p3 inv : UInt64) (a b : Fe) : Fe :=
+  let (t0, t1, t2, t3) := step p0 p1 p2 p3 inv a.a0 b.a0 b.a1 b.a2 b.a3 0 0 0 0
+  let (t0, t1, t2, t3) := step p0 p1 p2 p3 inv a.a1 b.a0 b.a1 b.a2 b.a3 t0 t1 t2 t3
+  let (t0, t1, t2, t3) := step p0 p1 p2 p3 inv a.a2 b.a0 b.a1 b.a2 b.a3 t0 t1 t2 t3
+  let (t0, t1, t2, t3) := step p0 p1 p2 p3 inv a.a3 b.a0 b.a1 b.a2 b.a3 t0 t1 t2 t3
+  canon p0 p1 p2 p3 t0 t1 t2 t3
+
+end MontW
+
+/- `MontW` with each multiply-and-add summed in 128 bits (`mulAddHi`). -/
+namespace MontX
+
+@[inline] def step (p0 p1 p2 p3 inv ai b0 b1 b2 b3 t0 t1 t2 t3 : UInt64) : UInt64 × UInt64 × UInt64 × UInt64 :=
+  let (k, s0) := mulAddX ai b0 t0 0
+  let (k, s1) := mulAddX ai b1 t1 k
+  let (k, s2) := mulAddX ai b2 t2 k
+  let (s4, s3) := mulAddX ai b3 t3 k
+  let m := s0 * inv
+  let (k, _) := mulAddX m p0 s0 0
+  let (k, r0) := mulAddX m p1 s1 k
+  let (k, r1) := mulAddX m p2 s2 k
+  let (k, r2) := mulAddX m p3 s3 k
+  (r0, r1, r2, s4 + k)
+
+@[inline] def mul (p0 p1 p2 p3 inv : UInt64) (a b : Fe) : Fe :=
+  let (t0, t1, t2, t3) := step p0 p1 p2 p3 inv a.a0 b.a0 b.a1 b.a2 b.a3 0 0 0 0
+  let (t0, t1, t2, t3) := step p0 p1 p2 p3 inv a.a1 b.a0 b.a1 b.a2 b.a3 t0 t1 t2 t3
+  let (t0, t1, t2, t3) := step p0 p1 p2 p3 inv a.a2 b.a0 b.a1 b.a2 b.a3 t0 t1 t2 t3
+  let (t0, t1, t2, t3) := step p0 p1 p2 p3 inv a.a3 b.a0 b.a1 b.a2 b.a3 t0 t1 t2 t3
+  canon p0 p1 p2 p3 t0 t1 t2 t3
+
+end MontX
+
 namespace Mont32
 
 /-- `t + x·y + c` for 32-bit `t`, `x`, `y`, `c`: it fits a word. The low half and what is carried. -/
@@ -166,8 +220,8 @@ def one : Fe := ⟨0x34786d38fffffffd, 0x992c350be41914ad, 0xffffffffffffffff, 0
 def zero : Fe := ⟨0, 0, 0, 0⟩
 def modulus : Nat := 0x40000000000000000000000000000000224698fc094cf91b992d30ed00000001
 
-def add (a b : Fe) : Fe := addCore 0x992d30ed00000001 0x224698fc094cf91b 0 0x4000000000000000 a b
-def sub (a b : Fe) : Fe := subCore 0x992d30ed00000001 0x224698fc094cf91b 0 0x4000000000000000 a b
+@[inline] def add (a b : Fe) : Fe := addCore 0x992d30ed00000001 0x224698fc094cf91b 0 0x4000000000000000 a b
+@[inline] def sub (a b : Fe) : Fe := subCore 0x992d30ed00000001 0x224698fc094cf91b 0 0x4000000000000000 a b
 
 def mul64 (a b : Fe) : Fe :=
   Mont64.mul 0x992d30ed00000001 0x224698fc094cf91b 0 0x4000000000000000 0x992d30ecffffffff a b
@@ -175,6 +229,12 @@ def mul64 (a b : Fe) : Fe :=
 def mul32 (a b : Fe) : Fe :=
   Mont32.mul 0x00000001 0x992d30ed 0x094cf91b 0x224698fc 0 0 0 0x40000000 0xffffffff
     0x992d30ed00000001 0x224698fc094cf91b 0 0x4000000000000000 a b
+
+def mulW (a b : Fe) : Fe :=
+  MontW.mul 0x992d30ed00000001 0x224698fc094cf91b 0 0x4000000000000000 0x992d30ecffffffff a b
+
+@[inline] def mulX (a b : Fe) : Fe :=
+  MontX.mul 0x992d30ed00000001 0x224698fc094cf91b 0 0x4000000000000000 0x992d30ecffffffff a b
 
 end Fp
 
@@ -185,8 +245,8 @@ def one : Fe := ⟨0x5b2b3e9cfffffffd, 0x992c350be3420567, 0xffffffffffffffff, 0
 def zero : Fe := ⟨0, 0, 0, 0⟩
 def modulus : Nat := 0x40000000000000000000000000000000224698fc0994a8dd8c46eb2100000001
 
-def add (a b : Fe) : Fe := addCore 0x8c46eb2100000001 0x224698fc0994a8dd 0 0x4000000000000000 a b
-def sub (a b : Fe) : Fe := subCore 0x8c46eb2100000001 0x224698fc0994a8dd 0 0x4000000000000000 a b
+@[inline] def add (a b : Fe) : Fe := addCore 0x8c46eb2100000001 0x224698fc0994a8dd 0 0x4000000000000000 a b
+@[inline] def sub (a b : Fe) : Fe := subCore 0x8c46eb2100000001 0x224698fc0994a8dd 0 0x4000000000000000 a b
 
 def mul64 (a b : Fe) : Fe :=
   Mont64.mul 0x8c46eb2100000001 0x224698fc0994a8dd 0 0x4000000000000000 0x8c46eb20ffffffff a b
@@ -195,13 +255,21 @@ def mul32 (a b : Fe) : Fe :=
   Mont32.mul 0x00000001 0x8c46eb21 0x0994a8dd 0x224698fc 0 0 0 0x40000000 0xffffffff
     0x8c46eb2100000001 0x224698fc0994a8dd 0 0x4000000000000000 a b
 
+def mulW (a b : Fe) : Fe :=
+  MontW.mul 0x8c46eb2100000001 0x224698fc0994a8dd 0 0x4000000000000000 0x8c46eb20ffffffff a b
+
+@[inline] def mulX (a b : Fe) : Fe :=
+  MontX.mul 0x8c46eb2100000001 0x224698fc0994a8dd 0 0x4000000000000000 0x8c46eb20ffffffff a b
+
 end Fq
 
 end PastaBench
 
 /-! ## What the curve and the FFT need beyond the three operations
 
-The 32-bit layout is the multiplication from here on (see the benchmark's first lines for why). -/
+`MontX` is the multiplication from here on (see the benchmark's first lines for why), and it, the addition
+and the subtraction are inlined where they are used: a point operation then works on words and makes its three
+coordinates at the end, where each call made a cell for every step between (a doubling 147 ns to 111). -/
 
 namespace PastaBench
 
@@ -243,7 +311,7 @@ that arrive in the open. `root` has order exactly 2³². -/
   return none
 
 namespace Fp
-def mul (a b : Fe) : Fe := mul32 a b
+@[inline] def mul (a b : Fe) : Fe := mulX a b
 def ofNatM (n : Nat) : Fe := mul (Fe.ofNat (n % modulus)) r2
 def toNatM (a : Fe) : Nat := (mul a (Fe.ofNat 1)).toNat
 def neg (a : Fe) : Fe := sub zero a
@@ -255,7 +323,7 @@ def sqrt? (a : Fe) : Option Fe := sqrtWith mul one root ((modulus - 1) >>> 32) a
 end Fp
 
 namespace Fq
-def mul (a b : Fe) : Fe := mul32 a b
+@[inline] def mul (a b : Fe) : Fe := mulX a b
 def ofNatM (n : Nat) : Fe := mul (Fe.ofNat (n % modulus)) r2
 def toNatM (a : Fe) : Nat := (mul a (Fe.ofNat 1)).toNat
 def neg (a : Fe) : Fe := sub zero a
