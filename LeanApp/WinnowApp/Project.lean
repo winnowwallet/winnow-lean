@@ -48,11 +48,13 @@ def manifest : Manifest where
     ("NSLocalNetworkUsageDescription",
      "Winnow checks your Tailscale gateways and connects to Bitcoin nodes you configure.")]
   -- background chain checks (WinnowApp/Real/BackgroundSync.lean): iOS decides when refresh and processing
-  -- run; each is one bounded scan with the foreground's routing. The wildcard identifier is iOS 26's
-  -- BGContinuedProcessingTask (`bgtask.continue`), letting a user-started sync finish after leaving the app.
+  -- run; each is one bounded scan with the foreground's routing. The wildcard identifiers are iOS 26's
+  -- BGContinuedProcessingTask (`bgtask.continue`), letting a user-started sync or lock search finish after
+  -- leaving the app.
   backgroundTasks := [("com.btcswift.winnow.chain-refresh", .refresh),
                       ("com.btcswift.winnow.chain-processing", .processing),
-                      ("com.btcswift.app.chain-sync.*", .continued)]
+                      ("com.btcswift.app.chain-sync.*", .continued),
+                      ("com.btcswift.app.lock-search.*", .continued)]
   -- automatic iCloud backup (WinnowApp/Real/CloudBackup.lean): the private database of upstream's container
   -- (CloudKit/schema.ckdb's WalletBackup records)
   iCloudContainers := ["iCloud.com.btcswift.app"]

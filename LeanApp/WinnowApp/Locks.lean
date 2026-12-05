@@ -65,18 +65,43 @@ def stepLock (msg : LockMsg) (m : Model) : Model × List Cmd :=
     | none => (m, [])
   | .cancel =>
     match m.currentLock? with
-    | some id => ({ m with lockForm := { f with move := none, error := none } }, [.cancelLockMove g id])
+    | some id =>
+      let (m', endCs) := ({ m with lockForm := { f with move := none, error := none } }).endContinuedLockSearch false .none
+      (m', [.cancelLockMove g id] ++ endCs)
     | none => (m, [])
   | .announce =>
     match m.currentLock? with
     | some id => ({ m with lockForm := { f with error := none } }, [.announceLock g id])
+    | none => (m, [])
+  | .setBumpRate s =>
+    ({ m with lockForm := { f with bumpRateText := s, bump := none, error := none } }, [])
+  | .reviewBump =>
+    match m.currentLock?, parseRateMilli f.bumpRateText (trimNewlines := true) with
+    | some id, some milli =>
+      ({ m with lockForm := { f with bumpReviewing := true, bump := none, error := none } },
+       [.previewLockBump g id f.bumpRateText milli])
+    | _, _ => (m, [])
+  | .bump =>
+    match f.bump with
+    | some b =>
+      if f.bumping then (m, [])
+      else ({ m with lockForm := { f with bumping := true, error := none } }, [.bumpLockFee g b])
     | none => (m, [])
 
 /-- The backend's answers about locks (`onHost` hands them here). -/
 def Model.onLockHost (m : Model) (h : Host) : Model × List Cmd :=
   let f := m.lockForm
   match h with
-  | .locks g o => if m.sameWallet g then ({ m with locks := o }, []) else (m, [])
+  | .locks g o =>
+    if !m.sameWallet g then (m, []) else
+    let f' := match m.currentLock?.bind fun id => o.locks.find? (·.id == id) with
+      | some l =>
+        if l.phase == .signed && l.effectiveRateMilli > 0 && f.bumpRateText.isEmpty then
+          { f with bumpRateText := suggestedBumpText (l.effectiveRateMilli.toFloat / 1000) }
+        else f
+      | none => f
+    let m1 := { m with locks := o, lockForm := f' }
+    m1.advanceContinuedLockSearch o
   | .lockCreated g id =>
     if !m.sameWallet g then (m, []) else
     -- the new lock's page, where the chain is seen being looked through for it; a pass begins that now
@@ -91,6 +116,16 @@ def Model.onLockHost (m : Model) (h : Host) : Model × List Cmd :=
   | .lockChanged g _ =>
     if !m.sameWallet g then (m, []) else
     ({ m with lockForm := { f with starting := false, move := none } }, [.locksOverview m.generation])
+  | .lockBumpReviewed g bump =>
+    if !m.sameWallet g || m.currentLock? != some bump.id then (m, []) else
+    ({ m with lockForm := { f with bumpReviewing := false, bump := some bump, error := none } }, [])
+  | .lockBumped g id _ =>
+    if !m.sameWallet g then (m, []) else
+    let nextRate := match f.bump with
+      | some b => if b.id == id && b.packageRateMilli > 0 then suggestedBumpText (b.packageRateMilli.toFloat / 1000) else ""
+      | none => ""
+    ({ m with lockForm := { f with bumping := false, bump := none, bumpRateText := nextRate, error := none } },
+     [.locksOverview m.generation])
   | _ => (m, [])
 
 /-! ## View -/
@@ -168,15 +203,32 @@ def locksSections (m : Model) : List H :=
         | none => [])) ] ++
   errorSection f.error
 
+/-- One-line continued background lock search status for a searching lock. -/
+def continuedLockSearchStatusText (m : Model) : String :=
+  match m.continuedLockSearch with
+  | some (.running ..) => "Active"
+  | some (.requested ..) => "Starting…"
+  | none =>
+    match m.continuedLockSearchOutcome with
+    | .none => "Idle"
+    | .completed => "Last run finished"
+    | .expired => "Paused or cancelled"
+    | .refused "unavailable" _ => "Unavailable"
+    | .refused err "" => s!"Refused ({err})"
+    | .refused err detail => s!"Refused ({err}: {detail})"
+
 /-- What a search shows while it runs. -/
 def searchRows (m : Model) (l : LockInfo) : List H :=
   let level := m.locks.levels.find? (·.bits == l.level)
   [ .progress "Searching…"
   , .identified Ids.lockTried (.labeled "Transactions tried" (groupDigits l.tried))
-  , .labeled "A search takes" (typicalText (level.bind (·.typicalSeconds))) ]
+  , .labeled "A search takes" (typicalText (level.bind (·.typicalSeconds))) ] ++
+  (if m.continuedLockSearch.isSome || m.continuedLockSearchOutcome != .none then
+    [.identified Ids.lockContinuedStatus (.labeled "Background search" (continuedLockSearchStatusText m))]
+   else [])
 
 def searchFooter : String :=
-  "A search has no finish line: each try is as likely to be the last as any other, so it may end much sooner or take several times as long. Keep Winnow open and on screen. If it is closed, the search is taken up where it was the next time you start it."
+  "A search has no finish line: each try is as likely to be the last as any other, so it may end much sooner or take several times as long. On iOS 26 it continues in the background while allowed; if stopped or paused, the search is taken up where it was the next time you start it."
 
 /-- The review of a move, and its start. -/
 def moveRows (m : Model) (move : LockMove) : List H :=
@@ -245,8 +297,36 @@ def lockSections (m : Model) (id : String) : List H :=
            (searchRows m l ++
             [.identified Ids.cancelLockMoveButton (.button "Stop the search" .destructive (some (.lock .cancel)))])]
       | .signed =>
-        [.section "" "The spend is signed and has been announced. It is the only spend this lock will ever have: its fee cannot be changed. If it has not confirmed, it can be announced again as it is."
-           (spendRows ++ [.identified Ids.announceLockButton (.button "Announce again" .plain (some (.lock .announce)))])]
+        let childInfo : List H := match l.childTxid with
+          | some cid =>
+            [ .col [caption "Child transaction", literalRow m s!"lock.child.{l.id}" cid Ids.lockBumpChildTxid]
+            , .labeled "After child fee" (satsText (l.childReceives.getD l.receives)) ]
+          | none => []
+        let bumpReview : List H := match f.bump with
+          | some b =>
+            if b.id == l.id then
+              [.section "Child transaction review" ""
+                 [ .identified Ids.lockBumpPackageRate (.labeled "Combined package rate" (feeRateText b.packageRateMilli))
+                 , .identified Ids.lockBumpChildFee (.labeled "Child fee" (satsText b.childFee))
+                 , .identified Ids.lockBumpReceives (.labeled "This wallet receives" (satsText b.receives))
+                 , .col [caption "To this wallet's address", literal b.destination]
+                 , caption "The signed lock spend is never changed or re-signed. This child transaction spends its output to pay a higher combined fee."
+                 , .identified Ids.lockBumpSendButton
+                     (.button (if f.bumping then "Signing & broadcasting…" else "Sign & broadcast child") .primary
+                       (if f.bumping then none else some (.lock .bump))) ]]
+            else []
+          | none => []
+        [.section "" "The spend is signed and has been announced. It is the only spend this lock will ever have: its fee cannot be changed. If it has not confirmed, it can be announced again as it is, or sped up with a child transaction."
+           (spendRows ++ childInfo ++ [.identified Ids.announceLockButton (.button "Announce again" .plain (some (.lock .announce)))])
+        , .section "Speed up with child transaction (CPFP)" "Spend the unconfirmed output back to this wallet at a higher fee rate so miners include both transactions together. The signed lock spend itself is never modified."
+            [ .identified Ids.lockBumpCurrentRate
+                (.labeled (if l.childTxid.isSome then "Current package rate" else "Current rate")
+                  (if l.effectiveRateMilli > 0 then feeRateText l.effectiveRateMilli else "—"))
+            , .identified Ids.lockBumpRateField
+                (.input .decimal "" "Target package rate (sat/vB)" f.bumpRateText (fun s => .lock (.setBumpRate s)) none)
+            , .identified Ids.lockBumpReviewButton
+                (.button (if f.bumpReviewing then "Reviewing…" else "Review child transaction") .plain
+                  (if !f.bumpReviewing && (parseRateMilli f.bumpRateText (trimNewlines := true)).isSome then some (.lock .reviewBump) else none)) ]] ++ bumpReview
       | .spent => [.section "" "The lock's coins are in this wallet. The lock is used up." spendRows]
       | .spentElsewhere =>
         [.section "" "" ([warningRow "The lock's coin was spent by a transaction this device did not sign: another device with this wallet moved it out."] ++ spendRows)]

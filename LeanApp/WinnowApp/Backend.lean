@@ -209,8 +209,16 @@ in hand, onboarding finished; the wallet's id. No phrase checklist: the words ar
   startLockMove : LockMove → IO Unit := fun _ => notPorted "Quantum-safe locks"
   /-- Stops a search. Nothing was signed, so nothing was shown: the lock can be moved out later, at any fee. -/
   cancelLockMove : (id : String) → IO Unit := fun _ => notPorted "Quantum-safe locks"
+  /-- Pauses a running search without dropping its progress, saving its search checkpoint to disk. -/
+  pauseLockMove : (id : String) → IO Unit := fun _ => pure ()
   /-- Announces a signed spend again, byte for byte. -/
   announceLock : (id : String) → IO Unit := fun _ => notPorted "Quantum-safe locks"
+  /-- Reviews a CPFP child transaction that spends the output of a still-unconfirmed signed lock spend
+  back to this wallet so the combined package reaches `milli` thousandths of sat/vB. -/
+  previewLockBump : (id : String) → (milli : Nat) → IO LockBump := fun _ _ => notPorted "Quantum-safe locks"
+  /-- After device authentication: signs and broadcasts the reviewed CPFP child transaction without
+  modifying or re-signing the lock spend itself; returns the child transaction's txid (display hex). -/
+  bumpLockFee : LockBump → IO String := fun _ => notPorted "Quantum-safe locks"
   /-- The person has just authenticated, and the Keychain's reads of the wallet's secret are allowed for the
   action that follows: what has waited for that is done first (a restored wallet's search for cards that has
   no search key keeps one). Never why the action fails. -/

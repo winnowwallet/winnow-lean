@@ -829,7 +829,7 @@ def backgroundRuns : IO Unit := do
     | .error _ => []
   check "background: the identifiers are permitted in Info.plist"
     (strs "BGTaskSchedulerPermittedIdentifiers" ==
-      [Real.backgroundRefreshID, Real.backgroundProcessingID, Real.backgroundContinuedWildcard])
+      [Real.backgroundRefreshID, Real.backgroundProcessingID, Real.backgroundContinuedWildcard, WinnowApp.lockSearchWildcard])
   -- Apple requires BGContinuedProcessingTask wildcard identifiers to start with `<CFBundleIdentifier>.`
   let wildcards := (strs "BGTaskSchedulerPermittedIdentifiers").filter (·.endsWith ".*")
   check "background: continued wildcards start with the app's bundleId"
@@ -837,7 +837,9 @@ def backgroundRuns : IO Unit := do
   check "backgroundContinuedID formats per network and serial"
     (Real.backgroundContinuedID .mainnet 1 == Real.backgroundContinuedPrefix ++ "mainnet-1" &&
      Real.backgroundContinuedID .signet 2 == Real.backgroundContinuedPrefix ++ "signet-2" &&
-     Real.backgroundContinuedID .regtest 3 == Real.backgroundContinuedPrefix ++ "regtest-3")
+     Real.backgroundContinuedID .regtest 3 == Real.backgroundContinuedPrefix ++ "regtest-3" &&
+     WinnowApp.lockSearchTaskID .mainnet 1 == WinnowApp.lockSearchPrefix ++ "mainnet-1" &&
+     WinnowApp.lockSearchTaskID .signet 2 == WinnowApp.lockSearchPrefix ++ "signet-2")
   -- BackgroundSyncRun.wait on completed and expired runs, plus scanInBackground/runBackgroundSync guards
   let doneRun ← Real.BackgroundSyncRun.new 5_000 (pure true) (pure ()) (fun _ => pure ())
   doneRun.start
@@ -1041,7 +1043,8 @@ def busyFlags : List (String × (Model → Bool)) :=
   , ("ledgerPair.pairing", (·.ledgerPair.pairing)), ("signerKeys.saving", (·.signerKeys.saving))
   , ("collect.busy", (·.collect.busy)), ("shareCard.making", (·.shareCard.making))
   , ("lockForm.creating", (·.lockForm.creating)), ("lockForm.finding", (·.lockForm.finding))
-  , ("lockForm.reviewing", (·.lockForm.reviewing)), ("lockForm.starting", (·.lockForm.starting)) ]
+  , ("lockForm.reviewing", (·.lockForm.reviewing)), ("lockForm.starting", (·.lockForm.starting))
+  , ("lockForm.bumpReviewing", (·.lockForm.bumpReviewing)), ("lockForm.bumping", (·.lockForm.bumping)) ]
 
 /-- A phone with every screen in the middle of something: each busy flag set, the export holding a file, a
 card being made, the collection step at epoch 4. -/
@@ -1063,7 +1066,7 @@ def busyModel : Model :=
     multisigBuild := { creating := true }
     ledgerPair := { pairing := true }
     signerKeys := { saving := true }
-    lockForm := { creating := true, finding := true, reviewing := true, starting := true }
+    lockForm := { creating := true, finding := true, reviewing := true, starting := true, bumpReviewing := true, bumping := true }
     collect := { busy := true, epoch := 4 } }
 
 /-- `Model.fail` for each target it handles: where the message lands, and the busy flags it clears; every
@@ -1113,8 +1116,8 @@ def failTable : List (FailTarget × Bool × (Model → Bool) × List String) :=
   , (.multisig (.collect 4), true, (·.collect.error.isNone), ["collect.busy", "spendingInFlight"])
   -- an earlier collection run's failure: dropped, though the spend it held is free again
   , (.multisig (.collect 3), false, (·.collect.error.isNone), ["spendingInFlight"])
-  , (.locks, false, (·.lockForm.error == boom), ["lockForm.creating", "lockForm.finding", "lockForm.reviewing", "lockForm.starting"])
-  , (.locks, true, (·.lockForm.error.isNone), ["lockForm.creating", "lockForm.finding", "lockForm.reviewing", "lockForm.starting"]) ]
+  , (.locks, false, (·.lockForm.error == boom), ["lockForm.creating", "lockForm.finding", "lockForm.reviewing", "lockForm.starting", "lockForm.bumpReviewing", "lockForm.bumping"])
+  , (.locks, true, (·.lockForm.error.isNone), ["lockForm.creating", "lockForm.finding", "lockForm.reviewing", "lockForm.starting", "lockForm.bumpReviewing", "lockForm.bumping"]) ]
 
 /-- #48: each failure reaches the screen that asked and clears that screen's busy flags, through `onHost`
 as `perform` posts it; the screens then show it. -/
@@ -3709,11 +3712,36 @@ def lockScreens : IO Unit := do
       contains (rendered interrupted) "Forget the search")
   let resumed := (onHost (.lockMoveReviewed 0 { move with resumes := true }) (step (.lock .review) interrupted).1).1
   check "locks: its review says the search goes on, for the fee chosen then" (contains (rendered resumed) "Continue the search" && contains (rendered resumed) "fee chosen then")
-  let signed := page { paid "aa" .signed with spendTxid := "ab12", receives := 194_635 }
-  check "locks: signed, it shows the spend, says it is final, and offers only to announce it again"
+  let signed := page { paid "aa" .signed with spendTxid := "ab12", receives := 194_635, parentFee := 5_365, parentVsize := 1060, effectiveRateMilli := 5_061 }
+  check "locks: signed, it shows the spend, says it is final, and offers to announce again or CPFP bump"
     (contains (rendered signed) "ab12" && contains (rendered signed) "the only spend this lock will ever have" && contains (rendered signed) "Announce again" &&
+      contains (rendered signed) "Speed up with child transaction (CPFP)" && contains (rendered signed) "5.06 sat/vB" &&
       !contains (rendered signed) "Review the move")
   check "locks: Announce again tells the backend" (match (step (.lock .announce) signed).2 with | [.announceLock 0 "aa"] => true | _ => false)
+  let (typedBump, _) := step (.lock (.setBumpRate "12")) signed
+  let (reviewingBump, cs) := step (.lock .reviewBump) typedBump
+  check "locks: Review child transaction asks the backend for a CPFP preview"
+    (reviewingBump.lockForm.bumpReviewing && (match cs with | [.previewLockBump 0 "aa" "12" 12_000] => true | _ => false))
+  let bumpPreview : LockBump :=
+    { id := "aa", parentTxid := "ab12", parentVsize := 1060, parentFee := 5_365,
+      childVsize := 111, childFee := 8_687, packageFee := 14_052, packageRateMilli := 12_000,
+      destination := "bcrt1pchild", receives := 185_948 }
+  let (reviewedBump, _) := onHost (.lockBumpReviewed 0 bumpPreview) reviewingBump
+  check "locks: the CPFP review shows the child fee, package rate, and destination"
+    (!reviewedBump.lockForm.bumpReviewing && contains (rendered reviewedBump) "8,687 sats" &&
+     contains (rendered reviewedBump) "12 sat/vB" && contains (rendered reviewedBump) "185,948 sats" &&
+     contains (rendered reviewedBump) "bcrt1pchild" && contains (rendered reviewedBump) "Sign & broadcast child")
+  let (bumping, cs) := step (.lock .bump) reviewedBump
+  check "locks: Sign & broadcast child asks the backend once"
+    (bumping.lockForm.bumping && (match cs with | [.bumpLockFee 0 b] => b == bumpPreview | _ => false) &&
+     (step (.lock .bump) bumping).2.isEmpty)
+  let (bumped, cs) := onHost (.lockBumped 0 "aa" "cd99") bumping
+  check "locks: bumped, the review clears and the locks are read again"
+    (!bumped.lockForm.bumping && bumped.lockForm.bump.isNone && (match cs with | [.locksOverview 0] => true | _ => false))
+  let signedWithChild := page { paid "aa" .signed with spendTxid := "ab12", receives := 194_635, parentFee := 5_365, parentVsize := 1060, effectiveRateMilli := 12_000, childTxid := some "cd99", childReceives := some 185_948 }
+  check "locks: signed lock with pending child shows child txid and net received"
+    (contains (rendered signedWithChild) "cd99" && contains (rendered signedWithChild) "185,948 sats" &&
+     contains (rendered signedWithChild) "Current package rate")
   check "locks: spent, it is used up" (contains (rendered (page { paid "aa" .spent with spendTxid := "ab12" })) "used up")
   check "locks: spent elsewhere, it says another device did it" (contains (rendered (page { paid "aa" .spentElsewhere with spendTxid := "cd34" })) "did not sign")
   check "locks: a search that failed says why" (contains (rendered (page { paid "aa" .funded with failure := some "The spend could not be saved, so it was not announced" })) "could not be saved")
@@ -3728,6 +3756,128 @@ def lockScreens : IO Unit := do
   check "locks: the home row's summary is what the locks hold" (locksSummary (overview [paid "aa" .funded, paid "bb" .spent]) == "200,000 sats" && locksSummary (overview []) == "")
   check "locks: how long, in words" ([1, 45, 150, 660, 7_200, 400_000].map durationText ==
     ["about a second", "about 45 seconds", "about 3 minutes", "about 11 minutes", "about 2 hours", "about 5 days"])
+
+/-- iOS 26 continued background lock search (`BGContinuedProcessingTask`): submitted when a search runs,
+updates progress in the background even after networking stops, completes cleanly when found or cancelled,
+and pauses the search (saving its checkpoint) when expired or refused after backgrounding. -/
+def continuedLockSearch : IO Unit := do
+  check "lock search copy: titles and progress per level"
+    (lockSearchTitle 80 == "Level 80 lock search" &&
+     lockSearchProgress 80 0 == (0, 3_713_145_000, "Starting search…") &&
+     lockSearchProgress 80 1_114_112 == (1_114_112, 3_713_145_000, "1,114,112 transactions tried") &&
+     (let (c, t, _) := lockSearchProgress 80 5_000_000_000; c < t))
+  let idSignet := lockSearchTaskID .signet 1
+  check "lock search id: bundle-prefixed, single-label suffix under the wildcard"
+    (idSignet == "com.btcswift.app.lock-search.signet-1" &&
+     idSignet.startsWith lockSearchPrefix &&
+     idSignet.startsWith (WinnowApp.manifest.bundleId ++ ".") &&
+     !(idSignet.drop lockSearchPrefix.length).contains '.')
+  let base : Model := { readyModel "w" with settings := { network := .signet }, routes := [.settings, .locks, .lock "aa"] }
+  let searchingLock (tried : Nat) : LockInfo :=
+    { id := "aa", level := 80, phase := .searching, amount := 200_000, confirmations := 6, neededConfirmations := 6, tried }
+  let ov (ls : List LockInfo) : LocksOverview := { available := true, locks := ls }
+  -- 1. Seeing a searching lock while foreground-active requests bgtask.continue
+  let (mReq, cs) := onHost (.locks 0 (ov [searchingLock 65_536])) base
+  check "lock search continued: active search requests bgtask.continue"
+    (mReq.continuedLockSearch == some (.requested idSignet "aa" 80 .signet true) &&
+     cs.any (· matches .continueBackgroundLockSearch _ "Level 80 lock search" "65,536 transactions tried"))
+  -- 2. iOS launches the continued task with tag 14
+  let (mRun, cs) := onHost (.bgtask idSignet "continued" (some 14)) mReq
+  check "lock search continued: launch transitions to running and sends initial progress"
+    (mRun.continuedLockSearch == some (.running idSignet "aa" 80 .signet (some 14) true 65_536) &&
+     continuedLockSearchStatusText mRun == "Active" &&
+     (match cs with
+      | [.progressBackgroundLockSearch id (some 14) 65_536 _ "Level 80 lock search" "65,536 transactions tried"] => id == idSignet
+      | _ => false))
+  -- 3. Leaving the app keeps the lock search running (no pauseLockMove), while still stopping networking
+  let (bg, cs) := onHost (.scene false) mRun
+  check "lock search continued: backgrounding keeps search running without pausing it"
+    (!bg.active && bg.continuedLockSearch == some (.running idSignet "aa" 80 .signet (some 14) true 65_536) &&
+     cs.any (· matches .stopNetworking) &&
+     !cs.any (· matches .pauseLockMove ..))
+  -- 4. Background progress updates send bgtask.progress with the launch tag
+  let (bg2, cs) := onHost (.locks 0 (ov [searchingLock 262_144])) bg
+  check "lock search continued: background locks update advances progress with tag"
+    (bg2.continuedLockSearch == some (.running idSignet "aa" 80 .signet (some 14) true 262_144) &&
+     (match cs with
+      | [.progressBackgroundLockSearch id (some 14) 262_144 _ "Level 80 lock search" "262,144 transactions tried"] => id == idSignet
+      | _ => false))
+  -- 5. Finding the spend in the background completes the continued task with success=true
+  let signedLock : LockInfo := { searchingLock 262_144 with phase := .signed, spendTxid := "ab12", receives := 194_635 }
+  let (bgDone, cs) := onHost (.locks 0 (ov [signedLock])) bg2
+  check "lock search continued: finding spend completes task with success=true"
+    (bgDone.continuedLockSearch.isNone && continuedLockSearchStatusText bgDone == "Last run finished" &&
+     (match cs with | [.completeBackgroundTask id true (some 14)] => id == idSignet | _ => false))
+  -- 6. Expiry / user cancellation pauses the search (saving checkpoint) via expireLockSearch; stale tag ignored
+  let (bgStale, cs) := onHost (.bgtaskExpired idSignet "continued" (some 13)) bg2
+  check "lock search continued: stale expiry tag ignored" (bgStale.continuedLockSearch.isSome && cs.isEmpty)
+  let (bgExp, cs) := onHost (.bgtaskExpired idSignet "continued" (some 14)) bg2
+  check "lock search continued: expiry saves checkpoint via expireLockSearch"
+    (bgExp.continuedLockSearch.isNone && continuedLockSearchStatusText bgExp == "Paused or cancelled" &&
+     bgExp.continuedLockSearchRefusedFor == some "aa" &&
+     (match cs with | [.expireLockSearch _ "aa" id (some 14)] => id == idSignet | _ => false))
+  -- 7. After expiry, a continued task is not immediately re-requested for the same search
+  let (noSpam, cs) := onHost (.locks 0 (ov [searchingLock 262_144])) { bgExp with active := true }
+  check "lock search continued: does not re-request after expiry for same lock"
+    (noSpam.continuedLockSearch.isNone && !cs.any (· matches .continueBackgroundLockSearch ..))
+  -- 8. Refusal while backgrounded pauses the search cleanly; backgrounding without continued task pauses cleanly
+  let (mRefReq, _) := onHost (.locks 0 (ov [searchingLock 65_536])) base
+  let (bgRefReq, _) := onHost (.scene false) mRefReq
+  let (bgRefused, cs) := onHost (.continuedLockSearchRefused idSignet "unavailable" "needs iOS 26") bgRefReq
+  check "lock search continued: refusal while backgrounded pauses search cleanly"
+    (bgRefused.continuedLockSearch.isNone && continuedLockSearchStatusText bgRefused == "Unavailable" &&
+     (match cs with | [.pauseLockMove _ "aa"] => true | _ => false))
+  let (_bgNoTask, cs) := onHost (.scene false) { base with locks := ov [searchingLock 65_536] }
+  check "lock search continued: backgrounding without continued task pauses search cleanly"
+    (cs.any (· matches .pauseLockMove _ "aa"))
+  -- 9. Cancelling search, switching network, switching wallet, or deleting wallet completes running task with false
+  let isCancelTask (c : Cmd) : Bool := match c with
+    | .completeBackgroundTask id false (some 14) => id == idSignet
+    | _ => false
+  let (mCanc, cs) := step (.lock .cancel) mRun
+  check "lock search continued: cancelling search completes running task with false"
+    (mCanc.continuedLockSearch.isNone && cs.any (· matches .cancelLockMove _ "aa") && cs.any isCancelTask)
+  let (swNet, cs) := mRun.switchNetwork .mainnet
+  check "lock search continued: switching network completes running task with false"
+    (swNet.continuedLockSearch.isNone && cs.any isCancelTask)
+  let (swWal, cs) := mRun.switchWallet (fun g => .openSlot g .signet none)
+  check "lock search continued: switching wallet completes running task with false"
+    (swWal.continuedLockSearch.isNone && cs.any isCancelTask)
+  let (delWal, cs) := onHost (.deleted mRun.generation) mRun
+  check "lock search continued: deleting wallet completes running task with false"
+    (delWal.continuedLockSearch.isNone && cs.any isCancelTask)
+  -- 10. Orphan continued launch completes immediately with false
+  let (_, cs) := onHost (.bgtask idSignet "continued" (some 21)) base
+  check "lock search continued: orphan launch completes immediately with false"
+    (match cs with | [.completeBackgroundTask id false (some 21)] => id == idSignet | _ => false)
+  -- 11. perform wiring: expireLockSearch pauses BEFORE calling bgtask.complete
+  let events ← IO.mkRef (#[] : Array String)
+  let savedBackend ← WinnowApp.backendRef.get
+  WinnowApp.backendRef.set { Backend.pending with pauseLockMove := fun _ => events.modify (·.push "pause") }
+  let sh ← Shell.new
+  let expFx : LeanNative.Native.Effects Host :=
+    { post := fun h => sh.fx.post h,
+      cap := fun n a f => sh.fx.cap n a f,
+      ask := fun n a => do
+        if n == "bgtask.complete" then events.modify (·.push "complete")
+        sh.fx.ask n a }
+  WinnowApp.perform (.expireLockSearch 0 "aa" idSignet (some 14)) expFx
+  let gotExp ← waitUntil 2_000 (every := 5) do return (← events.get).size ≥ 2
+  WinnowApp.backendRef.set savedBackend
+  check "lock search perform: expireLockSearch saves checkpoint before bgtask.complete"
+    (gotExp && (← events.get) == #["pause", "complete"])
+  -- 12. perform wiring: refused bgtask.continue posts continuedLockSearchRefused
+  let refusedPosted ← IO.mkRef (#[] : Array Host)
+  let refuseFx : LeanNative.Native.Effects Host :=
+    { post := fun h => refusedPosted.modify (·.push h),
+      cap := fun _ _ _ => pure (),
+      ask := fun _ _ => pure (Task.pure (Lean.Json.mkObj [("ok", false), ("error", "notPermitted"), ("detail", "bad prefix")])) }
+  WinnowApp.perform (.continueBackgroundLockSearch idSignet "Level 80 lock search" "Starting search…") refuseFx
+  let gotRefused ← waitUntil 2_000 (every := 5) do
+    return (← refusedPosted.get).any fun h => match h with
+      | .continuedLockSearchRefused id "notPermitted" "bad prefix" => id == idSignet
+      | _ => false
+  check "lock search perform: refused bgtask.continue posts continuedLockSearchRefused" gotRefused
 
 def main : IO UInt32 := runMain "records-test" do
   let root ← IO.FS.createTempDir
@@ -3746,6 +3896,7 @@ def main : IO UInt32 := runMain "records-test" do
   peerGatewayModel
   homeWarnings
   lockScreens
+  continuedLockSearch
   syncBookkeepingScreens
   backgroundRuns
   backgroundTaskCommands
