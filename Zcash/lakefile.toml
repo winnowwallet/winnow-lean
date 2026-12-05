@@ -22,3 +22,10 @@ root = "ZcashTest"
 [[lean_exe]]
 name = "zcash-live-check"
 root = "ZcashLiveCheck"
+
+# Which nodes will talk to a wallet right now: the wallet's own handshake to every address the DNS seeders give
+# (or to the hosts named), one line of JSON per endpoint. The peer census runs it; `zcash-dial --help` is its
+# header comment. It sends a version and a verack and nothing else. Not part of CI.
+[[lean_exe]]
+name = "zcash-dial"
+root = "ZcashDial"

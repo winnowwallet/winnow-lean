@@ -1,0 +1,28 @@
+#!/bin/bash
+# The zebrad release the Zcash regtest suites run against, as scripts/install-bitcoin gives them a Bitcoin Core;
+# prints the directory that holds it. Zebra publishes binaries for Linux only, so on a Mac this builds the pinned
+# release from crates.io with cargo, once (ten to twenty-five minutes), into a directory named for the version.
+# `--locked` holds every dependency to the versions the release was published with.
+#
+#   ZEBRA_BIN="$(scripts/install-zebra)"
+#
+# It needs cargo (Rust 1.91 or later), protoc (`brew install protobuf`) and a C++ compiler.
+set -euo pipefail
+
+VERSION="7.2.0"
+ROOT="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
+DEST="${ROOT%/}/winnow-zebra-$VERSION"
+
+if [ ! -x "$DEST/bin/zebrad" ]; then
+  command -v cargo >/dev/null || { echo "install-zebra: cargo is needed to build zebrad $VERSION (https://rustup.rs)" >&2; exit 1; }
+  command -v protoc >/dev/null || { echo "install-zebra: protoc is needed to build zebrad $VERSION (brew install protobuf)" >&2; exit 1; }
+  # several suites may start at once: each builds in a directory of its own and the finished one goes into place
+  # by one rename, so none sees a half-made install
+  WORK="$(mktemp -d "${ROOT%/}/winnow-zebra-$VERSION.XXXXXX")"
+  trap 'rm -rf "$WORK"' EXIT
+  cargo install --locked --version "$VERSION" --root "$WORK" zebrad >&2
+  "$WORK/bin/zebrad" --version >&2
+  mv "$WORK" "$DEST" 2>/dev/null || true
+  [ -x "$DEST/bin/zebrad" ] || { echo "install-zebra: the build did not leave $DEST/bin/zebrad" >&2; exit 1; }
+fi
+echo "$DEST/bin"
