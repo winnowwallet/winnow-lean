@@ -273,6 +273,30 @@ def checkCheckpointAnchor (record : RangeScanProgress) (toHeight tip : UInt32) :
   if (boundary (frontier - 1) toHeight tip).isSome then return
   throw (.rangeSpansNoCheckpoint frontier toHeight)
 
+/-- Where a scan of `[fromHeight, toHeight]` that holds no record begins, so that what a peer tells it can be
+checked (`checkCheckpointAnchor`): `fromHeight` when the range reaches a checkpoint boundary, and otherwise the
+block after the last boundary at or below `toHeight` (or the first block, with none below), the filter header
+under which cfcheckpt speaks for. A range by the tip seldom holds a boundary: a wallet's first block is a few
+hundred below the tip, and the blocks a wallet was not open for are fewer still. Never above `fromHeight`; the
+blocks before it are read for the anchor alone. -/
+def anchoredFrom (fromHeight toHeight tip : UInt32) : UInt32 :=
+  if fromHeight == 0 || tip < checkpointInterval || (boundary (fromHeight - 1) toHeight tip).isSome then fromHeight
+  else
+    let last := (min toHeight tip / checkpointInterval) * checkpointInterval
+    min fromHeight (if last == 0 then 0 else last + 1)
+
+/-- The run a caller that wants `[fromHeight, toHeight]` scanned asks for: no more blocks than one range may
+hold (`rangeTooWide` refuses the whole of a wider one, at every asking), begun where it can be checked
+(`anchoredFrom`) when the chain, which starts at `start`, holds that block. `(begin, last)`: the caller's range
+is done when a complete run's `last` is `toHeight`. -/
+def run (fromHeight toHeight start tip maxBlocks : UInt32) : UInt32 × UInt32 :=
+  -- (not a range: the scan's to refuse)
+  if fromHeight > toHeight then (fromHeight, toHeight)
+  else
+    let last := if maxBlocks > 0 && toHeight - fromHeight ≥ maxBlocks then fromHeight + (maxBlocks - 1) else toHeight
+    let anchored := anchoredFrom fromHeight last tip
+    (if anchored ≥ start then anchored else fromHeight, last)
+
 /-- `requireComparedBoundary`: a batch anchored on a peer's word must pin a boundary the reference covers. -/
 def requireComparedBoundary (headers : Std.HashMap String String) (batchStart batchStop tip : UInt32) :
     Except FilterSyncError Unit := do

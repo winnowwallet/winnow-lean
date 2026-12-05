@@ -101,6 +101,27 @@ root = "SegwitRegtest"
 name = "secpct-test"
 root = "SecpCtTest"
 
+# PQSB quantum-safe locks (Winnow/Pqsb, Winnow/Keys/PqsbKeys.lean): the script and its interpreter against the two
+# mainnet spends of a lock (Vectors/pqsb-mainnet-spends.json), keys, locks, searches and whole spends against an
+# implementation of its own (scripts/pqsb-vectors), the fast search against the plain one, and the search's
+# SHA-256 against Secp/Sha256.lean. Run from Lean/; CI runs it.
+[[lean_exe]]
+name = "pqsb-test"
+root = "PqsbTest"
+
+# PQSB locks against a regtest Bitcoin Core: a lock of level 64 and one of level 72, paid by Core, searched for,
+# signed, taken by Core's mempool under its default policy and mined; refused with one satoshi less. Run from
+# Lean/ with bitcoind on hand (scripts/ci-regtest pqsb uses the pinned release); CI runs it.
+[[lean_exe]]
+name = "pqsb-regtest"
+root = "PqsbRegtest"
+
+# How many tries a second the PQSB signer's search makes on this machine, and what each level of a lock would
+# take at that rate. A measurement, not a test. Run from Lean/.
+[[lean_exe]]
+name = "pqsb-bench"
+root = "PqsbBench"
+
 # Deterministic fuzzing of every parser that reads bytes the wallet did not write (TestKit/Fuzz.lean, the harness,
 # and Fuzz.lean, the targets). Run from Lean/; CI runs it with a seed from the commit.
 [[lean_exe]]

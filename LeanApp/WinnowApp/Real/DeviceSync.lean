@@ -682,7 +682,9 @@ def uploadRiders (a : SyncApp) : IO Unit := do
       let (old, appState) ← CloudM.liftWM (saved.backup.state key)
       let exported ← CloudM.liftWM (r.wallet.exportBundle false)
       let vaults ← r.multisig.backup
-      let bundle := { exported with vaults := if vaults.isEmpty then none else some vaults, signers := old.signers }
+      -- a wallet that is not the open one has its locks as its last backup had them: its lock file is read
+      -- when it is opened
+      let bundle := ({ exported with vaults := if vaults.isEmpty then none else some vaults, signers := old.signers } : ImportBundle).withLocks old.locks
       let contents : CloudBackupContents := { bundle, appState }
       let digest := contents.digest
       if digest == saved.digest && saved.pendingUpload != some true then return

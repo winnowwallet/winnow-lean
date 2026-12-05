@@ -2270,6 +2270,12 @@ def rangeChecks (dir : String) (pool : PeerPool) (store : HeaderStore) (fs : Fil
     check "range: a range that reaches no checkpoint, with no anchor, is refused"
       (← refused (rfs.scanRange 2101 rtip #[spk] (onMatch := fun _ => pure ()))
         (fun | .rangeSpansNoCheckpoint 2101 _ => true | _ => false))
+    -- and the same blocks are scanned by a run that begins at the boundary below them
+    let (begin, last) := RangeScan.run 2101 rtip 0 rtip 105_120
+    let anchoredOut ← (rfs.scanRange begin last #[spk] (onMatch := fun _ => pure ())).toBaseIO
+    check "range: begun at the checkpoint below it, the same range runs" (begin == 2001 && last == rtip &&
+      (match anchoredOut with | .ok o => o.isComplete && o.scannedThrough == some rtip | .error _ => false))
+      (match anchoredOut with | .ok o => s!"{begin}: {repr o}" | .error e => s!"{begin}: {e.description}")
   check "range: shape refusals" ((← refused (rfs.scanRange 10 9 #[spk] (onMatch := fun _ => pure ()))
       (fun | .invalidRange 10 9 => true | _ => false)) &&
     (← refused (rfs.scanRange 10 10 #[] (onMatch := fun _ => pure ())) (· == .noWatchScripts)) &&
@@ -2285,6 +2291,34 @@ def rangeChecks (dir : String) (pool : PeerPool) (store : HeaderStore) (fs : Fil
   check "range: the range loader refuses forward progress"
     (← refused (rfs.scanRange 1 rtip #[spk] (path := some filtersPath) (onMatch := fun _ => pure ()))
       (fun | .recordDamaged r => (r.splitOn "not a range-scan record").length > 1 | _ => false))
+  -- where a run begins and ends (`RangeScan.anchoredFrom`, `RangeScan.run`)
+  let anchors : List (UInt32 × UInt32 × UInt32 × UInt32) := [
+    (2101, 2650, 2650, 2001),        -- no boundary in the range: from the one below
+    (2001, 2650, 2650, 2001),        -- its anchor is the boundary
+    (1999, 2650, 2650, 1999),        -- the range reaches 2000
+    (2000, 2650, 2650, 2000),        -- anchored on 1999, and 2000 is in the range
+    (2650, 2650, 2650, 2001),        -- one block
+    (333_400, 333_787, 333_787, 333_001),
+    (100, 600, 900, 100),            -- a chain with no boundary at all
+    (100, 600, 2650, 0),             -- below the first boundary: from the first block
+    (0, 600, 2650, 0),
+    (2101, 2650, 2400, 2001),        -- the tip is what bounds it, were the range past it
+    (2101, 3200, 3200, 2101) ]       -- the range reaches 3000
+  for (low, high, tip', expected) in anchors do
+    let got := RangeScan.anchoredFrom low high tip'
+    check s!"range: a scan of {low}…{high} under tip {tip'} begins at {expected}" (got == expected) s!"{got}"
+    -- and what it begins at passes the rule it is there for, on a record that holds nothing
+    let record : RangeScanProgress := { fromHeight := got, toHeight := high, nextScanHeight := got, watchFingerprint := "", iteration := 1 }
+    check s!"range: {got}…{high} can be checked" ((RangeScan.checkCheckpointAnchor record high tip').toOption.isSome)
+  check "range: a run is no wider than one range may be, and is then not the whole of what was asked"
+    (RangeScan.run 100_000 333_787 0 333_787 105_120 == (100_000, 205_119) &&
+     RangeScan.run 228_668 333_787 0 333_787 105_120 == (228_668, 333_787) &&
+     RangeScan.run 228_667 333_787 0 333_787 105_120 == (228_667, 333_786))
+  check "range: a run begins at the checkpoint below it only where the chain holds that block"
+    (RangeScan.run 333_400 333_787 0 333_787 105_120 == (333_001, 333_787) &&
+     RangeScan.run 333_400 333_787 333_001 333_787 105_120 == (333_001, 333_787) &&
+     RangeScan.run 333_400 333_787 333_002 333_787 105_120 == (333_400, 333_787))
+  check "range: a range that is not one is left for the scan to refuse" (RangeScan.run 10 9 0 2650 105_120 == (10, 9))
   -- the record's rules
   let fp := RangeScanProgress.fingerprint #[spk]
   check "range: a repeated script is the same set, in any order"

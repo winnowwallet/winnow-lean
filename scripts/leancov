@@ -8,7 +8,7 @@ source-level report plus JSON and LCOV outputs.
 
 Usage:
   scripts/leancov [options] [suite ...]     stage, build, run suites, and report
-  scripts/leancov --fast [options]          run the 13 non-regtest, non-journey suites
+  scripts/leancov --fast [options]          run the 14 non-regtest, non-journey suites
   scripts/leancov --report [options] [suite ...]
                                             re-generate report from existing .cov profiles
   scripts/leancov --list                    list available suites
@@ -43,6 +43,7 @@ SUITES = {
     'crypto-test': ('Lean', []),
     'segwit-test': ('Lean', []),
     'secpct-test': ('Lean', ['2000']),
+    'pqsb-test': ('Lean', []),
     'fuzz': ('Lean', ['--iterations', '10000', '--seed', '0x77696e6e6f77']),
     'records-test': ('LeanApp', []),
     'multisig-app-test': ('LeanApp', []),
@@ -54,9 +55,10 @@ SUITES = {
     'multisig-differential': ('Lean', ['--cases', '9']),
     'card-regtest': ('Lean', []),
     'segwit-regtest': ('Lean', []),
+    'pqsb-regtest': ('Lean', []),
     'journeys': ('LeanApp', []),
 }
-REGTEST = {'io-test', 'backend-test', 'multisig-differential', 'card-regtest', 'segwit-regtest'}
+REGTEST = {'io-test', 'backend-test', 'multisig-differential', 'card-regtest', 'segwit-regtest', 'pqsb-regtest'}
 FAST_SUITES = [s for s in SUITES if s not in REGTEST and s != 'journeys']
 
 LEAN_EXCLUDES = [

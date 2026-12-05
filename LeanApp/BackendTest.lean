@@ -2032,6 +2032,338 @@ def headStartFlow (dir : String) (n : Node) : IO Unit := do
   a.stopNetworking
   b.stopNetworking
 
+/-! ## Quantum-safe locks (`Real/Pqsb.lean`) -/
+
+def lockNamed (b : Backend) (id : String) : IO LockInfo := do
+  let some l := (← b.locksOverview).locks.find? (·.id == id) | throw (IO.userError s!"no lock {id}")
+  return l
+
+/-- syncNow until `cond` holds of the lock, or the time is up; the lock as it then is. -/
+def waitLock (b : Backend) (id : String) (ms : Nat) (cond : LockInfo → Bool) : IO LockInfo := do
+  let deadline := (← IO.monoMsNow) + ms
+  repeat
+    b.syncNow
+    let l ← lockNamed b id
+    if cond l || (← IO.monoMsNow) ≥ deadline then return l
+    IO.sleep 150
+  lockNamed b id
+
+def showLock (l : LockInfo) : String :=
+  s!"{reprStr l.phase}, {l.amount} sats, {l.confirmations} confirmations, tried {l.tried}, failure {l.failure}"
+
+/-- A lock made, looked for, paid `amount` by the wallet itself and confirmed: its id and the deposit. -/
+def fundedLock (n : Node) (b : Backend) (level amount : Nat) (mineAddr : String) : IO (String × String) := do
+  let id ← b.createLock level
+  let fresh ← waitLock b id 60_000 (·.phase == .fresh)
+  let pay : SendInputs := { destination := fresh.address, amount := toString amount, network := .regtest }
+  let deposit := (← b.sendPayment pay (← b.previewSend pay)).txid
+  unless ← waitUntil 20_000 (do return (← n.mempool).contains deposit) do throw (IO.userError "the deposit did not reach the node")
+  n.mine 1 mineAddr
+  n.waitFilterIndex
+  let paid ← waitLock b id 60_000 (·.phase == .funded)
+  unless paid.phase == .funded do throw (IO.userError s!"the lock is not funded: {showLock paid}")
+  return (id, deposit)
+
+/-- Locks through the Backend alone, on a phone of its own: made, looked for, paid once, moved out by a
+search on this machine, the spend kept before it is announced and taken by the node; what is refused on the
+way; a write that fails at the worst moment; a search interrupted and taken up again; the spend's block and
+the deposit's block reorganised away; a lock another wallet paid; an older backup imported over a signed
+lock; and a second phone that finds the first one's lock. -/
+def pqsbFlow (dir : String) (n : Node) : IO Unit := do
+  let settings := regtestSettings n
+  let mineAddr ← n.wallet #["getnewaddress"]
+  let secrets ← IO.mkRef ({} : Keys.InMemorySecrets)
+  let (ivy, env, _, locks) ← Backend.realWithLocks (deps secrets "Ivy")
+  let dirIvy := s!"{dir}/Ivy/BTCSwift/regtest"
+  IO.FS.createDirAll dirIvy
+  discard <| ivy.openWallet .regtest dirIvy
+  ivy.startNetworking settings
+  let ivyID ← ivy.createWallet .regtest dirIvy
+  let early ← ivy.exportBundle true
+  let addr ← ivy.receiveAddress false
+  discard <| n.wallet #["sendtoaddress", addr, "0.05"]
+  n.mine 1 mineAddr
+  n.waitFilterIndex
+  let (start, _) ← syncUntil ivy 60_000 fun s p => s.balance == 5_000_000 && p == .synced
+  check "locks: Ivy holds a coin" (start.balance == 5_000_000) s!"{start.balance}"
+  let none' ← ivy.locksOverview
+  check "locks: offered on regtest at levels 64, 72 and 80, and none made yet"
+    (none'.available && none'.locks.isEmpty && none'.levels.map (·.bits) == [64, 72, 80]) s!"{reprStr none'}"
+  check "locks: a wallet with no lock takes a head start" (← env.hooks.multisigHeadStart #[])
+  refusedWith "locks refused: a level not offered" (ivy.createLock 88) "A lock of level 88 is not offered here."
+
+  -- 1. Made, looked for, paid, moved out.
+  let id ← ivy.createLock 64
+  let made ← lockNamed ivy id
+  check "locks: a new lock is being looked for, its address not shown" (made.phase == .checking && made.address.isEmpty) (showLock made)
+  let fresh ← waitLock ivy id 60_000 (·.phase == .fresh)
+  check "locks: looked for from the wallet's first block, it is fresh and has an address"
+    (fresh.phase == .fresh && fresh.address.startsWith "bcrt1q" && fresh.minimumAmount == 11_060) (showLock fresh)
+  check "locks: a wallet with a lock takes no head start" (!(← env.hooks.multisigHeadStart #[]))
+  let pay (amount : Nat) : SendInputs := { destination := fresh.address, amount := toString amount, network := .regtest }
+  refusedWith "locks refused: paid less than moving it out may cost" (ivy.previewSend (pay 5_000))
+    "A quantum-safe lock of level 64 should be paid at least 11,060 sats: less could cost more to move out than it holds."
+  refusedWith "locks refused: a move before the lock is paid" (ivy.previewLockMove id 1 none) "That lock is not one that can be moved out now."
+  let reviewed ← ivy.previewSend (pay 200_000)
+  let deposit := (← ivy.sendPayment (pay 200_000) reviewed).txid
+  check "locks: the deposit reaches the node" (← waitUntil 20_000 (do return (← n.mempool).contains deposit))
+  refusedWith "locks refused: a lock paid a second time" (ivy.previewSend (pay 200_000))
+    "That address is a quantum-safe lock of this wallet that was already paid, or is not ready to be. A lock is paid once."
+  let middle ← ivy.exportBundle true
+  n.mine 1 mineAddr
+  n.waitFilterIndex
+  let paid ← waitLock ivy id 60_000 (·.phase == .funded)
+  check "locks: paid by the wallet's own payment and confirmed, the lock is funded"
+    (paid.phase == .funded && paid.amount == 200_000 && paid.confirmations == 1 && paid.neededConfirmations == 1) (showLock paid)
+  let move ← ivy.previewLockMove id 1 none
+  check "locks: the move pays this wallet the coin less a fee, to the address Receive shows"
+    (move.amount == 200_000 && move.receives == 200_000 - move.fee && move.fee ≥ 1_073 && !move.resumes &&
+      move.destination == (← ivy.receiveAddress false) && move.level == 64) s!"{reprStr move}"
+  refusedWith "locks refused: a move other than the one reviewed" (ivy.startLockMove { move with fee := move.fee - 1 })
+    "The available coins, fee, or change changed. Review the payment again before signing."
+  let before ← n.mempool
+  ivy.startLockMove move
+  let signed ← waitLock ivy id 120_000 fun l => l.phase == .signed || l.failure.isSome
+  check "locks: the search found the spend, and the lock holds it signed" (signed.phase == .signed && signed.spendTxid.length == 64 && signed.receives == move.receives) (showLock signed)
+  check "locks: the node's mempool takes the spend" (← waitUntil 20_000 (do return (← n.mempool).contains signed.spendTxid)) s!"{before}"
+  let events := (← journalEvents.get).filterMap fun (tag, name, _) => if tag == "Ivy" && (name == "locks.signed" || name == "locks.announced") then some name else none
+  check "locks: kept before it was announced" (events.toList.take 2 == ["locks.signed", "locks.announced"]) s!"{events}"
+  check "locks: the address the move pays is not shown by Receive again" ((← ivy.receiveAddress false) != move.destination)
+  refusedWith "locks refused: a signed lock moved again" (ivy.previewLockMove id 1 none) "That lock is not one that can be moved out now."
+  refusedWith "locks refused: a signed lock searched again" (ivy.startLockMove move) "That lock is not one that can be moved out now."
+  check "locks: a signed spend is announced again as it is" ((← attempt (ivy.announceLock id)).toOption.isSome)
+
+  -- 2. The spend's block reorganised away, and back.
+  n.mine 1 mineAddr
+  let fallen ← n.height
+  n.waitFilterIndex
+  let spent ← waitLock ivy id 60_000 (·.phase == .spent)
+  check "locks: a block has the spend" (spent.phase == .spent) (showLock spent)
+  let (after, _) ← syncUntil ivy 60_000 fun s p => p == .synced && s.balance == 5_000_000 - reviewed.fee - move.fee
+  check "locks: the wallet holds what it had, less the two fees" (after.balance == 5_000_000 - (reviewed.fee : Int) - move.fee)
+    s!"{after.balance} against {5_000_000 - (reviewed.fee : Int) - move.fee}"
+  discard <| n.cli #["invalidateblock", ← n.cli #["getblockhash", toString fallen]]
+  let elsewhere ← n.wallet #["getnewaddress"]
+  for _ in [0:2] do discard <| n.cli #["generateblock", elsewhere, "[]"]
+  n.waitFilterIndex
+  let again ← waitLock ivy id 60_000 (·.phase == .signed)
+  check "locks: its block gone, the lock is signed again, with the same spend" (again.phase == .signed && again.spendTxid == signed.spendTxid) (showLock again)
+  n.mine 1 mineAddr
+  n.waitFilterIndex
+  let back ← waitLock ivy id 60_000 (·.phase == .spent)
+  check "locks: the next block has the spend again" (back.phase == .spent) (showLock back)
+
+  -- 3. An older backup imported over the wallet: the lock is where it was, not where the backup had it.
+  discard <| ivy.importBundle .regtest dirIvy middle
+  let kept ← waitLock ivy id 30_000 (·.phase == .spent)
+  check "locks: a backup from before the lock was paid, imported again, does not take the lock back" (kept.phase == .spent && kept.spendTxid == signed.spendTxid) (showLock kept)
+  let (reopened, _) ← syncUntil ivy 60_000 fun s p => p == .synced && s.balance == 5_000_000 - reviewed.fee - move.fee
+  check "locks: and the wallet syncs to what it held" (reopened.balance == 5_000_000 - (reviewed.fee : Int) - move.fee) s!"{reopened.balance}"
+
+  -- 4. The write of the signed spend fails: nothing is announced, and the search finds the same spend again.
+  let (second, _) ← fundedLock n ivy 64 150_000 mineAddr
+  let control := s!"{dir}/ivy-faults.json"
+  IO.FS.writeFile control "{\"faults\": [{\"id\": \"locks-save-1\", \"point\": \"locks.save\", \"times\": 1}]}"
+  Faults.arm (some control)
+  let quiet ← n.mempool
+  let move2 ← ivy.previewLockMove second 1 none
+  ivy.startLockMove move2
+  let failed ← waitLock ivy second 120_000 fun l => l.failure.isSome || l.phase == .signed
+  check "locks: a spend that cannot be saved is not kept" (failed.phase == .funded && failed.failure.any (·.startsWith "The spend could not be saved, so it was not announced")) (showLock failed)
+  IO.sleep 1_500
+  check "locks: and not announced" ((← n.mempool) == quiet) s!"{← n.mempool}"
+  let resumed ← ivy.previewLockMove second 1 none
+  check "locks: the search can be taken up again, for the same output" (resumed.resumes && resumed.destination == move2.destination && resumed.fee == move2.fee)
+  ivy.startLockMove resumed
+  let saved ← waitLock ivy second 120_000 fun l => l.phase == .signed
+  check "locks: and this time the spend is kept and announced" (saved.phase == .signed && (← waitUntil 20_000 (do return (← n.mempool).contains saved.spendTxid))) (showLock saved)
+  Faults.arm none
+
+  -- 5. A search interrupted (the app's end) and taken up again: level 72, on one thread so that it lasts.
+  let (third, _) ← fundedLock n ivy 72 150_000 mineAddr
+  locks.threads.set (some 1)
+  let move3 ← ivy.previewLockMove third 1 none
+  ivy.startLockMove move3
+  let running ← lockNamed ivy third
+  check "locks: a search under way shows as one" (running.phase == .searching || running.phase == .signed) (showLock running)
+  discard <| waitUntil 60_000 (do let l ← lockNamed ivy third; return l.tried > 0 || l.phase == .signed)
+  locks.stopJobs
+  let stopped ← lockNamed ivy third
+  if stopped.phase == .signed then
+    check "locks: the search was over before it could be interrupted" true
+  else
+    check "locks: interrupted, the lock remembers how far the search was" (stopped.phase == .funded && stopped.interrupted && stopped.tried > 0) (showLock stopped)
+    locks.threads.set none
+    let again3 ← ivy.previewLockMove third 1 none
+    check "locks: it resumes for the output it was begun for" (again3.resumes && again3.destination == move3.destination && again3.receives == move3.receives)
+    ivy.startLockMove again3
+  locks.threads.set none
+  let signed3 ← waitLock ivy third 300_000 fun l => l.phase == .signed || l.failure.isSome
+  check "locks: the level 72 spend is found, kept and taken by the node"
+    (signed3.phase == .signed && (← waitUntil 20_000 (do return (← n.mempool).contains signed3.spendTxid))) (showLock signed3)
+  -- a search cancelled is forgotten: another fee can be chosen
+  let (fourth, deposit4) ← fundedLock n ivy 72 150_000 mineAddr
+  locks.threads.set (some 1)
+  let move4 ← ivy.previewLockMove fourth 1 none
+  ivy.startLockMove move4
+  ivy.cancelLockMove fourth
+  locks.threads.set none
+  let cancelled ← lockNamed ivy fourth
+  if cancelled.phase == .signed then check "locks: the search was over before it could be cancelled" true
+  else
+    check "locks: cancelled, the lock is funded and remembers no search" (cancelled.phase == .funded && !cancelled.interrupted) (showLock cancelled)
+    let dearer ← ivy.previewLockMove fourth 1 (some 9_000)
+    check "locks: and another fee can be reviewed" (!dearer.resumes && dearer.fee > move4.fee) s!"{dearer.fee} against {move4.fee}"
+
+  -- 6. The deposit's block reorganised away, and back.
+  let depositBlock ← n.height
+  discard <| n.cli #["invalidateblock", ← n.cli #["getblockhash", toString depositBlock]]
+  for _ in [0:2] do discard <| n.cli #["generateblock", elsewhere, "[]"]
+  n.waitFilterIndex
+  if cancelled.phase != .signed then
+    let unpaid ← waitLock ivy fourth 60_000 (·.phase == .fresh)
+    check "locks: its payment's block gone, the lock is not paid" (unpaid.phase == .fresh && unpaid.amount == 0) (showLock unpaid)
+    check "locks: the payment waits in the node's mempool" ((← n.mempool).contains deposit4)
+    n.mine 1 mineAddr
+    n.waitFilterIndex
+    let repaid ← waitLock ivy fourth 60_000 (·.phase == .funded)
+    check "locks: confirmed again, it is funded again, and still this device's" (repaid.phase == .funded && repaid.amount == 150_000) (showLock repaid)
+
+  -- 7. A lock another wallet paid waits for the person's word.
+  let fifth ← ivy.createLock 64
+  let fresh5 ← waitLock ivy fifth 60_000 (·.phase == .fresh)
+  discard <| n.wallet #["sendtoaddress", fresh5.address, "0.002"]
+  n.mine 1 mineAddr
+  n.waitFilterIndex
+  let inherited ← waitLock ivy fifth 60_000 (·.phase == .inherited)
+  check "locks: paid by a payment this device did not make, the lock is inherited" (inherited.phase == .inherited && inherited.amount == 200_000) (showLock inherited)
+  refusedWith "locks refused: an inherited lock moved out" (ivy.previewLockMove fifth 1 none)
+    "This lock was paid by a payment this device did not make. Take it over first."
+  ivy.takeOverLock fifth
+  check "locks: taken over, it is funded and can be reviewed" ((← lockNamed ivy fifth).phase == .funded && (← attempt (ivy.previewLockMove fifth 1 none)).toOption.isSome)
+  ivy.startLockMove (← ivy.previewLockMove fifth 1 none)
+  let signed5 ← waitLock ivy fifth 120_000 fun l => l.phase == .signed || l.failure.isSome
+  check "locks: and moved out: its spend is signed and with the node, in no block yet"
+    (signed5.phase == .signed && (← waitUntil 20_000 (do return (← n.mempool).contains signed5.spendTxid))) (showLock signed5)
+
+  -- 8. Another phone, from a backup older than every lock: it finds the locks by looking for them.
+  let late ← ivy.exportBundle true
+  let secretsJo ← IO.mkRef ({} : Keys.InMemorySecrets)
+  let (jo, _, _, _) ← Backend.realWithLocks (deps secretsJo "Jo")
+  let dirJo := s!"{dir}/Jo/BTCSwift/regtest"
+  IO.FS.createDirAll dirJo
+  discard <| jo.openWallet .regtest dirJo
+  jo.startNetworking settings
+  discard <| jo.importBundle .regtest dirJo early
+  check "locks: a phone restored from a backup older than the locks has none" (← jo.locksOverview).locks.isEmpty
+  let watched ← jo.findLocks
+  check "locks: it looks for the locks its key gives: five indexes at three levels" (watched == 15) s!"{watched}"
+  let found ← waitUntil 90_000 (do jo.syncNow; return (← jo.locksOverview).locks.any (·.id == fifth))
+  let onJo := (← jo.locksOverview).locks
+  check "locks: and finds every one that was paid: the spent ones as spent elsewhere, the others as inherited"
+    (found && onJo.length == 5 && (onJo.find? (·.id == id)).any (·.phase == .spentElsewhere) &&
+      (onJo.find? (·.id == fourth)).any (·.phase == .inherited) && (onJo.find? (·.id == fifth)).any (·.phase == .inherited))
+    s!"{onJo.map showLock}"
+  check "locks: looking again goes further, past the last one found" ((← jo.findLocks) == 15)
+  -- and a phone restored from a backup that has the locks
+  let secretsKit ← IO.mkRef ({} : Keys.InMemorySecrets)
+  let (kit, _, _, _) ← Backend.realWithLocks (deps secretsKit "Kit")
+  let dirKit := s!"{dir}/Kit/BTCSwift/regtest"
+  IO.FS.createDirAll dirKit
+  discard <| kit.openWallet .regtest dirKit
+  kit.startNetworking settings
+  let (kitID, _) ← kit.importBundle .regtest dirKit late
+  let onKit := (← kit.locksOverview).locks
+  check "locks: a backup carries the locks: a signed one arrives signed with its spend, a funded one inherited, a spent one spent"
+    ((onKit.find? (·.id == fifth)).any (fun l => l.phase == .signed && l.spendTxid == signed5.spendTxid) &&
+      (onKit.find? (·.id == fourth)).any (·.phase == .inherited) && (onKit.find? (·.id == id)).any (·.phase == .spent))
+    s!"{onKit.map showLock}"
+  refusedWith "locks refused: a restored phone moving a lock out before it is taken over" (kit.previewLockMove fourth 1 none)
+    "This lock was paid by a payment this device did not make. Take it over first."
+  refusedWith "locks refused: a restored phone signing a lock that is signed" (kit.previewLockMove fifth 1 none)
+    "That lock is not one that can be moved out now."
+  check "locks: all the restored phone can do with the signed lock is announce its spend again"
+    ((← attempt (kit.announceLock fifth)).toOption.isSome)
+  jo.stopNetworking
+  kit.stopNetworking
+  -- a lock file that no longer verifies: nothing is shown or made, the file is left alone, and the wallet's
+  -- backup is still made, without the locks
+  let kitFile := System.FilePath.mk dirKit / Real.PqsbStore.fileName kitID
+  let sealed ← IO.FS.readBinFile kitFile
+  IO.FS.writeBinFile kitFile (sealed.set! (sealed.size - 2) (sealed.get! (sealed.size - 2) ^^^ 1))
+  discard <| kit.openWallet .regtest dirKit
+  let damaged ← kit.locksOverview
+  check "locks: a lock file that does not verify shows no lock and says why"
+    (damaged.locks.isEmpty && damaged.notice == some Real.PqsbStore.damagedMessage) s!"{damaged.notice}"
+  refusedWith "locks refused: a lock made over a file that does not verify" (kit.createLock 64) Real.PqsbStore.damagedMessage
+  check "locks: the file is left as it was found" ((← IO.FS.readBinFile kitFile).size == sealed.size)
+  let without := ImportBundle.decode (← kit.exportBundle false)
+  check "locks: the wallet's backup is still made, without the locks" ((without.toOption.map (·.locks.size)) == some 0)
+
+  -- 9. Deleted with locks that hold coins, the wallet leaves its lock file; it holds no secret.
+  let file := System.FilePath.mk dirIvy / Real.PqsbStore.fileName ivyID
+  check "locks: the lock file is the wallet's, in the network's directory" (← file.pathExists) file.toString
+  let text ← IO.FS.readFile file
+  check "locks: sealed, and with no private key in it" (text.startsWith "winnow-store-mac-v1 " && (text.splitOn "prv").length == 1)
+  ivy.stopNetworking
+  ivy.deleteWallet
+  check "locks: the wallet deleted, the file of its locks that still hold coins stays" (← file.pathExists)
+
+/-- Locks on a chain as tall as a real one. Past block 1,000 a range scan must reach a filter checkpoint (a
+multiple of 1,000) or begin at one, and a new wallet's first block and the tip seldom have one between them: the
+look through the chain for a new lock is such a scan, and so is the look a lock is owed after the app was
+closed. `pqsbFlow`'s chain is under 1,000 blocks, where that rule does not apply; 0.9.34 left a new lock
+"Looking through the chain" on Signet for as long as its wallet's blocks held no checkpoint. -/
+def tallLocksFlow (dir : String) (n : Node) : IO Unit := do
+  let settings := regtestSettings n
+  let mineAddr ← n.wallet #["getnewaddress"]
+  -- a tip at x,650: a new wallet's first block is at most 500 below the tip, with no thousand between them
+  let height ← n.height
+  let tall := (height / 1_000 + 1) * 1_000 + 650
+  n.mine (tall - height) mineAddr
+  n.waitFilterIndex
+  let secrets ← IO.mkRef ({} : Keys.InMemorySecrets)
+  let (lux, _, _, _) ← Backend.realWithLocks (deps secrets "Lux")
+  let dirLux := s!"{dir}/Lux/BTCSwift/regtest"
+  IO.FS.createDirAll dirLux
+  discard <| lux.openWallet .regtest dirLux
+  lux.startNetworking settings
+  discard <| lux.createWallet .regtest dirLux
+  let addr ← lux.receiveAddress false
+  discard <| n.wallet #["sendtoaddress", addr, "0.05"]
+  n.mine 1 mineAddr
+  n.waitFilterIndex
+  let (start, _) ← syncUntil lux 120_000 fun s p => s.balance == 5_000_000 && p == .synced
+  check "tall chain: Lux holds a coin" (start.balance == 5_000_000) s!"{start.balance}"
+  let waiting (tag : String) : IO (List String) := do
+    return ((← journalEvents.get).filterMap fun (who, name, _) =>
+      if who == tag && name == "locks.catchUpWaiting" then some name else none).toList
+  let id ← lux.createLock 64
+  let fresh ← waitLock lux id 60_000 (·.phase == .fresh)
+  check "tall chain: a new lock is looked for and found unused, with no checkpoint between the wallet's first block and the tip"
+    (fresh.phase == .fresh && fresh.address.startsWith "bcrt1q") s!"{showLock fresh}, {fresh.checkNote}, tip {← n.height}"
+  check "tall chain: and no look was refused on the way" (← waiting "Lux").isEmpty s!"{← waiting "Lux"}"
+  let pay : SendInputs := { destination := fresh.address, amount := "150000", network := .regtest }
+  let deposit := (← lux.sendPayment pay (← lux.previewSend pay)).txid
+  check "tall chain: the deposit reaches the node" (← waitUntil 20_000 (do return (← n.mempool).contains deposit))
+  lux.stopNetworking
+  -- the app closed over a block: the lock is owed that block, a range of one with no checkpoint in it
+  n.mine 1 mineAddr
+  n.waitFilterIndex
+  let (again, _, _, _) ← Backend.realWithLocks (deps secrets "Lux2")
+  discard <| again.openWallet .regtest dirLux
+  again.startNetworking settings
+  let paid ← waitLock again id 60_000 (·.phase == .funded)
+  check "tall chain: opened again a block later, the lock is found paid" (paid.phase == .funded && paid.amount == 150_000) (showLock paid)
+  let second ← again.createLock 72
+  let fresh2 ← waitLock again second 60_000 (·.phase == .fresh)
+  check "tall chain: and a lock made then is looked for too" (fresh2.phase == .fresh) s!"{showLock fresh2}, {fresh2.checkNote}"
+  n.mine 1 mineAddr
+  n.waitFilterIndex
+  discard <| waitLock again id 60_000 (·.confirmations == 2)
+  check "tall chain: nothing the reopened app looked for was refused" (← waiting "Lux2").isEmpty s!"{← waiting "Lux2"}"
+  again.stopNetworking
+
 /-- What `openWallet` found, for a check's detail. -/
 def bootText : BootResult → String
   | .opened id => s!"opened {id}" | .missing => "missing" | .damaged m => s!"damaged: {m}"
@@ -2622,9 +2954,29 @@ def main (args : List String) : IO UInt32 := do
     let n ← Node.attach datadir rpc.toNat!.toUInt16
     IO.println (hex (← testReceiverScript n (← n.json #["getrawtransaction", txid, "true"])))
     return 0
+  -- the locks' flow alone, which needs none of the others
+  if let ["--locks"] := args then
+    return ← runMain "backend-test" (progress := true) do
+      let tmp ← IO.FS.createTempDir
+      try withNode tmp.toString fun n => do
+        discard <| n.cli #["createwallet", "w"]
+        n.mine 101 (← n.wallet #["getnewaddress"])
+        n.waitFilterIndex
+        pqsbFlow tmp.toString n
+      finally try IO.FS.removeDirAll tmp catch _ => pure ()
+  -- and on a chain past block 1,000, where a range scan needs a filter checkpoint
+  if let ["--locks-tall"] := args then
+    return ← runMain "backend-test" (progress := true) do
+      let tmp ← IO.FS.createTempDir
+      try withNode tmp.toString fun n => do
+        discard <| n.cli #["createwallet", "w"]
+        n.mine 101 (← n.wallet #["getnewaddress"])
+        n.waitFilterIndex
+        tallLocksFlow tmp.toString n
+      finally try IO.FS.removeDirAll tmp catch _ => pure ()
   runMain "backend-test" (progress := true) do
     let tmp ← IO.FS.createTempDir
     let dir := tmp.toString
     say s!"backend-test: work dir {dir}"
-    try withNode dir fun n => do flow dir n; segwitFlow dir n; devicesFlow dir n; walletsFlow dir n; anchorFlow dir n; headStartFlow dir n; heldKeysFlow dir n; accountDuringPassFlow dir n; peopleFlow dir n; cardFlow dir n; cardRestoreFlow dir n; oldPaymentFlow dir n; paymentRaceFlow dir n; oldWalletWritesFlow dir n; resetPeersFlow dir n; resetPeersFailureFlow dir n; retryPeersFlow dir n; refusalsFlow dir n
+    try withNode dir fun n => do flow dir n; pqsbFlow dir n; segwitFlow dir n; devicesFlow dir n; walletsFlow dir n; anchorFlow dir n; headStartFlow dir n; heldKeysFlow dir n; accountDuringPassFlow dir n; peopleFlow dir n; cardFlow dir n; cardRestoreFlow dir n; oldPaymentFlow dir n; paymentRaceFlow dir n; oldWalletWritesFlow dir n; resetPeersFlow dir n; resetPeersFailureFlow dir n; retryPeersFlow dir n; refusalsFlow dir n; tallLocksFlow dir n
     finally try IO.FS.removeDirAll tmp catch _ => pure ()

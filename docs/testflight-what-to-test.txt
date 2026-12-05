@@ -1,25 +1,31 @@
 Winnow: the same wallet, rewritten in Lean
 
-New in 0.9.33
-1. Reorg & spend-state fixes: a reorged or pending send whose coin is taken by another spend or fork gives up its pending change cleanly; spends above 10,000 sat/vB no longer leave a state file that fails to reopen; Taproot accounts without a recovery leaf reject PSBTs with per-input required locktimes during review instead of at signing.
-2. iCloud backup & error clarity: non-transient CloudKit errors now report plainly as "Not backed up" with a note instead of staying on "Waiting for connection", iCloud stays suspended while a continued background sync runs, and a backup-state race is closed.
-3. Sync & Home polish: Home's sync line stays single-row (no layout jump while syncing), peers answering from a weaker branch keep their seat instead of being dropped, and iOS 26 continued background sync begins only from user-initiated syncs and settles cleanly when Retry reaches no peer.
+New in 0.9.37: a new lock no longer stays on "Looking through the chain"
+0.9.34 to 0.9.36 left a new lock looking for up to a week (the scan it asked for was refused near the chain's tip). It now takes seconds, and the page says how far the look has got or what it waits for. A lock made in an earlier build is taken up by itself: open it and wait a moment.
 
-Also recent (0.9.29–0.9.32)
-1. Faster header sync & diagnostics: checks all connected peers (even 1–2 blocks ahead), caps/evicts stale handshake claims, shuffles peers before dialing, fixes a sync-status watcher race, and adds Header tip, "Copy sync diagnostics", and "Recent peer issues" in Settings → Network.
-2. iOS 26 background continued sync: bundle-ID wildcard (`com.btcswift.app.chain-sync.*`) with unique per-run IDs and a "Background sync" status row in Settings → Network → Sync.
-3. Cleaner iCloud backup & reorgs: Home avoids unnecessary manual-backup nudges when iCloud isn't synced, links actionable issues to settings, and reorgs keep a standing pending send's change coin counted.
+Since 0.9.34: quantum-safe locks, on Signet only
+A lock is an address whose coins are moved out by showing secrets that only hashes commit to (PQSB, Espresso Systems, 2026-12-04), found by a search this phone does. It is days old and unreviewed, so it is not offered on mainnet. Test coins only.
 
-Since 0.9.28: profiles, multi-device sync, SegWit v0 multisig, and person cards.
-- Profiles: tap the open profile on Home to switch instantly, rename, or add/restore another profile; each profile keeps its own accounts and "Watching" lists the rest.
-- Multi-device sync (iCloud): multisig accounts, paired Ledgers, and pending PSBTs follow your devices under the same Apple Account; Settings → Backup → iCloud backup reports each other device's status.
-- SegWit v0 multisig (`wsh(sortedmulti(…))`) and person cards (Receive → "From one person") continue to work as before, with whole-number fee arithmetic.
+To try it:
+1. Settings → Network: switch to Signet (it has a wallet of its own: create one if asked) and let it sync. Send some signet coins to Receive; 50,000 sats is plenty.
+2. Settings → Security → Quantum-safe locks. Note "Its search, on this device" for each level: please report the three times and the phone model. Start with level 64 or 72; level 80 may take many minutes.
+3. Make a lock. Its page first looks through the chain (seconds, once the wallet is synced), then shows an address. "Pay from this wallet" opens Send: pay at least the amount the page names. A second payment to the same lock must be refused.
+4. After 6 confirmations (about an hour on Signet), Review the move, then "Search and move out". Keep Winnow on screen. The page counts the transactions tried; there is no progress bar, since every try is as likely to be the last.
+5. When it says "Moving out" the spend is signed and announced, and "Announce again" is the only button left. A block later it says "Moved out" and the coins are back in Balance, less two fees.
+6. Worth trying: stop a search and start it again; close the app mid-search, reopen, and "Review and continue".
+Mainnet is unchanged: the row is not there, and nothing else about your wallet should differ.
 
-This build is Winnow rewritten in Lean 4, with no Swift. It updates the App Store's Winnow Wallet in place and keeps its wallet, receive labels and iCloud backups. Saved people, Signers and multisig accounts from the Swift app are set aside on the phone (not deleted) and start empty: pair your Ledger again under Settings → Security → Hardware wallets and keys. Please try it on a phone whose wallet you could restore from its recovery words.
+Recent (0.9.29–0.9.33)
+1. Reorg and spend-state fixes: a pending send whose coin is taken by another spend or fork gives up its change cleanly; very high fee rates no longer leave a state file that fails to reopen.
+2. iCloud backup: failures that will not pass report as "Not backed up" with a note; backup is suspended while a continued background sync runs.
+3. Sync: every header pass checks all connected peers, stale peers are evicted, peers are shuffled before dialing; Settings → Network has Header tip, "Copy sync diagnostics" and "Recent peer issues"; iOS 26 continued background sync has a status row.
+
+Since 0.9.28: profiles (tap the open profile on Home), multi-device sync over iCloud for multisig accounts, Ledgers and pending PSBTs, SegWit v0 multisig, and person cards.
+
+This build is Winnow rewritten in Lean 4, with no Swift. It updates the App Store's Winnow Wallet in place and keeps its wallet, receive labels and iCloud backups. Saved people, Signers and multisig accounts from the Swift app are set aside on the phone (not deleted) and start empty. Please try it on a phone whose wallet you could restore from its recovery words.
 
 Install over the current app
-
 1. With the App Store's Winnow holding a wallet, install this build from TestFlight. The same wallet, balance and Activity must appear, and it must sync to "Up to date".
-2. Settings → Backup: iCloud backup should show "Backed up" with a time. On a second device signed into the same Apple Account, a fresh install should offer "Restore your iCloud wallet" and restore the same wallet.
+2. Settings → Backup: iCloud backup should show "Backed up" with a time.
 
 Report bugs at https://github.com/winnowwallet/winnow-lean/issues with app version, device, Ledger model, network and steps. Never include recovery words, private keys or backup files.

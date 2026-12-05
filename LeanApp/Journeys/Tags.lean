@@ -12,12 +12,12 @@ deriving instance LeanNative.Tag for BootResult, Done, Sheet, Route, NetworkPage
   LedgerSetupStep, HomeWarning, ClipPolicy, WalletFail, PaymentFail, SettingsFail, PeopleFail, MultisigFail, FailTarget
 
 deriving instance LeanNative.Tag for Host, SendMsg, ReceiveMsg, HomeMsg, SettingsMsg, BackupMsg, PeopleMsg,
-  SignerMsg, MultisigMsg, LedgerCardMsg, CloudMsg, Msg, Cmd
+  SignerMsg, MultisigMsg, LedgerCardMsg, CloudMsg, LockMsg, Msg, Cmd
 
 /-- Targets where a cancelled device prompt or in-flight operation is handled distinctly from a failure. -/
 def cancellableTargets : Array FailTarget :=
   #[.wallet .create, .wallet .importWallet, .wallet .cloudRestore, .wallet .unlock,
-    .settings .exportBundle, .settings .reveal, .people .personCard, .multisig (.collect 0)]
+    .settings .exportBundle, .settings .reveal, .people .personCard, .multisig (.collect 0), .locks]
 
 /-- A message's tag, `Host.failed` by its typed target (plus `.cancelled` when cancelled). -/
 def msgTag : Msg → String
