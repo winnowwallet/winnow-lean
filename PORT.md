@@ -250,6 +250,12 @@ times it ([Ironwood/README.md](Ironwood/README.md)).
   same lines to standard error.
 - **Its tests**: `zcash-bench --quick` in CI's `lean` job, records-test's nine checks of the sheet, and a
   step of the journey `settingsAndSyncControls`, which runs it in the app itself.
+- **What it found first** (2026-12-04, an iPhone 17 Pro Max on 0.9.35): fast enough, a field multiplication
+  in 34 ns and a two-action proof projected at under four seconds; and that the app had always been built
+  with `lean.h`'s assertions on, because LeanNative's Xcode project sets `-O3` and never `NDEBUG`. The phone's
+  additions took 20 ns where a Mac's `lake` build takes 8. `WinnowApp/Project.lean` now defines `NDEBUG` for
+  the app target, as `lake` does for everything it builds; in the simulator that took the same arithmetic to
+  `lake`'s speed (1.3 to 1.5 times faster), and it applies to all of the app's Lean code, not to Zcash alone.
 
 ## Tracking upstream "one wallet" (#259, with #256 nested multisig)
 
