@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
-"""TestFlight's screenshot feedback: the photos testers send with "Send Beta Feedback", and what they wrote.
+"""TestFlight's screenshot and crash feedback: the photos, crash logs and comments testers send with TestFlight.
 
-App Store Connect has them (`GET /v1/apps/{id}/betaFeedbackScreenshotSubmissions`, API 4.0), behind the team's
-API key, which only this repository's secrets hold. So a workflow reads them (.github/workflows/beta-feedback.yml),
-and since the repository is public, and a run's artifacts with it, what the run uploads is one sealed file that
-only the passphrase opens.
+App Store Connect has them (`GET /v1/apps/{id}/betaFeedbackScreenshotSubmissions`,
+`GET /v1/apps/{id}/betaFeedbackCrashSubmissions`, and `GET /v1/betaFeedbackCrashSubmissions/{id}/crashLog`,
+API 4.0), behind the team's API key, which only this repository's secrets hold. So a workflow reads them
+(.github/workflows/beta-feedback.yml), and since the repository is public, and a run's artifacts with it, what
+the run uploads is one sealed file that only the passphrase opens.
 
   scripts/beta-feedback pull [--days N] [--build N] [--testers] [--out DIR]
         starts the workflow, waits for it, downloads the sealed file and opens it into
-        build/beta-feedback/<time>/ (index.md, feedback.json, the photos). Needs `gh` and the passphrase.
+        build/beta-feedback/<time>/ (index.md, feedback.json, the photos, the crash logs). Needs `gh` and the
+        passphrase.
   scripts/beta-feedback setup [--rotate]
         once: makes the passphrase, keeps it in this Mac's Keychain and sets it as the repository's secret
         BETA_FEEDBACK_PASSPHRASE. It is never printed.
@@ -20,14 +22,15 @@ only the passphrase opens.
   scripts/beta-feedback open FILE DIR      and back
 
 What is written about a submission is what helps with a bug: when, the build, the device, the system, the
-comment and the photos. A tester's e-mail address is left out unless `--testers` asks for it. Nothing a tester
-wrote or sent is printed: `fetch` says how many it found and of what dates, since a workflow's log is public too.
+comment, the photos and the crash log. A tester's e-mail address is left out unless `--testers` asks for it.
+Nothing a tester wrote, sent or crashed on is printed: `fetch` says how many it found and of what dates, since
+a workflow's log is public too.
 
 The token is an ES256 JWT, signed by `openssl dgst` (as LeanNative's `Jwt.lean` does). It is sent to the API's
-own host only: a `next` link that names another host is refused, and no request follows a redirect. A photo's
-URL is Apple's, already signed: it is fetched with no token. The sealed file is AES-256-CBC by `openssl enc`
-with a PBKDF2 key, then an HMAC-SHA256 over all of it under a second key from the same passphrase, checked
-before anything is decrypted. Python's standard library and openssl; nothing to install.
+own host only: a `next` or relationship link that names another host is refused, and no request follows a
+redirect. A photo's URL is Apple's, already signed: it is fetched with no token. The sealed file is AES-256-CBC
+by `openssl enc` with a PBKDF2 key, then an HMAC-SHA256 over all of it under a second key from the same
+passphrase, checked before anything is decrypted. Python's standard library and openssl; nothing to install.
 """
 import argparse
 import base64
@@ -61,9 +64,14 @@ KEYCHAIN_SERVICE = 'winnow-beta-feedback'
 # what is asked of a submission; `email` only when testers are asked for
 FIELDS = ['createdDate', 'comment', 'deviceModel', 'osVersion', 'locale', 'timeZone', 'appPlatform',
           'screenWidthInPoints', 'screenHeightInPoints', 'screenshots', 'build']
+CRASH_FIELDS = ['createdDate', 'comment', 'deviceModel', 'osVersion', 'locale', 'timeZone', 'appPlatform',
+                'devicePlatform', 'deviceFamily', 'architecture', 'connectionType', 'pairedAppleWatch',
+                'appUptimeInMilliseconds', 'diskBytesAvailable', 'diskBytesTotal', 'batteryPercentage',
+                'screenWidthInPoints', 'screenHeightInPoints', 'buildBundleId', 'crashLog', 'build']
 PAGE = 50
 MAX_PHOTO_BYTES = 40 * 1024 * 1024
 MAX_PHOTOS = 400
+MAX_CRASH_LOG_BYTES = 16 * 1024 * 1024
 MAX_SEALED_BYTES = 2 * 1024 * 1024 * 1024
 
 MAGIC = b'winnow-beta-feedback-1\n'
@@ -73,6 +81,10 @@ MEMBER_NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]*(/[A-Za-z0-9][A-Za-z0-9._-]
 
 class Refused(Exception):
     """What went wrong, in words for the person; never a token, a passphrase or what a tester sent."""
+
+
+class Unavailable(Refused):
+    """A resource that is missing or unreachable right now (404/410/5xx/network); never a security refusal."""
 
 
 def say(text):
@@ -181,6 +193,10 @@ def fetch_url(url, headers, cap, what, tries=5, pause=3.0, opener=OPENER):
                                   'ASC_ISSUER_ID and the key itself') from None
                 if e.code == 403:
                     raise Refused(f'{what}: the key may not read this (HTTP 403)') from None
+                if 300 <= e.code < 400:
+                    raise Refused(f'{what}: {last}') from None
+                if e.code in (404, 410):
+                    raise Unavailable(f'{what}: {last}{error_titles(e)}') from None
                 if e.code != 429 and e.code < 500:
                     raise Refused(f'{what}: {last}{error_titles(e)}') from None
         except OSError as e:
@@ -188,7 +204,7 @@ def fetch_url(url, headers, cap, what, tries=5, pause=3.0, opener=OPENER):
             last = type(e).__name__
         if attempt + 1 < tries:
             time.sleep(pause * (attempt + 1))
-    raise Refused(f'{what}: {last}, {tries} times')
+    raise Unavailable(f'{what}: {last}, {tries} times')
 
 
 def error_titles(e):
@@ -225,18 +241,20 @@ class Connect:
             self._token, self._minted = mint(self.key_path, self.key_id, self.issuer), time.time()
         return self._token
 
-    def get(self, url, what):
-        """JSON from the API. `url` is a path under it, or a whole `next` link, which must be the API's own."""
+    def get(self, url, what, cap=16 * 1024 * 1024):
+        """JSON from the API. `url` is a path under it, or a whole `next`/relationship link, on the API's host."""
+        if not isinstance(url, str) or url.startswith('//'):
+            raise Refused(f'{what}: App Store Connect named a page on another host; the token is not sent there')
         if url.startswith('/'):
             url = self.api + url
         if origin(url) != origin(self.api):
             raise Refused(f'{what}: App Store Connect named a page on another host; the token is not sent there')
         body, _ = fetch_url(url, {'Authorization': f'Bearer {self.token()}', 'Accept': 'application/json'},
-                            16 * 1024 * 1024, what, pause=self.pause)
+                            cap, what, pause=self.pause)
         try:
             return json.loads(body)
         except ValueError:
-            raise Refused(f'{what}: the answer is not JSON') from None
+            raise Unavailable(f'{what}: the answer is not JSON') from None
 
     def app_id(self, bundle_id):
         query = urllib.parse.urlencode({'filter[bundleId]': bundle_id, 'fields[apps]': 'bundleId', 'limit': 10})
@@ -287,29 +305,44 @@ def text_of(value, limit):
     return value[:limit] if isinstance(value, str) else None
 
 
-def fetch(connect, out, bundle_id=BUNDLE_ID, days=14, build=None, limit=200, testers=False, now=None):
-    """The app's screenshot feedback of the last `days`, newest first, written under `out`: feedback.json,
-    index.md and each submission's photos in a directory of its own. What it found, as counts and dates."""
-    out = Path(out)
-    if out.exists() and any(out.iterdir()):
-        raise Refused(f'{out} is not empty')
-    out.mkdir(parents=True, exist_ok=True)
-    now = now or datetime.datetime.now(datetime.timezone.utc)
-    since = now - datetime.timedelta(days=days)
-    app = connect.app_id(bundle_id)
+def with_query(url, **params):
+    """Add default query parameters to `url` without clobbering any already present."""
+    parts = urllib.parse.urlsplit(url)
+    query = urllib.parse.parse_qs(parts.query, keep_blank_values=True)
+    for key, value in params.items():
+        if key not in query:
+            query[key] = [value]
+    return urllib.parse.urlunsplit((parts.scheme, parts.netloc, parts.path,
+                                    urllib.parse.urlencode(query, doseq=True), parts.fragment))
+
+
+def crash_extension(log_text):
+    """`.json` when `logText` parses as a JSON object (e.g. IPS JSON), otherwise `.crash`."""
+    stripped = log_text.lstrip()
+    if stripped.startswith('{'):
+        try:
+            if isinstance(json.loads(stripped), dict):
+                return 'json'
+        except ValueError:
+            pass
+    return 'crash'
+
+
+def iter_submissions(connect, path, resource_type, fields, since, build, limit, testers, what):
+    """Page through `path` newest-first until `since` or `limit`, resolving each row's build version."""
     query = urllib.parse.urlencode({
         'sort': '-createdDate', 'limit': PAGE, 'include': 'build', 'fields[builds]': 'version',
-        'fields[betaFeedbackScreenshotSubmissions]': ','.join(FIELDS + (['email'] if testers else []))})
-    url = f'/apps/{urllib.parse.quote(app, safe="")}/betaFeedbackScreenshotSubmissions?{query}'
-    found, photos, pages = [], 0, 0
-    photos_from = photo_opener(connect.api)
-    while url and len(found) < limit and pages < 100:
-        page = connect.get(url, 'the feedback')
+        f'fields[{resource_type}]': ','.join(fields + (['email'] if testers else []))})
+    url, pages, yielded = f'{path}?{query}', 0, 0
+    while url and yielded < limit and pages < 100:
+        page = connect.get(url, what)
         pages += 1
         builds = {str(x.get('id')): x.get('attributes', {}).get('version') for x in page.get('included', [])
                   if isinstance(x, dict) and x.get('type') == 'builds'}
         older = False
         for row in page.get('data', []):
+            if not isinstance(row, dict):
+                continue
             attributes = row.get('attributes') or {}
             created = parse_date(attributes.get('createdDate'))
             if created is None:
@@ -321,61 +354,186 @@ def fetch(connect, out, bundle_id=BUNDLE_ID, days=14, build=None, limit=200, tes
             number = text_of(builds.get(str(build_id)), 40)
             if build is not None and number != str(build):
                 continue
-            if len(found) >= limit:
+            if yielded >= limit:
                 break
-            ordinal = len(found) + 1
-            directory = f'{ordinal:02d}_{created.strftime("%Y-%m-%d_%H%M")}'
             entry = {
                 'created': created.strftime('%Y-%m-%dT%H:%M:%SZ'), 'build': number,
                 'device': text_of(attributes.get('deviceModel'), 80), 'system': text_of(attributes.get('osVersion'), 40),
                 'platform': text_of(attributes.get('appPlatform'), 20), 'locale': text_of(attributes.get('locale'), 40),
                 'timeZone': text_of(attributes.get('timeZone'), 80),
                 'screen': [attributes.get('screenWidthInPoints'), attributes.get('screenHeightInPoints')],
-                'comment': text_of(attributes.get('comment'), 20_000), 'photos': [], 'missing': 0}
+                'comment': text_of(attributes.get('comment'), 20_000)}
             if testers:
                 entry['email'] = text_of(attributes.get('email'), 320)
-            for shot in attributes.get('screenshots') or []:
-                address = shot.get('url') if isinstance(shot, dict) else None
-                if not isinstance(address, str) or not photo_url_allowed(address, connect.api) or photos >= MAX_PHOTOS:
-                    entry['missing'] += 1
-                    continue
-                try:
-                    body, content_type = fetch_url(address, {'Accept': 'image/*'}, MAX_PHOTO_BYTES, 'a photo',
-                                                   tries=3, pause=connect.pause, opener=photos_from)
-                except Refused:
-                    # a link that has run out is not why the rest is lost
-                    entry['missing'] += 1
-                    continue
-                photos += 1
-                name = f'{directory}/{len(entry["photos"]) + 1}.{extension(body, content_type)}'
-                (out / directory).mkdir(exist_ok=True)
-                (out / name).write_bytes(body)
-                entry['photos'].append(name)
-            found.append(entry)
-        url = None if older else (page.get('links') or {}).get('next')
+            yielded += 1
+            yield row, attributes, created, entry
+        url = None if (older or yielded >= limit) else (page.get('links') or {}).get('next')
+
+
+def fetch_crash_log(connect, row):
+    """Fetch `logText` for one crash submission; security/auth refusals propagate, missing logs return None."""
+    rel = (row.get('relationships') or {}).get('crashLog') or {}
+    links = rel.get('links') if isinstance(rel, dict) else None
+    related = links.get('related') if isinstance(links, dict) else None
+    if related is not None:
+        if not isinstance(related, str) or related.startswith('//'):
+            raise Refused('the crash log: App Store Connect named a page on another host; the token is not sent there')
+        if related.startswith('/'):
+            api_parts = urllib.parse.urlsplit(connect.api)
+            api_prefix = api_parts.path.rstrip('/')
+            if api_prefix and (related == api_prefix or related.startswith(api_prefix + '/')):
+                target = urllib.parse.urlunsplit((api_parts.scheme, api_parts.netloc, related, '', ''))
+            else:
+                target = connect.api + related
+        else:
+            target = related
+        if origin(target) != origin(connect.api):
+            raise Refused('the crash log: App Store Connect named a page on another host; the token is not sent there')
+        crash_url = with_query(target, **{'fields[betaCrashLogs]': 'logText'})
+    else:
+        if isinstance(rel, dict) and 'data' in rel and rel['data'] is None:
+            return None
+        sub_id = row.get('id')
+        if not isinstance(sub_id, str) or not sub_id:
+            return None
+        crash_url = f'/betaFeedbackCrashSubmissions/{urllib.parse.quote(sub_id, safe="")}/crashLog?{urllib.parse.urlencode({"fields[betaCrashLogs]": "logText"})}'
+    try:
+        answer = connect.get(crash_url, 'the crash log', cap=MAX_CRASH_LOG_BYTES)
+    except Unavailable:
+        return None
+    data = answer.get('data') if isinstance(answer, dict) else None
+    attrs = data.get('attributes') if isinstance(data, dict) else None
+    log_text = attrs.get('logText') if isinstance(attrs, dict) else None
+    return log_text if isinstance(log_text, str) and log_text.strip() else None
+
+
+def fetch(connect, out, bundle_id=BUNDLE_ID, days=14, build=None, limit=200, testers=False, now=None):
+    """The app's screenshot and crash feedback of the last `days`, newest first, written under `out`:
+    feedback.json, index.md, each screenshot submission's photos and each crash submission's crash log.
+    Returns counts and dates only."""
+    out = Path(out)
+    if out.exists() and any(out.iterdir()):
+        raise Refused(f'{out} is not empty')
+    out.mkdir(parents=True, exist_ok=True)
+    now = now or datetime.datetime.now(datetime.timezone.utc)
+    since = now - datetime.timedelta(days=days)
+    app = urllib.parse.quote(connect.app_id(bundle_id), safe='')
+
+    found, photos = [], 0
+    photos_from = photo_opener(connect.api)
+    for ordinal, (_, attributes, created, entry) in enumerate(
+            iter_submissions(connect, f'/apps/{app}/betaFeedbackScreenshotSubmissions',
+                             'betaFeedbackScreenshotSubmissions', FIELDS, since, build, limit, testers,
+                             'the feedback'), 1):
+        directory = f'{ordinal:02d}_{created.strftime("%Y-%m-%d_%H%M")}'
+        entry.update({'photos': [], 'missing': 0})
+        for shot in attributes.get('screenshots') or []:
+            address = shot.get('url') if isinstance(shot, dict) else None
+            if not isinstance(address, str) or not photo_url_allowed(address, connect.api) or photos >= MAX_PHOTOS:
+                entry['missing'] += 1
+                continue
+            try:
+                body, content_type = fetch_url(address, {'Accept': 'image/*'}, MAX_PHOTO_BYTES, 'a photo',
+                                               tries=3, pause=connect.pause, opener=photos_from)
+            except Refused:
+                # a link that has run out is not why the rest is lost
+                entry['missing'] += 1
+                continue
+            photos += 1
+            name = f'{directory}/{len(entry["photos"]) + 1}.{extension(body, content_type)}'
+            (out / directory).mkdir(exist_ok=True)
+            (out / name).write_bytes(body)
+            entry['photos'].append(name)
+        found.append(entry)
+
+    crashes, crash_logs, missing_crash_logs = [], 0, 0
+    for ordinal, (row, attributes, created, entry) in enumerate(
+            iter_submissions(connect, f'/apps/{app}/betaFeedbackCrashSubmissions',
+                             'betaFeedbackCrashSubmissions', CRASH_FIELDS, since, build, limit, testers,
+                             'the crash feedback'), 1):
+        for field in ('devicePlatform', 'deviceFamily', 'architecture', 'connectionType',
+                      'pairedAppleWatch', 'buildBundleId'):
+            val = text_of(attributes.get(field), 80)
+            if val is not None:
+                entry[field] = val
+        for field in ('appUptimeInMilliseconds', 'diskBytesAvailable', 'diskBytesTotal', 'batteryPercentage'):
+            val = attributes.get(field)
+            if isinstance(val, (int, float)) and not isinstance(val, bool):
+                entry[field] = val
+        log_text = fetch_crash_log(connect, row)
+        if log_text is not None:
+            directory = f'crashes/{ordinal:02d}_{created.strftime("%Y-%m-%d_%H%M")}'
+            name = f'{directory}/crash.{crash_extension(log_text)}'
+            (out / directory).mkdir(parents=True, exist_ok=True)
+            (out / name).write_text(log_text, encoding='utf-8')
+            entry['crashLog'] = name
+            crash_logs += 1
+        else:
+            entry['crashLog'] = None
+            missing_crash_logs += 1
+        crashes.append(entry)
+
     summary = {'app': bundle_id, 'fetched': now.strftime('%Y-%m-%dT%H:%M:%SZ'), 'days': days, 'build': build,
-               'submissions': found}
-    (out / 'feedback.json').write_text(json.dumps(summary, indent=2, ensure_ascii=False) + '\n')
-    (out / 'index.md').write_text(index(summary))
+               'submissions': found, 'crashes': crashes}
+    (out / 'feedback.json').write_text(json.dumps(summary, indent=2, ensure_ascii=False) + '\n', encoding='utf-8')
+    (out / 'index.md').write_text(index(summary), encoding='utf-8')
+    dates = [e['created'] for e in found + crashes]
     return {'submissions': len(found), 'photos': photos, 'missing': sum(e['missing'] for e in found),
-            'newest': found[0]['created'][:10] if found else None, 'oldest': found[-1]['created'][:10] if found else None}
+            'crashes': len(crashes), 'crash_logs': crash_logs, 'missing_crash_logs': missing_crash_logs,
+            'newest': max(dates)[:10] if dates else None, 'oldest': min(dates)[:10] if dates else None}
+
+
+def _entry_header(entry):
+    what = [entry['created'].replace('T', ' ').replace('Z', ' UTC')]
+    if entry.get('build'):
+        what.append(f'build {entry["build"]}')
+    what.extend(x for x in (entry.get('device'), entry.get('system'), entry.get('architecture'),
+                            entry.get('email')) if x)
+    return ' · '.join(what)
 
 
 def index(summary):
-    """The feedback as one page to read: each submission's line, what was written, and its photos."""
-    lines = [f'# TestFlight screenshot feedback: {summary["app"]}', '',
-             f'{len(summary["submissions"])} in the {summary["days"]} days to {summary["fetched"]}'
+    """The feedback as one page to read: screenshot submissions and crash submissions."""
+    submissions = summary.get('submissions', [])
+    crashes = summary.get('crashes', [])
+    lines = [f'# TestFlight feedback: {summary["app"]}', '',
+             f'{len(submissions)} screenshot submission{"" if len(submissions) == 1 else "s"}, '
+             f'{len(crashes)} crash submission{"" if len(crashes) == 1 else "s"} '
+             f'in the {summary["days"]} days to {summary["fetched"]}'
              + (f', build {summary["build"]}' if summary['build'] else '') + '.', '']
-    for n, entry in enumerate(summary['submissions'], 1):
-        what = [entry['created'].replace('T', ' ').replace('Z', ' UTC')]
-        what += [f'build {entry["build"]}'] if entry['build'] else []
-        what += [x for x in (entry['device'], entry['system'], entry.get('email')) if x]
-        lines += [f'## {n}. ' + ' · '.join(what), '']
+    lines += ['## Screenshot feedback', '']
+    if not submissions:
+        lines += ['None.', '']
+    for n, entry in enumerate(submissions, 1):
+        lines += [f'### {n}. ' + _entry_header(entry), '']
         if entry['comment']:
             lines += ['> ' + line for line in entry['comment'].splitlines()] + ['']
         lines += [f'![]({name})' for name in entry['photos']]
         if entry['missing']:
             lines += [f'({entry["missing"]} photo{"" if entry["missing"] == 1 else "s"} could not be fetched.)']
+        lines += ['']
+    lines += ['## Crash feedback', '']
+    if not crashes:
+        lines += ['None.', '']
+    for n, entry in enumerate(crashes, 1):
+        lines += [f'### {n}. ' + _entry_header(entry), '']
+        meta = []
+        if entry.get('appUptimeInMilliseconds') is not None:
+            meta.append(f'uptime {entry["appUptimeInMilliseconds"]} ms')
+        if entry.get('batteryPercentage') is not None:
+            meta.append(f'battery {entry["batteryPercentage"]}%')
+        if entry.get('connectionType'):
+            meta.append(entry['connectionType'])
+        if entry.get('pairedAppleWatch'):
+            meta.append(f'watch {entry["pairedAppleWatch"]}')
+        if meta:
+            lines += [' · '.join(meta), '']
+        if entry.get('comment'):
+            lines += ['> ' + line for line in entry['comment'].splitlines()] + ['']
+        if entry.get('crashLog'):
+            lines += [f'[crash log]({entry["crashLog"]})']
+        else:
+            lines += ['(Crash log could not be fetched.)']
         lines += ['']
     return '\n'.join(lines)
 
@@ -525,7 +683,7 @@ def pull(days, build, testers, out, ref=None):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(prog='beta-feedback', description='TestFlight screenshot feedback.')
+    parser = argparse.ArgumentParser(prog='beta-feedback', description='TestFlight screenshot and crash feedback.')
     commands = parser.add_subparsers(dest='command', required=True)
 
     def window(p):
@@ -562,9 +720,12 @@ def main(argv=None):
                 raise Refused('--limit is from 1 to 1000')
             found = fetch(Connect.from_env(), args.out, os.environ.get('APP_BUNDLE_ID') or BUNDLE_ID, args.days,
                           args.build, args.limit, args.testers)
-            dates = f', from {found["oldest"]} to {found["newest"]}' if found['submissions'] else ''
+            dates = f', from {found["oldest"]} to {found["newest"]}' if found['newest'] else ''
             missing = f' ({found["missing"]} more could not be fetched)' if found['missing'] else ''
-            say(f'{found["submissions"]} submissions with {found["photos"]} photos{missing}{dates}')
+            logs_word = 'crash log' if found['crash_logs'] == 1 else 'crash logs'
+            missing_logs = f' ({found["missing_crash_logs"]} missing)' if found['missing_crash_logs'] else ''
+            say(f'{found["submissions"]} submissions with {found["photos"]} photos{missing}, '
+                f'{found["crashes"]} crashes with {found["crash_logs"]} {logs_word}{missing_logs}{dates}')
         elif args.command == 'seal':
             passphrase = os.environ.get(PASSPHRASE_ENV)
             if not passphrase:
