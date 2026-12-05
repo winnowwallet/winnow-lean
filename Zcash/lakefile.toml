@@ -1,0 +1,24 @@
+# Zcash for Winnow: the chain, the peer protocol, transactions and the wallet, beside the Bitcoin wallet in
+# ../Lean and using its plumbing (wire reading, framing, sockets, keys) without changing it. A package of its
+# own so that ../Lean keeps no dependencies and knows nothing of this one.
+name = "zcash"
+defaultTargets = ["WinnowZcash", "zcash-test"]
+
+[[require]]
+name = "winnow"
+path = "../Lean"
+
+[[lean_lib]]
+name = "WinnowZcash"
+
+# The peer protocol's messages: every kind there and back, the limits, the framing, and decoding of damaged
+# bytes. No network and no node.
+[[lean_exe]]
+name = "zcash-test"
+root = "ZcashTest"
+
+# A handshake and one request with a real Zcash node, by hand: `zcash-live-check [host[:port]] [testnet]`.
+# It reads; it sends nothing but the version exchange and a request for headers. Not part of CI.
+[[lean_exe]]
+name = "zcash-live-check"
+root = "ZcashLiveCheck"
