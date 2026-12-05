@@ -1,7 +1,8 @@
 Winnow: the same wallet, rewritten in Lean
 
-New in 0.9.36: faster throughout
-Every build until now carried Lean's development assertions, which slowed all of the app; this one drops them, as the tests' own builds always have. Nothing should behave differently. Please run Settings → About → Zcash speed test again and send the copied results with the phone model. It uses no key and no network, takes a minute or two on every core and warms the phone: run it plugged in, out of Low Power Mode, with Winnow open until it ends. An iPhone 17 Pro Max on 0.9.35 did 3,032 trial decryptions a second on one core; this build should do more.
+New in 0.9.37
+1. The Zcash speed test's arithmetic now uses the processor's widening multiply; on a Mac that took the projected proof from 2.5 s to 1.5. Please run Settings → About → Zcash speed test and send what it shows: when it ends tap "Copy results", take a screenshot of its last lines ("In short"), tap the screenshot, Done, Share Beta Feedback, and paste into the comment. No key and no network; a minute or two on every core, and it warms the phone: run it plugged in, out of Low Power Mode, with Winnow open until it ends. An iPhone 17 Pro Max on 0.9.35 did 3,032 trial decryptions a second on one core.
+2. A new lock no longer stays on "Looking through the chain". 0.9.34 to 0.9.36 left it looking for up to a week; it now takes seconds, and the page says how far the look has got or what it waits for. A lock made earlier is taken up by itself: open it and wait a moment.
 
 Since 0.9.34: quantum-safe locks, on Signet only
 A lock is an address whose coins are moved out by showing secrets that only hashes commit to (PQSB, Espresso Systems, 2026-12-04), found by a search this phone does. It is days old and unreviewed, so it is not offered on mainnet. Test coins only.
@@ -9,16 +10,13 @@ A lock is an address whose coins are moved out by showing secrets that only hash
 To try it:
 1. Settings → Network: switch to Signet (it has a wallet of its own: create one if asked) and let it sync. Send some signet coins to Receive; 50,000 sats is plenty.
 2. Settings → Security → Quantum-safe locks. Note "Its search, on this device" for each level: please report the three times and the phone model. Start with level 64 or 72; level 80 may take many minutes.
-3. Make a lock. Its page first looks through the chain, then shows an address. "Pay from this wallet" opens Send: pay at least the amount the page names. A second payment to the same lock must be refused.
+3. Make a lock. Its page first looks through the chain (seconds, once the wallet is synced), then shows an address. "Pay from this wallet" opens Send: pay at least the amount the page names. A second payment to the same lock must be refused.
 4. After 6 confirmations (about an hour on Signet), Review the move, then "Search and move out". Keep Winnow on screen. The page counts the transactions tried; there is no progress bar, since every try is as likely to be the last.
 5. When it says "Moving out" the spend is signed and announced, and "Announce again" is the only button left. A block later it says "Moved out" and the coins are back in Balance, less two fees.
 6. Worth trying: stop a search and start it again; close the app mid-search, reopen, and "Review and continue".
 Mainnet is unchanged: the row is not there, and nothing else about your wallet should differ.
 
-Recent (0.9.29–0.9.33)
-1. Reorg and spend-state fixes: a pending send whose coin is taken by another spend or fork gives up its change cleanly; very high fee rates no longer leave a state file that fails to reopen.
-2. iCloud backup: failures that will not pass report as "Not backed up" with a note; backup is suspended while a continued background sync runs.
-3. Sync: every header pass checks all connected peers, stale peers are evicted, peers are shuffled before dialing; Settings → Network has Header tip, "Copy sync diagnostics" and "Recent peer issues"; iOS 26 continued background sync has a status row.
+Recent (0.9.29–0.9.33): a pending send whose coin is taken elsewhere gives up its change cleanly; iCloud backup failures that will not pass say "Not backed up"; every header pass checks all peers, and Settings → Network has "Copy sync diagnostics".
 
 Since 0.9.28: profiles (tap the open profile on Home), multi-device sync over iCloud for multisig accounts, Ledgers and pending PSBTs, SegWit v0 multisig, and person cards.
 
