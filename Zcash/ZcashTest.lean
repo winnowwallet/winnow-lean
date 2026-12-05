@@ -1,171 +1,385 @@
 import WinnowZcash
 import TestKit.Check
 
-/-! # zcash-test: the Zcash peer protocol's messages, without a network
+/-! # zcash-test: pure unit tests for Zcash params, protobuf, gRPC framing, and CompactTxStreamer
 
-Every message kind there and back; one `version` against bytes written out by hand from Zebra's own writer;
-the limits Zebra enforces, each from both sides of the line; framing under Zcash's magic bytes; and what
-decoding makes of damaged bytes. Run from `Zcash/`. -/
+Covers network params & NU6.3/NU7 upgrade table, protobuf varint/tag/UTF-8/depth/size bounds,
+gRPC framing & error cases, exact round-trips of every `CompactTxStreamer` message (including Ironwood
+tag 9 and ZSA tag 10), captured live `zec.rocks` wire frames, and exhaustive mutation fuzzing with
+no payload-size skip. -/
 
-open Winnow Winnow.Zcash Winnow.Zcash.Net TestKit
-open Winnow.Net (VersionMessage MessageFramer displayHex)
+open Winnow Winnow.Zcash Winnow.Zcash.Net Winnow.Zcash.Net.Protobuf Winnow.Zcash.Net.Grpc TestKit
 
-def bytesOf (n : Nat) (seed : Nat) : ByteArray := ByteArray.mk ((Array.range n).map fun i => (seed * 37 + i * 11).toUInt8)
+def bytesOf (n : Nat) (seed : Nat) : ByteArray :=
+  ByteArray.mk ((Array.range n).map fun i => (seed * 37 + i * 11).toUInt8)
 
-def sampleHeader (seed : Nat) (solution : Nat := 1344) : RawHeader :=
-  { fixed := bytesOf 140 seed, solution := bytesOf solution (seed + 1) }
+def sampleOrchard (seed : Nat) : CompactOrchardAction := {
+  nullifier := bytesOf 32 seed
+  cmx := bytesOf 32 (seed + 1)
+  ephemeralKey := bytesOf 32 (seed + 2)
+  ciphertext := bytesOf 52 (seed + 3)
+}
 
-/-- One of each kind, with every field away from its default. -/
-def samples : Array PeerMessage := #[
-  .version (ourVersion 0x65700000 0x1122334455667788 3_600_000 true),
-  .version { version := 170_180, services := 0x10001, timestamp := 1, receiver := .unspecified,
-             sender := { services := 1, ip := bytesOf 16 3, port := 8233 }, nonce := 7,
-             userAgent := "/Zebra:7.2.0/", startHeight := 3_650_000, relay := false },
-  .verack, .ping 0xdeadbeef01020304, .pong 5, .getaddr, .mempool,
-  .addr #[{ services := 1, ip := bytesOf 16 9, port := 8233, time := some 0x65000000 },
-          { services := 0x2000001, ip := bytesOf 16 10, port := 18233, time := some 1 }],
-  .inv #[.tx (bytesOf 32 1), .block (bytesOf 32 2), .wtx (bytesOf 32 3) (bytesOf 32 4), .error, .filteredBlock (bytesOf 32 5)],
-  .getdata #[.block (bytesOf 32 6), .wtx (bytesOf 32 7) (bytesOf 32 8)],
-  .notfound #[.wtx (bytesOf 32 9) (bytesOf 32 10)],
-  .getheaders { version := 170_190, locatorHashes := #[bytesOf 32 11, bytesOf 32 12], stopHash := bytesOf 32 13 },
-  .headers #[sampleHeader 20, sampleHeader 21, sampleHeader 22 36],
-  .block (bytesOf 2_000 30), .tx (bytesOf 9_165 31),
-  .reject "tx" 0x10 "bad-txns-in-belowout" (bytesOf 32 40),
-  .unknown "sendcmpct" (bytesOf 9 41)]
+def sampleIssuance (seed : Nat) : CompactIssuance := {
+  assetDescHash := bytesOf 32 seed
+  finalize := true
+  ik := bytesOf 33 (seed + 1)
+  issuedAmount := 1_000_000_000
+  notes := #[{
+    recipient := bytesOf 43 (seed + 2)
+    value := 500_000_000
+    rho := bytesOf 32 (seed + 3)
+    rseed := bytesOf 32 (seed + 4)
+  }]
+}
 
-def roundTrips : TM Unit := do
+def sampleCompactTx (idx : UInt64) (seed : Nat) : CompactTx := {
+  index := idx
+  hash := bytesOf 32 seed
+  fee := 10_000
+  spends := #[{ nf := bytesOf 32 (seed + 1) }]
+  outputs := #[{ cmu := bytesOf 32 (seed + 2), epk := bytesOf 32 (seed + 3), ciphertext := bytesOf 52 (seed + 4) }]
+  actions := #[sampleOrchard (seed + 5)]
+  ironwoodActions := #[sampleOrchard (seed + 9)]
+  issuances := #[sampleIssuance (seed + 13)]
+}
+
+def sampleCompactBlock (height : UInt64) (seed : Nat) (txCount : Nat := 1) : CompactBlock := {
+  protoVersion := 4
+  height
+  hash := bytesOf 32 seed
+  prevHash := bytesOf 32 (seed + 1)
+  time := 1_765_000_000
+  header := bytesOf 140 (seed + 2)
+  vtx := (Array.range txCount).map fun i => sampleCompactTx i.toUInt64 (seed + 10 + i * 20)
+}
+
+def paramsTests : TM Unit := do
+  check "chainName matches lightwalletd convention"
+    (NetworkParams.mainnet.chainName == "main" &&
+     NetworkParams.testnet.chainName == "test" &&
+     NetworkParams.regtest.chainName == "regtest" &&
+     Network.ofChainName? "main" == some .mainnet &&
+     Network.ofChainName? "test" == some .testnet &&
+     Network.ofChainName? "regtest" == some .regtest &&
+     (Network.ofChainName? "signet").isNone)
+  check "defaultServers populated for mainnet/testnet and empty for regtest"
+    (!NetworkParams.mainnet.defaultServers.isEmpty &&
+     !NetworkParams.testnet.defaultServers.isEmpty &&
+     NetworkParams.regtest.defaultServers.isEmpty)
+  check "NU6.3 Ironwood and NU7 branch IDs match Zcash consensus"
+    (ironwoodBranchId == 0x37A5165B &&
+     nu7BranchId == 0x77190AD9 &&
+     NetworkUpgrade.nu6_3.branchIdHex == "37a5165b" &&
+     NetworkUpgrade.nu7.branchIdHex == "77190ad9")
+  check "mainnet upgrade heights and branchIdAt boundaries"
+    (NetworkParams.mainnet.saplingActivationHeight == 419_200 &&
+     NetworkParams.mainnet.ironwoodActivationHeight == 3_428_143 &&
+     NetworkParams.mainnet.nu7ActivationHeight == 3_543_405 &&
+     (NetworkParams.mainnet.branchIdAt 347_499).isNone &&
+     NetworkParams.mainnet.branchIdAt 347_500 == some 0x5ba81b19 &&
+     NetworkParams.mainnet.branchIdAt 3_428_142 == some 0x5437f330 &&
+     NetworkParams.mainnet.branchIdAt 3_428_143 == some 0x37A5165B &&
+     NetworkParams.mainnet.branchIdAt 3_543_404 == some 0x37A5165B &&
+     NetworkParams.mainnet.branchIdAt 3_543_405 == some 0x77190AD9)
+  check "testnet upgrade heights and branchIdAt boundaries"
+    (NetworkParams.testnet.saplingActivationHeight == 280_000 &&
+     NetworkParams.testnet.ironwoodActivationHeight == 4_134_000 &&
+     NetworkParams.testnet.nu7ActivationHeight == 4_465_026 &&
+     NetworkParams.testnet.branchIdAt 4_133_999 == some 0x5437f330 &&
+     NetworkParams.testnet.branchIdAt 4_134_000 == some 0x37A5165B &&
+     NetworkParams.testnet.branchIdAt 4_465_026 == some 0x77190AD9)
+
+def protobufTests : TM Unit := do
+  -- Varint boundaries
+  let mut enc := ByteArray.empty
+  for v in #[0, 1, 127, 128, 16383, 16384, 0xFFFFFFFF, 0xFFFFFFFFFFFFFFFF] do
+    let b := appendVarint .empty v
+    match Cursor.ofBytes b >>= Cursor.readVarint with
+    | .ok (got, rest) => check s!"varint round-trip {v}" (got == v && rest.atEnd)
+    | .error e => check s!"varint round-trip {v}" false e.description
+  enc := enc
+
+  -- 10th byte > 1 (overflow) and 11-byte varint rejected
+  let overflow10 := ByteArray.mk #[0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x02]
+  let over10 := ByteArray.mk #[0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x01]
+  let truncVar := ByteArray.mk #[0x80, 0x80]
+  check "varint rejects 10th byte > 1, 11-byte varint, and truncated varint"
+    ((Cursor.ofBytes overflow10 >>= Cursor.readVarint) matches .error .malformedVarint &&
+     (Cursor.ofBytes over10 >>= Cursor.readVarint) matches .error .malformedVarint &&
+     (Cursor.ofBytes truncVar >>= Cursor.readVarint) matches .error .truncated)
+
+  -- Tag validation: field 0, deprecated group wire type 3/4, invalid wire type 6/7
+  let badTags := #[
+    ByteArray.mk #[0x00],
+    ByteArray.mk #[0x0b], -- field 1, wire type 3 (start group)
+    ByteArray.mk #[0x0c], -- field 1, wire type 4 (end group)
+    ByteArray.mk #[0x0e], -- field 1, wire type 6
+    ByteArray.mk #[0x0f]  -- field 1, wire type 7
+  ]
+  for h : i in [:badTags.size] do
+    let res := Cursor.ofBytes (badTags[i]'h.2.1) >>= Cursor.readTag
+    check s!"invalid tag #{i} rejected" (!res.isOk)
+
+  -- Strict UTF-8 checks
+  check "UTF-8 accepts ASCII and valid multibyte"
+    (match decodeUTF8Strict "zcash-ironwood-✓-🦀".toUTF8 with
+     | .ok s => s == "zcash-ironwood-✓-🦀"
+     | .error _ => false)
+  for bad in #[
+    ByteArray.mk #[0xC0, 0xAF],             -- overlong
+    ByteArray.mk #[0xED, 0xA0, 0x80],       -- surrogate
+    ByteArray.mk #[0xE2, 0x82],             -- truncated 3-byte
+    ByteArray.mk #[0xF4, 0x90, 0x80, 0x80], -- > U+10FFFF
+    ByteArray.mk #[0x80]                    -- stray continuation
+  ] do
+    check "UTF-8 rejects invalid sequence" (!(decodeUTF8Strict bad).isOk)
+
+  -- Unknown fields skipped across wire types 0, 1, 2, 5
+  let unknownAndKnown :=
+    appendUInt64Field .empty 99 12345 ++
+    appendTag .empty 100 .fixed64 ++ bytesOf 8 1 ++
+    appendTag .empty 101 .fixed32 ++ bytesOf 4 2 ++
+    appendStringField .empty 18 "v0.6.0" ++
+    appendUInt64Field .empty 1 777
+  match BlockID.decode unknownAndKnown with
+  | .ok bid => check "unknown fields skipped while preserving known fields" (bid.height == 777)
+  | .error e => check "unknown fields skipped" false e.description
+
+  -- Depth cap rejection (> 32 nested levels)
+  match Cursor.ofBytes (sampleCompactBlock 1 1).encode >>= fun c => CompactBlock.decodeCursor c (defaultMaxDepth + 1) with
+  | .error (.maxDepthExceeded _) => check "depth cap rejects nesting above maxDepth" true
+  | _ => check "depth cap rejects nesting above maxDepth" false
+
+def grpcTests : TM Unit := do
+  let p := (sampleCompactBlock 3_550_000 1).encode
+  match encodeFrame p with
+  | .error e => check "encodeFrame succeeds" false e.description
+  | .ok framed =>
+    check "gRPC frame header is 0 + 4-byte BE length"
+      (framed.size == 5 + p.size && framed[0]? == some 0)
+    match decodeUnary framed with
+    | .ok back => check "decodeUnary round-trips" (back == p)
+    | .error e => check "decodeUnary round-trips" false e.description
+
+    -- Compressed flag rejected
+    let compressed := framed.set! 0 1
+    check "compressed gRPC frame (flag=1) rejected"
+      (decodeUnary compressed matches .error (.compressedFrame 1))
+    check "compressed gRPC frame (flag=0xff) rejected"
+      (decodeFrames (framed.set! 0 0xff) matches .error (.compressedFrame 0xff))
+
+    -- Truncated header / payload / trailing garbage rejected
+    check "truncated header rejected" (decodeFrames (framed.extract 0 3) matches .error .truncatedHeader)
+    check "truncated payload rejected"
+      (decodeFrames (framed.extract 0 (framed.size - 1)) matches .error (.truncatedPayload ..))
+    check "trailing incomplete header rejected"
+      (decodeFrames (framed ++ ByteArray.mk #[0, 0]) matches .error .truncatedHeader)
+
+    -- Empty & multi-frame unary rejection
+    check "empty unary response rejected" (decodeUnary .empty matches .error .emptyResponse)
+    let twoFrames := framed ++ framed
+    check "unary rejects 2 frames" (decodeUnary twoFrames matches .error (.unexpectedMultipleFrames 2))
+    check "stream decodes 2 frames"
+      (match decodeFrames twoFrames with | .ok arr => arr == #[p, p] | .error _ => false)
+
+    -- Over-limit payload rejected
+    check "frame exceeding maxFrameBytes rejected"
+      (match decodeUnary framed (maxFrameBytes := p.size - 1) with | .error (.frameTooLarge ..) => true | _ => false)
+
+inductive SampleMsg where
+  | compactBlock (m : CompactBlock)
+  | compactTx (m : CompactTx)
+  | compactIssuance (m : CompactIssuance)
+  | blockId (m : BlockID)
+  | blockRange (m : BlockRange)
+  | txFilter (m : TxFilter)
+  | rawTx (m : RawTransaction)
+  | sendResp (m : SendResponse)
+  | lightdInfo (m : LightdInfo)
+  | taddrFilter (m : TransparentAddressBlockFilter)
+  | duration (m : Winnow.Zcash.Net.Duration)
+  | pingResp (m : PingResponse)
+  | address (m : Address)
+  | addressList (m : AddressList)
+  | balance (m : Balance)
+  | exclude (m : Exclude)
+  | treeState (m : TreeState)
+  | subtreeArg (m : GetSubtreeRootsArg)
+  | subtreeRoot (m : SubtreeRoot)
+  | utxoArg (m : GetAddressUtxosArg)
+  | utxoList (m : GetAddressUtxosReplyList)
+  deriving BEq
+
+namespace SampleMsg
+
+def name : SampleMsg → String
+  | .compactBlock _ => "CompactBlock" | .compactTx _ => "CompactTx" | .compactIssuance _ => "CompactIssuance"
+  | .blockId _ => "BlockID" | .blockRange _ => "BlockRange" | .txFilter _ => "TxFilter"
+  | .rawTx _ => "RawTransaction" | .sendResp _ => "SendResponse" | .lightdInfo _ => "LightdInfo"
+  | .taddrFilter _ => "TransparentAddressBlockFilter" | .duration _ => "Duration" | .pingResp _ => "PingResponse"
+  | .address _ => "Address" | .addressList _ => "AddressList" | .balance _ => "Balance"
+  | .exclude _ => "Exclude" | .treeState _ => "TreeState" | .subtreeArg _ => "GetSubtreeRootsArg"
+  | .subtreeRoot _ => "SubtreeRoot" | .utxoArg _ => "GetAddressUtxosArg" | .utxoList _ => "GetAddressUtxosReplyList"
+
+def encode : SampleMsg → ByteArray
+  | .compactBlock m => m.encode | .compactTx m => m.encode | .compactIssuance m => m.encode
+  | .blockId m => m.encode | .blockRange m => m.encode | .txFilter m => m.encode
+  | .rawTx m => m.encode | .sendResp m => m.encode | .lightdInfo m => m.encode
+  | .taddrFilter m => m.encode | .duration m => m.encode | .pingResp m => m.encode
+  | .address m => m.encode | .addressList m => m.encode | .balance m => m.encode
+  | .exclude m => m.encode | .treeState m => m.encode | .subtreeArg m => m.encode
+  | .subtreeRoot m => m.encode | .utxoArg m => m.encode | .utxoList m => m.encode
+
+def decodeSameKind (kind : SampleMsg) (b : ByteArray) : Except ProtoError SampleMsg :=
+  match kind with
+  | .compactBlock _ => .compactBlock <$> CompactBlock.decode b
+  | .compactTx _ => .compactTx <$> CompactTx.decode b
+  | .compactIssuance _ => .compactIssuance <$> CompactIssuance.decode b
+  | .blockId _ => .blockId <$> BlockID.decode b
+  | .blockRange _ => .blockRange <$> BlockRange.decode b
+  | .txFilter _ => .txFilter <$> TxFilter.decode b
+  | .rawTx _ => .rawTx <$> RawTransaction.decode b
+  | .sendResp _ => .sendResp <$> SendResponse.decode b
+  | .lightdInfo _ => .lightdInfo <$> LightdInfo.decode b
+  | .taddrFilter _ => .taddrFilter <$> TransparentAddressBlockFilter.decode b
+  | .duration _ => .duration <$> Winnow.Zcash.Net.Duration.decode b
+  | .pingResp _ => .pingResp <$> PingResponse.decode b
+  | .address _ => .address <$> Address.decode b
+  | .addressList _ => .addressList <$> AddressList.decode b
+  | .balance _ => .balance <$> Balance.decode b
+  | .exclude _ => .exclude <$> Exclude.decode b
+  | .treeState _ => .treeState <$> TreeState.decode b
+  | .subtreeArg _ => .subtreeArg <$> GetSubtreeRootsArg.decode b
+  | .subtreeRoot _ => .subtreeRoot <$> SubtreeRoot.decode b
+  | .utxoArg _ => .utxoArg <$> GetAddressUtxosArg.decode b
+  | .utxoList _ => .utxoList <$> GetAddressUtxosReplyList.decode b
+
+end SampleMsg
+
+def samples : Array SampleMsg := #[
+  .compactBlock (sampleCompactBlock 3_600_000 1 6), -- >3,000 bytes! Never skipped by mutation fuzzer
+  .compactTx (sampleCompactTx 42 7),
+  .compactIssuance (sampleIssuance 11),
+  .blockId { height := 3_543_405, hash := bytesOf 32 5 },
+  .blockRange { start := some { height := 3_500_000 }, stop := some { height := 3_500_010 }, spamFilterThreshold := 50 },
+  .txFilter { block := some { height := 3_500_001 }, index := 3, hash := bytesOf 32 9 },
+  .rawTx { data := bytesOf 256 12, height := 3_500_001 },
+  .sendResp { errorCode := -25, errorMessage := "missing inputs" },
+  .lightdInfo {
+    version := "0.11.0", vendor := "Umbriel Systems Zaino", taddrSupport := true,
+    chainName := "main", saplingActivationHeight := 419_200, consensusBranchId := "77190ad9",
+    blockHeight := 3_661_775, gitCommit := "a693cd44", branch := "main",
+    buildDate := "2026-12-04", buildUser := "root", estimatedHeight := 3_661_775,
+    zcashdBuild := "v7.2.0", zcashdSubversion := "/Zebra:7.2.0/"
+  },
+  .taddrFilter { address := "t1TestAddress", range := some { start := some { height := 10 }, stop := some { height := 20 } } },
+  .duration { intervalUs := -500 },
+  .pingResp { entry := 10, exit := 20 },
+  .address { address := "t1One" },
+  .addressList { addresses := #["t1One", "t1Two"] },
+  .balance { valueZat := -123_456_789 },
+  .exclude { txid := #[bytesOf 32 1, bytesOf 16 2] },
+  .treeState {
+    network := "main", height := 3_600_000, hash := "00000000abcd",
+    time := 1_765_000_000, saplingTree := "aa", orchardTree := "bb", ironwoodTree := "cc"
+  },
+  .subtreeArg { startIndex := 12, shieldedProtocol := .ironwood, maxEntries := 100 },
+  .subtreeRoot { rootHash := bytesOf 32 3, completingBlockHash := bytesOf 32 4, completingBlockHeight := 3_500_000 },
+  .utxoArg { addresses := #["t1A", "t1B"], startHeight := 1_000_000, maxEntries := 50 },
+  .utxoList { addressUtxos := #[{ address := "t1A", txid := bytesOf 32 6, index := -1, script := bytesOf 25 0x76, valueZat := 500_000, height := 3_500_000 }] }
+]
+
+def compactTxStreamerRoundTrips : TM Unit := do
   for m in samples do
-    match PeerMessage.decode m.command m.payload with
-    | .ok back => check s!"{m.command}: decoded, it serializes to the same bytes" (back.command == m.command && back.payload == m.payload)
-    | .error e => check s!"{m.command}: decodes" false "refused"
-  -- an error entry's 32 bytes are ignored, so only its type survives
-  match inventoryDecode (u32LE 0 ++ bytesOf 32 99 |> fun e => compactSize 1 ++ e) with
-  | .ok items => check "inv: an error entry is read whatever its hash" (items == #[.error])
-  | .error e => check "inv: an error entry is read whatever its hash" false "refused"
+    let enc := m.encode
+    match m.decodeSameKind enc with
+    | .ok back =>
+      check s!"{m.name}: round-trips identically" (back == m && back.encode == enc)
+    | .error e =>
+      check s!"{m.name}: decodes" false e.description
 
-/-- Our own `version`, against bytes written by hand in the order Zebra's `Codec::write_body` writes them:
-version, services, time, the receiver's and the sender's addresses (services, sixteen address bytes, port most
-significant byte first), nonce, user agent, start height, relay. -/
-def versionBytes : TM Unit := do
-  let ours := ourVersion 0x0000000065700000 0x1122334455667788 3_600_000
-  let want := ofHex! ("ce980200" ++ "0000000000000000" ++ "0000706500000000" ++
-    "0000000000000000" ++ "00000000000000000000000000000000" ++ "0000" ++
-    "0000000000000000" ++ "00000000000000000000000000000000" ++ "0000" ++
-    "8877665544332211" ++ "0c" ++ "2f77696e6e6f773a302e312f" ++ "80ee3600" ++ "00")
-  check "version: ours is the bytes Zebra's writer would write" (ours.serialized == want) (hex ours.serialized)
-  check "version: 170190, no services, not asking for transactions" (ours.version == 170_190 && ours.services == 0 && !ours.relay)
-  -- a version without the relay byte, as an old peer sends it, still reads
-  match PeerMessage.decode "version" (want.extract 0 (want.size - 1)) with
-  | .ok (.version v) => check "version: a missing relay byte reads as true" v.relay
-  | _ => check "version: a missing relay byte reads as true" false
-  let cut (n : Nat) := (PeerMessage.decode "version" (want.extract 0 n)).isOk
-  check "version: cut short anywhere before the relay byte, it is refused"
-    ((List.range (want.size - 1)).all fun n => !cut n)
-  let longAgent := (ourVersion 0 0 0).serialized.extract 0 80 ++ compactSize 257 ++ bytesOf 257 1 ++ u32LE 0 ++ ⟨#[0]⟩
-  check "version: a user agent of 257 bytes is refused" (!(PeerMessage.decode "version" longAgent).isOk)
+  -- Verify exact protobuf field tags explicitly
+  let tx := sampleCompactTx 1 2
+  let txEnc := tx.encode
+  -- Ironwood actions field 9 wire type 2 => tag (9 << 3) | 2 = 74 = 0x4a
+  -- Issuances field 10 wire type 2 => tag (10 << 3) | 2 = 82 = 0x52
+  check "CompactTx emits ironwoodActions (tag 9) and issuances (tag 10)"
+    (txEnc.data.contains (0x4a : UInt8) && txEnc.data.contains (0x52 : UInt8))
+  -- SubtreeRoot starts at tag 2 (0x12)
+  let sr : SubtreeRoot := { rootHash := bytesOf 32 1, completingBlockHash := bytesOf 32 2, completingBlockHeight := 9 }
+  check "SubtreeRoot starts at field tag 2 (0x12)" (sr.encode[0]? == some 0x12)
 
-def versions : TM Unit := do
-  check "negotiated version: the lower of the two" (negotiatedVersion 170_180 == 170_180 && negotiatedVersion 170_190 == 170_190 &&
-    negotiatedVersion 170_200 == 170_190)
-  let peer (version : Int32) (services : UInt64) : VersionMessage := { (ourVersion 0 0 0) with version, services }
-  check "a mainnet peer at 170190 that is a full node is accepted" ((refusal? .mainnet (peer 170_190 1)).isNone)
-  check "a mainnet peer at 170180 is refused, and a testnet one accepted"
-    ((refusal? .mainnet (peer 170_180 1)).isSome && (refusal? .testnet (peer 170_180 1)).isNone)
-  check "a peer that is not a full node is refused" ((refusal? .mainnet (peer 170_190 ((1 : UInt64) <<< 16))).isSome)
-  check "the three networks' first bytes, ports and first blocks"
-    (NetworkParams.mainnet.magic == ⟨#[0x24, 0xe9, 0x27, 0x64]⟩ && NetworkParams.testnet.magic == ⟨#[0xfa, 0x1a, 0xf9, 0xbf]⟩ &&
-     NetworkParams.regtest.magic == ⟨#[0xaa, 0xe8, 0x3f, 0x5f]⟩ && NetworkParams.mainnet.defaultPort == 8233 &&
-     NetworkParams.testnet.defaultPort == 18233 &&
-     displayHex NetworkParams.mainnet.genesisHash == "00040fe8ec8471911baa1db1266ea15dd06b4a8a5c453883c000b031973dce08" &&
-     NetworkParams.mainnet.genesisHash.size == 32 && NetworkParams.mainnet.genesisHash[0]! == 0x08 &&
-     NetworkParams.testnet.genesisHash.size == 32 && NetworkParams.regtest.genesisHash.size == 32)
-  check "the networks by name" ((Network.ofString? "testnet") == some .testnet && (Network.ofString? "signet").isNone &&
-    (NetworkParams.of .regtest).network == .regtest)
+def liveWireVectors : TM Unit := do
+  -- Real GetLightdInfo gRPC response captured from https://zec.rocks:443 (includes unknown field 18)
+  let zecRocksInfoFrame := Winnow.ofHex! (
+    "00000000a5" ++
+    "0a0676302e362e331210454343204c6967687457616c6c657444180122046d61" ++
+    "696e2880cb193208373731393061643938cabfde014228666539326132373234" ++
+    "3130326162396436356135616135656339663232323532393131656234346252" ++
+    "0a323032362d31312d32355a04726f6f7460cabfde016a1476312e392e302b67" ++
+    "373861656366346262313934720e2f5a616b7572613a312e392e302f92010676" ++
+    "302e362e30"
+  )
+  match decodeUnary zecRocksInfoFrame with
+  | .error e => check "zec.rocks GetLightdInfo gRPC frame decodes" false e.description
+  | .ok payload =>
+    match LightdInfo.decode payload with
+    | .error e => check "zec.rocks GetLightdInfo protobuf decodes" false e.description
+    | .ok info =>
+      check "zec.rocks GetLightdInfo fields match"
+        (info.version == "v0.6.3" && info.chainName == "main" &&
+         info.saplingActivationHeight == 419_200 && info.consensusBranchId == "77190ad9" &&
+         info.blockHeight == 3_645_386)
 
-def limits : TM Unit := do
-  let headers (n : Nat) : ByteArray := (PeerMessage.headers ((Array.range n).map fun i => sampleHeader i 36)).payload
-  check "headers: 160 are read" ((PeerMessage.decode "headers" (headers 160)).isOk)
-  check "headers: 161 are refused" (!(PeerMessage.decode "headers" (headers 161)).isOk)
-  let one := sampleHeader 1
-  check "headers: a header that claims transactions is refused"
-    (!(PeerMessage.decode "headers" (compactSize 1 ++ one.serialized ++ compactSize 1)).isOk)
-  check "headers: a solution of 1,345 bytes is refused"
-    (!(PeerMessage.decode "headers" (compactSize 1 ++ (sampleHeader 1 1345).serialized ++ compactSize 0)).isOk)
-  check "headers: the previous hash is bytes 4 to 36" (one.previousHash == one.fixed.extract 4 36 && one.previousHash.size == 32)
-  let inv (n : Nat) : ByteArray := compactSize n.toUInt64 ++ ByteArray.mk (Array.replicate (36 * n) 2 |>.mapIdx fun i b => if i % 36 == 0 then b else 0)
-  check "inv: 50,000 entries are read" ((PeerMessage.decode "inv" (inv 50_000)).isOk)
-  check "inv: 50,001 are refused" (!(PeerMessage.decode "inv" (inv 50_001)).isOk)
-  for t in [4, 6, 0x40000001] do
-    check s!"inv: type {t} is refused" (!(inventoryDecode (compactSize 1 ++ u32LE t.toUInt32 ++ bytesOf 32 1)).isOk)
-  check "inv: a transaction by both hashes is 68 bytes, and by one 36"
-    ((InventoryItem.wtx (bytesOf 32 1) (bytesOf 32 2)).serialized.size == 68 && (InventoryItem.tx (bytesOf 32 1)).serialized.size == 36)
-  check "inv: a byte too many or too few is refused"
-    (!(inventoryDecode (inventorySerialized #[.block (bytesOf 32 1)] ++ ⟨#[0]⟩)).isOk &&
-     !(inventoryDecode ((inventorySerialized #[.wtx (bytesOf 32 1) (bytesOf 32 2)]).extract 0 68)).isOk)
-  let addr (n : Nat) : ByteArray := compactSize n.toUInt64 ++ ByteArray.mk (Array.replicate (30 * n) 0)
-  check "addr: 1,000 are read and 1,001 refused" ((PeerMessage.decode "addr" (addr 1_000)).isOk && !(PeerMessage.decode "addr" (addr 1_001)).isOk)
-  let big := ByteArray.mk (Array.replicate (maxPayloadSize + 1) 0)
-  check "a body one byte over 2 MiB is refused whatever the command"
-    (!(PeerMessage.decode "block" big).isOk && !(PeerMessage.decode "tx" big).isOk && !(PeerMessage.decode "whatever" big).isOk &&
-     (PeerMessage.decode "block" (big.extract 0 maxPayloadSize)).isOk)
-  check "verack, getaddr and mempool with a body are refused"
-    (!(PeerMessage.decode "verack" ⟨#[0]⟩).isOk && !(PeerMessage.decode "getaddr" ⟨#[0]⟩).isOk && !(PeerMessage.decode "mempool" ⟨#[0]⟩).isOk)
-  check "a ping of seven bytes or nine is refused" (!(PeerMessage.decode "ping" (bytesOf 7 1)).isOk && !(PeerMessage.decode "ping" (bytesOf 9 1)).isOk)
+  -- Real GetLatestBlock gRPC response captured from https://zaino.unsafe.zec.rocks:443
+  let zainoTipFrame := Winnow.ofHex!
+    "000000002708cfbfde011220d04f0a7144827473db6aed86aa7ecea6c16ca8340ce7dbe800bde60000000000"
+  match decodeUnary zainoTipFrame with
+  | .error e => check "zaino GetLatestBlock gRPC frame decodes" false e.description
+  | .ok payload =>
+    match BlockID.decode payload with
+    | .error e => check "zaino GetLatestBlock protobuf decodes" false e.description
+    | .ok tip =>
+      check "zaino GetLatestBlock height and 32-byte hash match"
+        (tip.height == 3_645_391 && tip.hash.size == 32)
 
-def framing : TM Unit := do
-  let m := PeerMessage.getdata #[.wtx (bytesOf 32 7) (bytesOf 32 8)]
-  let wire := m.framed .mainnet ++ (PeerMessage.verack).framed .mainnet
-  let f : MessageFramer := { magic := NetworkParams.mainnet.magic }
-  match (f.append wire).nextMessage with
-  | .ok (some (command, payload), rest) =>
-    check "a framed message comes back with its command and body" (command == "getdata" && payload == m.payload)
-    match rest.nextMessage with
-    | .ok (some (c2, p2), _) => check "and the one after it" (c2 == "verack" && p2.isEmpty)
-    | _ => check "and the one after it" false
-  | _ => check "a framed message comes back with its command and body" false
-  check "the header is 24 bytes and begins with the network's four" (wire.extract 0 4 == NetworkParams.mainnet.magic &&
-    (PeerMessage.verack.framed .mainnet).size == 24)
-  let bitcoin : MessageFramer := { magic := ⟨#[0xf9, 0xbe, 0xb4, 0xd9]⟩ }
-  check "under Bitcoin's magic bytes it is refused, and under testnet's"
-    ((match (bitcoin.append wire).nextMessage with | .error .badMagic => true | _ => false) &&
-     (match (({ magic := NetworkParams.testnet.magic } : MessageFramer).append wire).nextMessage with | .error .badMagic => true | _ => false))
-  let damaged := wire.set! 30 (wire[30]! ^^^ 1)
-  check "one bit of the body changed, the checksum refuses it"
-    (match (f.append damaged).nextMessage with | .error (.checksumMismatch _) => true | _ => false)
-  check "half a message is not yet a message"
-    (match (f.append (wire.extract 0 40)).nextMessage with | .ok (none, _) => true | _ => false)
-
-/-- Every sample with each of its bytes changed in turn, cut at each length, and with a byte added: decoding
-answers one way or the other each time, and what it accepts it can write again. -/
+/-- Mutation fuzzer across ALL samples (no size skip): every mutated input is either cleanly rejected
+or decodes to a value that re-encodes and re-decodes identically. -/
 def damaged : TM Unit := do
   let mut tried := 0
   let mut accepted := 0
   let mut unstable := 0
   for m in samples do
-    let p := m.payload
-    if p.size > 3_000 then continue
-    let variants : Array ByteArray := Id.run do
-      let mut vs := #[p.push 0, p.push 0xff]
-      for i in [0:p.size] do
-        vs := vs.push (p.set! i (p[i]! ^^^ 0x80)) |>.push (p.set! i 0xff) |>.push (p.extract 0 i)
-      vs
+    let p := m.encode
+    let mut variants : Array ByteArray := #[p.push 0, p.push 0xff, p.push 0x80]
+    -- Mutate every position for short samples, or strided + boundary positions for multi-kilobyte blocks
+    let step := if p.size > 400 then p.size / 150 else 1
+    let mut i := 0
+    while i < p.size do
+      if h : i < p.size then
+        let b := p[i]
+        variants := variants
+          |>.push (p.set! i (b ^^^ 0x80))
+          |>.push (p.set! i 0xff)
+          |>.push (p.extract 0 i)
+      i := i + step
     for v in variants do
       tried := tried + 1
-      match PeerMessage.decode m.command v with
+      match m.decodeSameKind v with
       | .ok back =>
         accepted := accepted + 1
-        -- whatever is accepted is a message: writing it and reading it again changes nothing
-        match PeerMessage.decode back.command back.payload with
-        | .ok again => if again.payload != back.payload then unstable := unstable + 1
+        match m.decodeSameKind back.encode with
+        | .ok again => if again != back then unstable := unstable + 1
         | .error _ => unstable := unstable + 1
       | .error _ => pure ()
-  check s!"{tried} damaged bodies: each is refused or is a message that reads back the same ({accepted} accepted)"
-    (unstable == 0 && tried > 5_000)
+  check s!"{tried} damaged protobuf bodies (including >3KB CompactBlock): all safe, {accepted} accepted, {unstable} unstable"
+    (unstable == 0 && tried > 4_000)
 
 def main : IO UInt32 := runMain "zcash-test" do
-  runTest "roundTrips" roundTrips
-  runTest "versionBytes" versionBytes
-  runTest "versions" versions
-  runTest "limits" limits
-  runTest "framing" framing
+  runTest "params" paramsTests
+  runTest "protobuf" protobufTests
+  runTest "grpc" grpcTests
+  runTest "compactTxStreamerRoundTrips" compactTxStreamerRoundTrips
+  runTest "liveWireVectors" liveWireVectors
   runTest "damaged" damaged

@@ -1,4 +1,5 @@
 import WinnowZcash.Params
-import WinnowZcash.Net.Inventory
-import WinnowZcash.Net.Messages
-import WinnowZcash.IO.Transport
+import WinnowZcash.Net.Protobuf
+import WinnowZcash.Net.Grpc
+import WinnowZcash.Net.CompactBlock
+import WinnowZcash.IO.Zaino

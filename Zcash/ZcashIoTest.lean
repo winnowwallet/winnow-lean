@@ -1,345 +1,282 @@
 import WinnowZcash
-import ZcashTestKit.FakeNode
+import ZcashTestKit.FakeZaino
 import TestKit.Check
 
-/-! # zcash-io-test: one Zcash peer connection, against peers made here
+/-! # zcash-io-test: ZainoClient routing, RPCs, fault injection, loopback curl, and tip cross-check
 
-The connection (`WinnowZcash/IO/Transport.lean`) over real sockets on the loopback interface, to fake nodes
-that behave and that do not: the handshake and what it sends; each peer the wallet refuses; a question and its
-answer; blocks collected, and collected short when the node says one is missing; the bound on what a peer can
-make the wallet hold; what arrives unasked and who hears it; the keepalive; and a closed connection. No network
-beyond this machine, and no real node. -/
+No external network access: tests run against `FakeZaino.mockPost` and `FakeZaino.fakeZainoServer` on
+`127.0.0.1` via `curlHttp2Post`. -/
 
-open Winnow.Zcash Winnow.Zcash.Net Winnow.Zcash.IO TestKit ZcashTestKit
-open Winnow (compactSize)
-open Winnow.Net (PeerEndpoint)
-open Winnow.IO (NetError NetM PeerError StreamItem spawn)
+open Winnow Winnow.IO Winnow.Net Winnow.Zcash Winnow.Zcash.Net Winnow.Zcash.IO
+open TestKit ZcashTestKit
 
-def mainnet := NetworkParams.mainnet
-def testnet := NetworkParams.testnet
-
-def filled (size : Nat) (tag : UInt8) : ByteArray := ByteArray.mk (Array.replicate size tag)
-
-/-- The value, or the test aborts saying what failed. -/
-def runNet {α} (what : String) (x : NetM α) : TM α := do
+private def runNet {α} (what : String) (x : NetM α) : TM α := do
   match ← x.attempt with
   | .ok a => return a
   | .error e => throw s!"{what}: {e}"
 
-def connectedTo (e : PeerEndpoint) (params : NetworkParams := mainnet) (pingIntervalMs : Nat := 60_000)
-    (readIdleTimeoutMs : Nat := 150_000) (backlogByteLimit : Nat := PeerConnection.defaultBacklogByteLimit) :
-    TM PeerConnection := do
-  let c ← PeerConnection.new e params (pingIntervalMs := pingIntervalMs) (readIdleTimeoutMs := readIdleTimeoutMs)
-    (backlogByteLimit := backlogByteLimit)
-  runNet "connect" (c.connect 5_000)
-  return c
+private def mustFail {α} (name : String) (x : NetM α) (pred : NetError → Bool := fun _ => true) : TM Unit := do
+  match ← x.attempt with
+  | .ok _ => check name false "unexpectedly succeeded"
+  | .error e => check name (pred e) s!"got {e}"
 
-def outcomeText {α} : Except NetError α → String
-  | .ok _ => "accepted"
-  | .error e => e.description
+def urlAndRouting : TM Unit := do
+  -- URL validation
+  match validateServerURL "https://ZEC.ROCKS/" with
+  | .ok (_, base) => check "normalizes uppercase host and trailing slash" (base == "https://zec.rocks:443") base
+  | .error e => check "normalizes valid https URL" false e.description
 
-def sameMessage (a b : PeerMessage) : Bool := a.command == b.command && a.payload == b.payload
+  for bad in #[
+    "", "zec.rocks:443", "ftp://zec.rocks:443", "https://user:pass@zec.rocks:443",
+    "https://zec.rocks:0", "https://zec.rocks:70000", "https://zec.rocks/subpath",
+    "https://zec.rocks?x=1"
+  ] do
+    check s!"rejects invalid URL '{bad}'" (!(validateServerURL bad).isOk)
 
-/-! ## The handshake -/
+  check "requireTls rejects plaintext http" (!(validateServerURL "http://127.0.0.1:9067" (requireTls := true)).isOk)
+  check "allow plaintext http when requireTls := false" (validateServerURL "http://127.0.0.1:9067" (requireTls := false)).isOk
 
-def handshake : TM Unit := do
-  let node ← fakeNode mainnet (userAgent := "/Zebra:7.2.0/") (startHeight := 3_644_000)
-  let c ← PeerConnection.new node.endpoint mainnet (localStartHeight := 3_600_000)
-  check "a connection is not connected before it is made" (!(← c.isConnected))
-  check "and speaks our version until the peer has said its own" ((← c.negotiatedVersion) == 170_190)
-  runNet "connect" (c.connect 5_000)
-  check "after the handshake it is connected" (← c.isConnected)
-  check "it knows what the peer calls itself" ((← c.peerUserAgent) == "/Zebra:7.2.0/") (← c.peerUserAgent)
-  check "and the height and services the peer reported" ((← c.peerStartHeight) == 3_644_000 && (← c.peerServices) == 1)
-  discard <| waitUntil 2_000 (do return (← node.heard.get).size ≥ 2)
-  let heard : Array PeerMessage ← node.heard.get
-  check "the node heard a version and a verack, and nothing else" (heard.size == 2 && (heard.map (·.command)) == #["version", "verack"])
-    s!"{heard.map (·.command)}"
-  match (heard[0]? : Option PeerMessage) with
-  | some (.version v) =>
-    check "our version: protocol 170190, no services in either place, our name, the height given, no relay"
-      (v.version == 170_190 && v.services == 0 && v.sender.services == 0 && v.userAgent == "/winnow:0.1/" &&
-        v.startHeight == 3_600_000 && !v.relay)
-      s!"version {v.version}, services {v.services}, agent {v.userAgent}, height {v.startHeight}"
-    check "and a nonce and the time" (v.nonce != 0 && v.timestamp > 1_700_000_000)
-  | _ => check "the first thing the node heard is our version" false
-  check "connecting again while connected does nothing" ((← (c.connect 5_000).attempt) matches .ok ())
-  c.disconnect
-  check "disconnecting closes it" (!(← c.isConnected))
-  check "and a connection we closed ourselves was closed by nothing" ((← c.closedBy).isNone)
-  let again ← (c.connect 5_000).attempt
-  check "and a closed connection cannot be reopened" (again matches .error (.peer .notConnected)) (outcomeText again)
+  -- Gateway routing
+  let stRef ← IO.mkRef (makeFakeChain 3_600_000 3)
+  let post := mockPost stRef
 
-/-! ## Peers the wallet refuses -/
+  -- Direct clearnet
+  match ZainoClient.new .mainnet "https://zec.rocks:443" post {} with
+  | .error e => check "clearnet ZainoClient constructs" false e.description
+  | .ok c =>
+    discard <| runNet "direct getLatestBlock" c.getLatestBlock
+    let reqs := (← stRef.get).requests
+    match reqs.back? with
+    | some r =>
+      check "direct request uses socks=none, timeout=30, Content-Type=application/grpc, no TE header"
+        (r.socks.isNone && r.timeoutSeconds == 30 &&
+         r.headers == [("Content-Type", "application/grpc")])
+    | none => check "recorded direct request" false
 
-def refusedPeers : TM Unit := do
-  let old ← fakeNode mainnet (version := 170_180)
-  let c ← PeerConnection.new old.endpoint mainnet
-  let r ← (c.connect 5_000).attempt
-  check "a mainnet peer below 170190 is refused, saying so"
-    (match r with | .error (.peer (.handshakeFailed why)) => why == "protocol version 170180 is older than 170190" | _ => false)
-    (outcomeText r)
-  check "the connection is closed" (!(← c.isConnected))
-  check "and what the peer sent is still known" (((← c.peerVersion).map (·.version)) == some 170_180)
+  -- Tor-only routing
+  let torProxy : PeerEndpoint := { host := "127.0.0.1", port := 9050 }
+  let torCfg : PeerGatewayConfiguration := { networks := [.tor], torProxy := some torProxy }
+  match ZainoClient.new .mainnet "https://zec.rocks:443" post torCfg with
+  | .error e => check "Tor ZainoClient constructs" false e.description
+  | .ok c =>
+    discard <| runNet "tor getLatestBlock" c.getLatestBlock
+    let reqs := (← stRef.get).requests
+    match reqs.back? with
+    | some r =>
+      check "Tor request sets socks=torProxy and timeout=90"
+        (r.socks == some torProxy && r.timeoutSeconds == 90)
+    | none => check "recorded Tor request" false
 
-  let onTestnet ← fakeNode testnet (version := 170_180)
-  let t ← connectedTo onTestnet.endpoint testnet
-  check "the same version is accepted on testnet, where it is the least" (← t.isConnected)
-  check "and the two sides speak the lower version" ((← t.negotiatedVersion) == 170_180) s!"{← t.negotiatedVersion}"
-  t.disconnect
+  -- .onion URL under Tor vs clearnet-only
+  let onionUrl := "https://kxn4wla7i4rczcpn7ljbtmtq4gd4xhtx6f6hxpze7qbfmu66atwsneqd.onion:443"
+  check ".onion URL refused when only clearnet is enabled"
+    (!(ZainoClient.new .mainnet onionUrl post { networks := [.clearnet] }).isOk)
+  match ZainoClient.new .mainnet onionUrl post torCfg with
+  | .error e => check ".onion URL accepted when Tor gateway enabled" false e.description
+  | .ok c =>
+    discard <| runNet "onion getLatestBlock" c.getLatestBlock
+    let reqs := (← stRef.get).requests
+    check ".onion request routes through torProxy" ((reqs.back?.map (·.socks)).join == some torProxy)
 
-  let newer ← fakeNode mainnet (version := 170_200)
-  let n ← connectedTo newer.endpoint
-  check "with a newer peer the two sides speak ours" ((← n.negotiatedVersion) == 170_190) s!"{← n.negotiatedVersion}"
-  n.disconnect
+  -- I2P-only refuses gRPC completely before any network call
+  let callsBefore := (← stRef.get).requests.size
+  let i2pCfg : PeerGatewayConfiguration := { networks := [.i2p], i2pProxy := some { host := "127.0.0.1", port := 4447 } }
+  check "I2P-only refuses ZainoClient construction with unavailable"
+    (match ZainoClient.new .mainnet "https://zec.rocks:443" post i2pCfg with | .error (.http .unavailable) => true | _ => false)
+  -- Also test runtime check if client's gateways are mutated
+  let directClient ← match ZainoClient.new .mainnet "https://zec.rocks:443" post {} with
+    | .ok c => pure c | .error e => throw e.description
+  let i2pRuntime := { directClient with gateways := i2pCfg }
+  mustFail "I2P-only refuses RPC at call time without posting" i2pRuntime.getLatestBlock
+    (fun | .http .unavailable => true | _ => false)
+  check "I2P-only issued zero requests" ((← stRef.get).requests.size == callsBefore)
 
-  let light ← fakeNode mainnet (services := 0)
-  let l ← PeerConnection.new light.endpoint mainnet
-  let r ← (l.connect 5_000).attempt
-  check "a peer that is not a full node is refused"
-    (match r with | .error (.peer (.handshakeFailed why)) => why == "not a full node (NODE_NETWORK is not set)" | _ => false)
-    (outcomeText r)
+  -- Invalid gateway configs refused
+  check "empty networks refused" (!(ZainoClient.new .mainnet "https://zec.rocks:443" post { networks := [] }).isOk)
+  check "tor without proxy refused" (!(ZainoClient.new .mainnet "https://zec.rocks:443" post { networks := [.tor] }).isOk)
 
-  let quiet ← fakeNode mainnet (silent := true)
-  let q ← PeerConnection.new quiet.endpoint mainnet
-  let start ← IO.monoMsNow
-  let r ← (q.connect 400).attempt
-  let took := (← IO.monoMsNow) - start
-  check "a peer that accepts and says nothing times out at the deadline given"
-    ((r matches .error (.peer .timeout)) && took ≥ 350 && took < 3_000) s!"{outcomeText r} after {took} ms"
-  check "and is closed" (!(← q.isConnected))
+def mockRpcs : TM Unit := do
+  let stRef ← IO.mkRef (makeFakeChain 3_600_000 5)
+  let c ← match ZainoClient.new .mainnet "https://fake.invalid:443" (mockPost stRef) with
+    | .ok c => pure c | .error e => throw e.description
 
-  -- a node on another network: its first bytes are not this network's
-  let other ← fakeNode testnet (onAccept := fun raw => raw ((PeerMessage.verack).framed testnet))
-  let o ← PeerConnection.new other.endpoint mainnet
-  let r ← (o.connect 5_000).attempt
-  check "bytes under another network's magic end the connection as a framing error"
-    (r matches .error (.framing _)) (outcomeText r)
-  check "and the connection remembers that this is what closed it" ((← o.closedBy) matches some (.framing _))
+  let info ← runNet "getLightdInfo" c.getLightdInfo
+  check "getLightdInfo returns mainnet info" (info.chainName == "main" && info.blockHeight == 3_600_004)
 
-  let nobody ← PeerConnection.new { host := "127.0.0.1", port := 1 } mainnet
-  let start ← IO.monoMsNow
-  let r ← (nobody.connect 5_000).attempt
-  check "a port nothing listens on fails at once, as a disconnection"
-    ((r matches .error (.peer (.disconnected _))) && (← IO.monoMsNow) - start < 3_000) (outcomeText r)
+  let tip ← runNet "getLatestBlock" c.getLatestBlock
+  check "getLatestBlock returns height 3600004" (tip.height == 3_600_004 && tip.hash.size == 32)
 
-/-! ## Questions and answers -/
+  let blk ← runNet "getBlock" (c.getBlock { height := 3_600_002 })
+  check "getBlock returns block with ironwoodActions"
+    (blk.height == 3_600_002 && blk.vtx.size == 1 &&
+     ((blk.vtx[0]?.map (·.ironwoodActions.size)).getD 0) == 1)
 
-def blockBytes (tag : UInt8) (size : Nat := 1_000) : ByteArray := filled size tag
+  let range ← runNet "getBlockRange" (c.getBlockRange 3_600_000 3_600_004)
+  check "getBlockRange returns 5 contiguous blocks"
+    (range.size == 5 && (range[0]?.map (·.height)) == some 3_600_000 &&
+     (range[4]?.map (·.height)) == some 3_600_004)
 
-/-- A node that serves three headers to any `getheaders`, and to a `getdata` one `block` per block asked for,
-tagged by the hash's first byte, stopping with a `notfound` at a hash that begins 0xEE. -/
-def servingNode (askedVersion : IO.Ref (Option Int32)) : IO FakeNode :=
-  fakeNode mainnet (answer := fun send m => do
-    match m with
-    | .getheaders g =>
-      askedVersion.set (some g.version)
-      send (.headers #[{ fixed := filled 140 1, solution := filled 1_344 2 }, { fixed := filled 140 3, solution := filled 1_344 4 },
-                       { fixed := filled 140 5, solution := filled 36 6 }])
-    | .getdata items =>
-      for item in items do
-        match item with
-        | .block h =>
-          if h[0]! == 0xEE then
-            send (.notfound #[item])
-            return
-          send (.block (blockBytes h[0]!))
-        | _ => pure ()
-    | _ => pure ())
+  let txHash := hashOfHeight (0x10 + 1) 3_600_001
+  let rawTx ← runNet "getTransaction" (c.getTransaction { hash := txHash })
+  check "getTransaction returns transaction at height 3600001" (rawTx.height == 3_600_001 && rawTx.data.size == 64)
 
-def exchanges : TM Unit := do
-  let asked ← IO.mkRef none
-  let node ← servingNode asked
-  let c ← connectedTo node.endpoint
-  let reply ← (c.request (.getheaders { version := ← c.negotiatedVersion, locatorHashes := #[mainnet.genesisHash] }) #["headers"] 5_000).attempt
-  check "a getheaders is answered with the headers the node sent"
-    (match reply with
-     | .ok (.headers hs) => hs.size == 3 && hs[0]!.fixed == filled 140 1 && hs[2]!.solution == filled 36 6
-     | _ => false)
-    (outcomeText reply)
-  check "and it carried the version the two sides speak" ((← asked.get) == some 170_190)
-  check "a ping is answered" ((← (c.ping 5_000).attempt) matches .ok ())
+  let sendOk ← runNet "sendTransaction ok" (c.sendTransaction (filledBytes 100 0xaa))
+  check "sendTransaction succeeds with errorCode 0" (sendOk.errorCode == 0)
+  stRef.modify fun s => { s with sendErrorCode := -25, sendErrorMessage := "bad-txns" }
+  let sendErr ← runNet "sendTransaction error" (c.sendTransaction (filledBytes 100 0xaa))
+  check "sendTransaction preserves negative errorCode" (sendErr.errorCode == -25 && sendErr.errorMessage == "bad-txns")
 
-  let want (tags : Array UInt8) : PeerMessage := .getdata (tags.map fun t => .block (filled 32 t))
-  let got ← (c.requestMany (want #[7, 8, 9]) "block" 3 (timeoutMs := 5_000) (stopOn := #["notfound"])).attempt
-  check "three blocks asked for arrive, in order"
-    (match got with
-     | .ok r => r.stopped.isNone && r.messages.size == 3 &&
-         (r.messages.map fun | .block raw => raw[0]! | _ => (0 : UInt8)) == (#[7, 8, 9] : Array UInt8)
-     | _ => false)
-    (outcomeText got)
+  let txs ← runNet "getTaddressTxids" (c.getTaddressTxids { address := "t1Fake" })
+  check "getTaddressTxids returns stream" (txs.size == 5)
 
-  let start ← IO.monoMsNow
-  let short ← (c.requestMany (want #[10, 0xEE, 11]) "block" 3 (timeoutMs := 30_000) (stopOn := #["notfound"])).attempt
-  let took := (← IO.monoMsNow) - start
-  check "a notfound ends the collection with what had arrived, and is handed back"
-    (match short with
-     | .ok r => r.messages.size == 1 &&
-         (match r.stopped with | some (.notfound items) => items == #[.block (filled 32 0xEE)] | _ => false)
-     | _ => false)
-    (outcomeText short)
-  check "without waiting for the deadline" (took < 5_000) s!"{took} ms"
-  check "the connection is still open" (← c.isConnected)
+  let bal ← runNet "getTaddressBalance" (c.getTaddressBalance #["t1Fake"])
+  check "getTaddressBalance returns 1 ZEC" (bal.valueZat == 100_000_000)
 
-  let start ← IO.monoMsNow
-  let unanswered ← (c.request .mempool #["inv"] (timeoutMs := 300)).attempt
-  let took := (← IO.monoMsNow) - start
-  check "a question the node does not answer times out at its deadline"
-    ((unanswered matches .error (.peer .timeout)) && took ≥ 250 && took < 3_000) s!"{outcomeText unanswered} after {took} ms"
-  check "and a timeout leaves the connection open" (← c.isConnected)
-  let none ← (c.requestMany .mempool "block" 0).attempt
-  check "a collection of nothing is refused" (none matches .error (.other _))
-  c.disconnect
+  let memAll ← runNet "getMempoolTx all" (c.getMempoolTx #[])
+  let memExcl ← runNet "getMempoolTx excluded" (c.getMempoolTx #[filledBytes 4 (0x10 + 15)])
+  check "getMempoolTx excludes matching prefix" (memAll.size == 1 && memExcl.isEmpty)
 
-/-- What limits what a peer can make the wallet hold: exactly at the bound the blocks arrive, and one byte
-under it the connection goes. -/
-def burst : TM Unit := do
-  let asked ← IO.mkRef none
-  let node ← servingNode asked
-  let want : PeerMessage := .getdata #[.block (filled 32 1), .block (filled 32 2), .block (filled 32 3)]
-  let fits ← connectedTo node.endpoint
-  let got ← (fits.requestMany want "block" 3 (timeoutMs := 5_000) (maxTotalBytes := some 3_000)).attempt
-  check "a burst exactly at its byte bound arrives" (match got with | .ok r => r.messages.size == 3 | _ => false) (outcomeText got)
-  check "that peer stays connected" (← fits.isConnected)
-  fits.disconnect
-  let over ← connectedTo node.endpoint
-  let refused ← (over.requestMany want "block" 3 (timeoutMs := 5_000) (maxTotalBytes := some 2_999)).attempt
-  check "a burst one byte past its bound is a protocol violation"
-    (match refused with
-     | .error (.peer (.protocolViolation why)) => why == "block burst of 3000 bytes exceeds the 2999-byte bound"
-     | _ => false)
-    (outcomeText refused)
-  check "and it tears the connection down" (!(← over.isConnected))
+  let memStream ← runNet "getMempoolStream" c.getMempoolStream
+  check "getMempoolStream returns stream" (memStream.size == 5)
 
-/-! ## What arrives unasked -/
+  let ts ← runNet "getTreeState" (c.getTreeState { height := 3_600_002 })
+  check "getTreeState returns ironwoodTree" (ts.network == "main" && ts.height == 3_600_002 && ts.ironwoodTree == "02")
 
-def unsolicited : TM Unit := do
-  let hangUp ← IO.Promise.new
-  let batch : Array PeerMessage := #[
-    .inv #[.block (filled 32 1)],
-    .block (blockBytes 2),                                   -- not held: nobody asked
-    .tx (filled 300 3),
-    .tx (filled (PeerConnection.maximumRelayedTransactionBytes + 1) 4),   -- too large to be gossip worth holding
-    .addr #[],                                               -- not held
-    .reject "tx" 0x10 "bad-txns-in-belowout" (filled 32 5),
-    .headers #[{ fixed := filled 140 6, solution := filled 36 7 }],
-    .unknown "sendcmpct" (filled 9 8)]
-  let node ← fakeNode mainnet (hangUp := some hangUp) (answer := fun send m => do
-    if m matches .mempool then for x in batch do send x)
-  let c ← connectedTo node.endpoint
-  let stream ← c.events
-  let seen ← IO.mkRef (#[] : Array PeerEvent)
-  let ended ← IO.mkRef false
-  spawn do
-    repeat
-      match ← stream.next with
-      | .value e => seen.modify (·.push e)
-      | .finished _ => ended.set true; break
-  runNet "send" (c.send .mempool)
-  let wanted := #[batch[0]!, batch[2]!, batch[5]!, batch[6]!, batch[7]!]
-  discard <| waitUntil 5_000 (do return (← seen.get).size ≥ wanted.size)
-  IO.sleep 200
-  let got := (← seen.get).filterMap fun | .message m => some m | .disconnected => none
-  check "a subscriber hears what arrives unasked, in order, except what is never held"
-    (got.size == wanted.size && (got.zip wanted).all fun (a, b) => sameMessage a b)
-    s!"{got.map (·.command)}"
-  check "a block and an address list nobody asked for, and an oversized transaction, are dropped"
-    (!(got.any fun m => m.command == "block" || m.command == "addr" || m.payload.size > 400_000))
-  check "none of it closes the connection" (← c.isConnected)
+  let roots ← runNet "getSubtreeRoots" (c.getSubtreeRoots { shieldedProtocol := .ironwood })
+  check "getSubtreeRoots returns ironwood root" (roots.size == 1 && roots[0]?.map (·.completingBlockHeight) == some 3_600_004)
 
-  -- a question waiting when the peer goes
-  let waiting ← IO.mkRef (none : Option (Except NetError PeerMessage))
-  spawn do waiting.set (some (← (c.request .getaddr #["addr"] (timeoutMs := 30_000)).attempt))
-  IO.sleep 100
-  hangUp.resolve ()
-  let gone ← waitUntil 5_000 (do return !(← c.isConnected))
-  check "when the peer hangs up the connection closes" gone
-  discard <| waitUntil 2_000 (do return (← waiting.get).isSome && (← ended.get))
-  check "what waited on it fails as a disconnection"
-    (match ← waiting.get with | some (.error (.peer (.disconnected _))) => true | _ => false)
-    (match ← waiting.get with | some r => outcomeText r | none => "still waiting")
-  check "and the subscriber is told, then its stream ends"
-    ((← ended.get) && (match (← seen.get).back? with | some .disconnected => true | _ => false))
+  let utxos ← runNet "getAddressUtxos" (c.getAddressUtxos { addresses := #["t1Fake"] })
+  let utxosStream ← runNet "getAddressUtxosStream" (c.getAddressUtxosStream { addresses := #["t1Fake"] })
+  check "getAddressUtxos and stream match" (utxos.addressUtxos == utxosStream && utxosStream.size == 1)
 
-/-! ## Peers that break the rules -/
+  let pong ← runNet "ping" (c.ping 100)
+  check "ping returns entry/exit" (pong.entry == 1 && pong.exit == 2)
 
-def violations : TM Unit := do
-  let node ← fakeNode mainnet (answer := fun send m => do
-    match m with
-    | .mempool => send (.unknown "headers" (compactSize 161))        -- one header more than a message may hold
-    | .getaddr => send (.unknown "alert" (filled 2_000 1))
-    | _ => pure ())
-  let c ← connectedTo node.endpoint
-  let r ← (c.request .mempool #["headers"] (timeoutMs := 5_000)).attempt
-  check "a message that does not decode is a protocol violation, naming the message"
-    (match r with | .error (.peer (.protocolViolation why)) => why.startsWith "headers: " | _ => false) (outcomeText r)
-  check "and closes the connection" (!(← c.isConnected))
-  check "which remembers why" ((← c.closedBy) matches some (.peer (.protocolViolation _)))
+def loopbackCurl : TM Unit := do
+  let srv ← fakeZainoServer (makeFakeChain 3_600_000 5)
+  let c ← match ZainoClient.new .mainnet srv.url (curlHttp2Post) with
+    | .ok c => pure c | .error e => throw e.description
 
-  let small ← connectedTo node.endpoint (backlogByteLimit := 1_000)
-  runNet "send" (small.send .getaddr)
-  let gone ← waitUntil 5_000 (do return !(← small.isConnected))
-  check "an unasked message larger than the whole buffer closes the connection" gone
-  let after ← (small.send .getaddr).attempt
-  check "and nothing more can be sent on it" (after matches .error (.peer .notConnected)) (outcomeText after)
-  let zero ← (PeerConnection.new node.endpoint mainnet (backlogByteLimit := 0)).toBaseIO
-  check "a connection with no buffer at all cannot be made" (zero matches .error _)
+  let info ← runNet "curl getLightdInfo" c.getLightdInfo
+  check "curl loopback GetLightdInfo succeeds" (info.chainName == "main" && info.blockHeight == 3_600_004)
 
-/-! ## The keepalive -/
+  let tip ← runNet "curl getLatestBlock" c.getLatestBlock
+  check "curl loopback GetLatestBlock succeeds" (tip.height == 3_600_004)
 
-def keepalive : TM Unit := do
-  let pings ← IO.mkRef 0
-  let answering ← fakeNode mainnet (answer := fun _ m => do if m matches .ping _ then pings.modify (· + 1))
-  let alive ← connectedTo answering.endpoint (pingIntervalMs := 100) (readIdleTimeoutMs := 1_500)
-  IO.sleep 2_000
-  check "a peer answering the keepalive outlives the idle timeout" (← alive.isConnected)
-  check "the keepalive pings on its interval" ((← pings.get) ≥ 3) s!"{← pings.get} pings in two seconds"
-  alive.disconnect
-  let silent ← fakeNode mainnet (pongs := false)
-  let quiet ← connectedTo silent.endpoint (pingIntervalMs := 100) (readIdleTimeoutMs := 1_500)
-  let start ← IO.monoMsNow
-  let waiting ← IO.mkRef (none : Option (Except NetError PeerMessage))
-  spawn do waiting.set (some (← (quiet.request (.ping 1) #["pong"] (timeoutMs := 30_000)).attempt))
-  let gone ← waitUntil 8_000 (do return !(← quiet.isConnected))
-  let took := (← IO.monoMsNow) - start
-  check "a silent peer is torn down after the idle timeout" (gone && took ≥ 1_450) s!"{took} ms"
-  discard <| waitUntil 2_000 (do return (← waiting.get).isSome)
-  check "what waited on it fails, naming the silence"
-    (match ← waiting.get with
-     | some (.error (.peer (.disconnected why))) => why.startsWith "no bytes received for"
-     | _ => false)
-    (match ← waiting.get with | some r => outcomeText r | none => "still waiting")
+  let blocks ← runNet "curl getBlockRange" (c.getBlockRange 3_600_000 3_600_004)
+  check "curl loopback GetBlockRange returns 5 contiguous blocks" (blocks.size == 5)
 
-/-! ## A closed connection -/
+  let ts ← runNet "curl getTreeState" (c.getTreeState { height := 3_600_004 })
+  check "curl loopback GetTreeState succeeds" (ts.ironwoodTree == "02")
 
-def closedPeer : TM Unit := do
-  for kind in ["request", "requestMany", "send"] do
-    let peer ← PeerConnection.new { host := "127.0.0.1", port := 1 } mainnet
-    peer.disconnect
-    let outcome ← IO.mkRef (none : Option (Except NetError Unit))
-    spawn do
-      let r ← (match kind with
-        | "request" => discard <| peer.request (.ping 1) #["pong"] (timeoutMs := 90_000)
-        | "requestMany" => discard <| peer.requestMany (.ping 1) "pong" 1 (timeoutMs := 90_000)
-        | _ => peer.send (.ping 1) : NetM Unit).attempt
-      outcome.set (some r)
-    let done ← waitUntil 5_000 (do return (← outcome.get).isSome)
-    check s!"a closed peer refuses at once, without waiting for a deadline ({kind})"
-      (done && (match ← outcome.get with | some (.error (.peer .notConnected)) => true | _ => false))
-      (match ← outcome.get with | some r => outcomeText r | none => "still waiting")
-  let peer ← PeerConnection.new { host := "127.0.0.1", port := 1 } mainnet
-  peer.disconnect
-  let stream ← peer.events
-  let ended ← IO.mkRef false
-  spawn do if (← stream.next) matches .finished _ then ended.set true
-  check "a subscriber to a closed connection gets a stream that has already ended" (← waitUntil 2_000 ended.get)
+  let sendResp ← runNet "curl sendTransaction" (c.sendTransaction (filledBytes 64 0x42))
+  check "curl loopback SendTransaction succeeds" (sendResp.errorCode == 0)
+
+  -- Fault injection over real curl + loopback TCP
+  srv.state.modify fun s => { s with fault := .httpStatus 503 }
+  mustFail "curl loopback HTTP 503 rejected" c.getLatestBlock (fun | .http (.status 503) => true | _ => false)
+
+  srv.state.modify fun s => { s with fault := .grpcStatus 12 "unimplemented" }
+  mustFail "curl loopback grpc-status 12 rejected" c.getLatestBlock
+
+  srv.state.modify fun s => { s with fault := .compressedFrame 1 }
+  mustFail "curl loopback compressed frame rejected" c.getLatestBlock
+
+  srv.state.modify fun s => { s with fault := .breakPrevHash 3_600_002 }
+  mustFail "curl loopback prevHash discontinuity rejected" (c.getBlockRange 3_600_000 3_600_004)
+
+def faultsAndContinuity : TM Unit := do
+  let stRef ← IO.mkRef (makeFakeChain 3_600_000 5)
+  let c ← match ZainoClient.new .mainnet "https://faults.invalid:443" (mockPost stRef) with
+    | .ok c => pure c | .error e => throw e.description
+
+  for (label, fault) in #[
+    ("http 503", FaultMode.httpStatus 503),
+    ("grpc status 13", .grpcStatus 13 "internal"),
+    ("compressed frame", .compressedFrame 1),
+    ("truncated payload", .truncatedPayload),
+    ("truncated header", .truncatedHeader),
+    ("trailing garbage", .trailingGarbage (ByteArray.mk #[0x00, 0x01])),
+    ("empty unary body", .emptyBody),
+    ("oversized frame header", .oversizedHeader 0x7fffffff),
+    ("bad protobuf", .badProtobuf),
+    ("wrong chainName", .wrongChain "test"),
+    ("transport failure", .transportFailure "connection reset")
+  ] do
+    stRef.modify fun s => { s with fault }
+    mustFail s!"fault '{label}' rejected on getLightdInfo" c.getLightdInfo
+
+  -- wrongChain also rejected on getTreeState
+  stRef.modify fun s => { s with fault := .wrongChain "test" }
+  mustFail "wrong network rejected on getTreeState" (c.getTreeState { height := 3_600_002 })
+
+  -- Range / continuity checks
+  stRef.modify fun s => { s with fault := .none }
+  mustFail "startHeight > endHeight rejected" (c.getBlockRange 3_600_004 3_600_000)
+
+  stRef.modify fun s => { s with fault := .skipHeight 3_600_002 }
+  mustFail "missing block in GetBlockRange rejected" (c.getBlockRange 3_600_000 3_600_004)
+
+  stRef.modify fun s => { s with fault := .wrongHeight 3_600_002 3_600_099 }
+  mustFail "wrong height in GetBlockRange rejected" (c.getBlockRange 3_600_000 3_600_004)
+
+  stRef.modify fun s => { s with fault := .breakPrevHash 3_600_002 }
+  mustFail "prevHash discontinuity in GetBlockRange rejected" (c.getBlockRange 3_600_000 3_600_004)
+
+def crossCheck : TM Unit := do
+  let ref1 ← IO.mkRef (makeFakeChain 3_600_000 6 (seed := 0x10))
+  let ref2 ← IO.mkRef (makeFakeChain 3_600_000 6 (seed := 0x10))
+  let c1 ← match ZainoClient.new .mainnet "https://primary.invalid:443" (mockPost ref1) with
+    | .ok c => pure c | .error e => throw e.description
+  let c2 ← match ZainoClient.new .mainnet "https://secondary.invalid:443" (mockPost ref2) with
+    | .ok c => pure c | .error e => throw e.description
+
+  -- Same height, matching hash
+  let ok1 ← runNet "crossCheckTip same height" (crossCheckTip c1 c2)
+  check "crossCheckTip succeeds when primary and secondary agree"
+    (ok1.commonHeight == 3_600_005 && ok1.commonHash == hashOfHeight 0x10 3_600_005)
+
+  -- Primary 1 block ahead of secondary (within maxTipSkew=2), common block 3_600_004 matches
+  ref2.modify fun s => { s with blocks := s.blocks.pop }
+  let ok2 ← runNet "crossCheckTip 1-block skew" (crossCheckTip c1 c2 (maxTipSkew := 2))
+  check "crossCheckTip succeeds at commonHeight when skew <= maxTipSkew"
+    (ok2.commonHeight == 3_600_004 && ok2.commonHash == hashOfHeight 0x10 3_600_004)
+
+  -- Tip skew exceeding maxTipSkew=0 rejected
+  mustFail "crossCheckTip rejects skew > maxTipSkew" (crossCheckTip c1 c2 (maxTipSkew := 0))
+
+  -- Same server URL rejected (must be distinct)
+  let c1Dup ← match ZainoClient.new .mainnet "https://PRIMARY.invalid/" (mockPost ref2) with
+    | .ok c => pure c | .error e => throw e.description
+  mustFail "crossCheckTip rejects identical normalized server URL" (crossCheckTip c1 c1Dup)
+
+  -- Disagreeing block hash at same height rejected
+  let refSplit ← IO.mkRef (makeFakeChain 3_600_000 6 (seed := 0x20))
+  let cSplit ← match ZainoClient.new .mainnet "https://split.invalid:443" (mockPost refSplit) with
+    | .ok c => pure c | .error e => throw e.description
+  mustFail "crossCheckTip rejects fork/hash mismatch" (crossCheckTip c1 cSplit)
+
+  -- Disagreeing consensusBranchId rejected
+  let refBranch ← IO.mkRef (makeFakeChain 3_600_000 6 (seed := 0x10))
+  refBranch.modify fun s => { s with info := { s.info with consensusBranchId := "37a5165b" } }
+  let cBranch ← match ZainoClient.new .mainnet "https://old-branch.invalid:443" (mockPost refBranch) with
+    | .ok c => pure c | .error e => throw e.description
+  mustFail "crossCheckTip rejects consensusBranchId mismatch" (crossCheckTip c1 cBranch)
+
+  -- Empty consensusBranchId on both servers rejected
+  let refEmpty1 ← IO.mkRef (makeFakeChain 3_600_000 6 (seed := 0x10))
+  let refEmpty2 ← IO.mkRef (makeFakeChain 3_600_000 6 (seed := 0x10))
+  refEmpty1.modify fun s => { s with info := { s.info with consensusBranchId := "" } }
+  refEmpty2.modify fun s => { s with info := { s.info with consensusBranchId := "" } }
+  let cEmpty1 ← match ZainoClient.new .mainnet "https://empty1.invalid:443" (mockPost refEmpty1) with
+    | .ok c => pure c | .error e => throw e.description
+  let cEmpty2 ← match ZainoClient.new .mainnet "https://empty2.invalid:443" (mockPost refEmpty2) with
+    | .ok c => pure c | .error e => throw e.description
+  mustFail "crossCheckTip rejects empty consensusBranchId" (crossCheckTip cEmpty1 cEmpty2)
 
 def main : IO UInt32 := runMain "zcash-io-test" (progress := true) do
-  runTest "handshake" handshake
-  runTest "refusedPeers" refusedPeers
-  runTest "exchanges" exchanges
-  runTest "burst" burst
-  runTest "unsolicited" unsolicited
-  runTest "violations" violations
-  runTest "keepalive" keepalive
-  runTest "closedPeer" closedPeer
+  runTest "urlAndRouting" urlAndRouting
+  runTest "mockRpcs" mockRpcs
+  runTest "loopbackCurl" loopbackCurl
+  runTest "faultsAndContinuity" faultsAndContinuity
+  runTest "crossCheck" crossCheck

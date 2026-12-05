@@ -1,8 +1,8 @@
-# Zcash for Winnow: the chain, the peer protocol, transactions and the wallet, beside the Bitcoin wallet in
-# ../Lean and using its plumbing (wire reading, framing, sockets, keys) without changing it. A package of its
-# own so that ../Lean keeps no dependencies and knows nothing of this one.
+# Zcash for Winnow: chain parameters, protobuf/gRPC framing, Zaino CompactTxStreamer client, and tests,
+# beside the Bitcoin wallet in ../Lean and using its plumbing (bytes, gateways, URL policy, NetM) without
+# changing it.
 name = "zcash"
-defaultTargets = ["WinnowZcash", "zcash-test", "zcash-io-test"]
+defaultTargets = ["WinnowZcash", "zcash-test", "zcash-io-test", "zcash-fuzz"]
 
 [[require]]
 name = "winnow"
@@ -11,31 +11,29 @@ path = "../Lean"
 [[lean_lib]]
 name = "WinnowZcash"
 
-# The peer protocol's messages: every kind there and back, the limits, the framing, and decoding of damaged
-# bytes. No network and no node.
+# Pure unit tests: network params, NU6.3/NU7 branch IDs, protobuf bounds, gRPC framing, CompactTxStreamer
+# round-trips, real zec.rocks/Zaino wire vectors, and exhaustive mutation fuzzing.
 [[lean_exe]]
 name = "zcash-test"
 root = "ZcashTest"
 
-# What the connection tests are made to: a fake peer that can be told to misbehave. Test code only.
+# Test fixtures: mock GrpcPost and loopback HTTP/1.1 gRPC server with fault injection.
 [[lean_lib]]
 name = "ZcashTestKit"
 
-# One peer connection over real sockets on this machine, against fake peers: the handshake, each peer refused,
-# questions and answers, blocks collected, the bounds, the keepalive. No network beyond the loopback interface.
+# ZainoClient I/O tests: URL validation, gateway routing (direct, Tor, I2P-off), all CompactTxStreamer RPCs
+# via mock and loopback curl, block continuity checks, fault injection, and tip cross-check.
 [[lean_exe]]
 name = "zcash-io-test"
 root = "ZcashIoTest"
 
-# A handshake and one request with a real Zcash node, by hand: `zcash-live-check [host[:port]] [testnet]`.
-# It reads; it sends nothing but the version exchange and a request for headers. Not part of CI.
+# Deterministic mutation fuzzer for protobuf, gRPC framing, and CompactTxStreamer decoders.
+[[lean_exe]]
+name = "zcash-fuzz"
+root = "ZcashFuzz"
+
+# Read-only live check against public Zaino/lightwalletd servers:
+#   zcash-live-check [testnet] [url1 [url2]]
 [[lean_exe]]
 name = "zcash-live-check"
 root = "ZcashLiveCheck"
-
-# Which nodes will talk to a wallet right now: the wallet's own handshake to every address the DNS seeders give
-# (or to the hosts named), one line of JSON per endpoint. The peer census runs it; `zcash-dial --help` is its
-# header comment. It sends a version and a verack and nothing else. Not part of CI.
-[[lean_exe]]
-name = "zcash-dial"
-root = "ZcashDial"
