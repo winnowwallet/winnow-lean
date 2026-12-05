@@ -1,0 +1,120 @@
+name: Beta feedback
+
+# TestFlight's screenshot feedback: the photos testers send with "Send Beta Feedback", and what they wrote,
+# read from App Store Connect with the key the release uses (scripts/beta-feedback fetch). By hand only.
+#
+# This repository is public, and so are a run's log and its artifacts: anyone signed in to GitHub can download
+# them. The photos are of a wallet (addresses, amounts), from people who sent them to the developer and not to
+# the public. So a run:
+#   - uploads one sealed file (AES-256 with an HMAC, scripts/beta-feedback seal) that only
+#     BETA_FEEDBACK_PASSPHRASE opens, and refuses to run where that secret is not set;
+#   - writes nothing a tester sent to its log: how many submissions and photos, and of what dates;
+#   - leaves testers' e-mail addresses out unless `testers` asks for them;
+#   - keeps the artifact three days.
+#
+# `scripts/beta-feedback setup` makes the passphrase once (the Mac's Keychain and this repository's secret);
+# `scripts/beta-feedback pull` starts a run, waits for it, downloads the file and opens it under
+# build/beta-feedback/.
+on:
+  workflow_dispatch:
+    inputs:
+      days:
+        description: "How many days back to read (1 to 365)"
+        required: false
+        default: "14"
+        type: string
+      build:
+        description: "Only this build number (empty: every build)"
+        required: false
+        default: ""
+        type: string
+      testers:
+        description: "Keep each tester's e-mail address in the sealed file"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: beta-feedback
+  cancel-in-progress: false
+
+jobs:
+  fetch:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      APP_BUNDLE_ID: com.btcswift.app
+      FEEDBACK_DAYS: ${{ inputs.days }}
+      FEEDBACK_BUILD: ${{ inputs.build }}
+      FEEDBACK_TESTERS: ${{ inputs.testers }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Validate inputs
+        run: |
+          set -euo pipefail
+          [[ "$FEEDBACK_DAYS" =~ ^[0-9]{1,3}$ ]] || {
+            echo "::error::days '$FEEDBACK_DAYS' is not a number of days"
+            exit 1
+          }
+          [[ -z "$FEEDBACK_BUILD" || "$FEEDBACK_BUILD" =~ ^[0-9]{1,9}$ ]] || {
+            echo "::error::build '$FEEDBACK_BUILD' is not a build number"
+            exit 1
+          }
+
+      # before App Store Connect is asked for anything: what is fetched has nowhere to go but a sealed file
+      - name: Require the passphrase
+        env:
+          BETA_FEEDBACK_PASSPHRASE: ${{ secrets.BETA_FEEDBACK_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          [ -n "$BETA_FEEDBACK_PASSPHRASE" ] || {
+            echo "::error::BETA_FEEDBACK_PASSPHRASE is not set. This repository's artifacts are public, so feedback is only uploaded sealed: run scripts/beta-feedback setup once."
+            exit 1
+          }
+
+      - name: Write App Store Connect key
+        env:
+          ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          (umask 077 && mkdir -p "$RUNNER_TEMP/asc" && printf '%s\n' "$ASC_PRIVATE_KEY" > "$RUNNER_TEMP/asc/AuthKey.p8")
+
+      - name: Fetch the feedback
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_PATH: ${{ runner.temp }}/asc/AuthKey.p8
+        run: |
+          set -euo pipefail
+          FEEDBACK_DIR="$RUNNER_TEMP/beta-feedback"
+          args=(--out "$FEEDBACK_DIR/plain" --days "$FEEDBACK_DAYS")
+          [ -z "$FEEDBACK_BUILD" ] || args+=(--build "$FEEDBACK_BUILD")
+          [ "$FEEDBACK_TESTERS" != "true" ] || args+=(--testers)
+          (umask 077 && mkdir -p "$FEEDBACK_DIR")
+          scripts/beta-feedback fetch "${args[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Seal it
+        env:
+          BETA_FEEDBACK_PASSPHRASE: ${{ secrets.BETA_FEEDBACK_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          FEEDBACK_DIR="$RUNNER_TEMP/beta-feedback"
+          scripts/beta-feedback seal "$FEEDBACK_DIR/plain" "$FEEDBACK_DIR/beta-feedback.sealed"
+          rm -rf "$FEEDBACK_DIR/plain"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: beta-feedback
+          path: ${{ runner.temp }}/beta-feedback/beta-feedback.sealed
+          if-no-files-found: error
+          retention-days: 3
+
+      - name: Remove the key and the feedback
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/asc" "$RUNNER_TEMP/beta-feedback"

@@ -21,6 +21,12 @@ CI is LeanNative's reusable `ios-app` workflow (`.github/workflows/ci.yml` calls
   three Xcode jobs once; this says so in the `lean` job in about fifteen seconds. CI runs it.
 - [ci-regtest](ci-regtest) runs io-test, backend-test, multisig-differential, card-regtest and
   segwit-regtest against a disposable regtest bitcoind (CI's `lean` job).
+- [beta-feedback](beta-feedback) reads TestFlight's screenshot feedback from App Store Connect: the photos
+  testers send, what they wrote, the build and the device. `pull` runs the workflow that holds the key
+  (`.github/workflows/beta-feedback.yml`), downloads the one sealed file it uploads and opens it under
+  `build/beta-feedback/`; `setup` makes the passphrase that seals it, once (this Mac's Keychain and the
+  repository's secret `BETA_FEEDBACK_PASSPHRASE`); `fetch`, `seal` and `open` are what those are made of, and
+  `fetch` runs on a Mac that has the key too. Testers' e-mail addresses are left out unless `--testers` asks.
 - [install-bitcoin](install-bitcoin) downloads the pinned Bitcoin Core release (31.1) from bitcoincore.org, checks
   its SHA-256 and prints its bin directory; `ci-regtest` and `ui-fixture` run against it, never a bitcoind
   found on the PATH.

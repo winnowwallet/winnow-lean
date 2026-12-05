@@ -1,0 +1,591 @@
+#!/usr/bin/env python3
+"""TestFlight's screenshot feedback: the photos testers send with "Send Beta Feedback", and what they wrote.
+
+App Store Connect has them (`GET /v1/apps/{id}/betaFeedbackScreenshotSubmissions`, API 4.0), behind the team's
+API key, which only this repository's secrets hold. So a workflow reads them (.github/workflows/beta-feedback.yml),
+and since the repository is public, and a run's artifacts with it, what the run uploads is one sealed file that
+only the passphrase opens.
+
+  scripts/beta-feedback pull [--days N] [--build N] [--testers] [--out DIR]
+        starts the workflow, waits for it, downloads the sealed file and opens it into
+        build/beta-feedback/<time>/ (index.md, feedback.json, the photos). Needs `gh` and the passphrase.
+  scripts/beta-feedback setup [--rotate]
+        once: makes the passphrase, keeps it in this Mac's Keychain and sets it as the repository's secret
+        BETA_FEEDBACK_PASSPHRASE. It is never printed.
+
+  scripts/beta-feedback fetch --out DIR [--days N] [--build N] [--limit N] [--testers]
+        what the workflow runs: reads App Store Connect (ASC_KEY_ID, ASC_ISSUER_ID, ASC_KEY_PATH, APP_BUNDLE_ID;
+        as LeanNative's `leannative-release` names them, so a Mac that has the key can run it too).
+  scripts/beta-feedback seal DIR FILE      DIR as one file, encrypted under BETA_FEEDBACK_PASSPHRASE
+  scripts/beta-feedback open FILE DIR      and back
+
+What is written about a submission is what helps with a bug: when, the build, the device, the system, the
+comment and the photos. A tester's e-mail address is left out unless `--testers` asks for it. Nothing a tester
+wrote or sent is printed: `fetch` says how many it found and of what dates, since a workflow's log is public too.
+
+The token is an ES256 JWT, signed by `openssl dgst` (as LeanNative's `Jwt.lean` does). It is sent to the API's
+own host only: a `next` link that names another host is refused, and no request follows a redirect. A photo's
+URL is Apple's, already signed: it is fetched with no token. The sealed file is AES-256-CBC by `openssl enc`
+with a PBKDF2 key, then an HMAC-SHA256 over all of it under a second key from the same passphrase, checked
+before anything is decrypted. Python's standard library and openssl; nothing to install.
+"""
+import argparse
+import base64
+import datetime
+import hashlib
+import hmac
+import io
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+ROOT = Path(__file__).resolve().parent.parent
+API = 'https://api.appstoreconnect.apple.com/v1'
+BUNDLE_ID = 'com.btcswift.app'
+WORKFLOW = 'beta-feedback.yml'
+ARTIFACT = 'beta-feedback'
+SEALED_NAME = 'beta-feedback.sealed'
+PASSPHRASE_ENV = 'BETA_FEEDBACK_PASSPHRASE'
+KEYCHAIN_SERVICE = 'winnow-beta-feedback'
+
+# what is asked of a submission; `email` only when testers are asked for
+FIELDS = ['createdDate', 'comment', 'deviceModel', 'osVersion', 'locale', 'timeZone', 'appPlatform',
+          'screenWidthInPoints', 'screenHeightInPoints', 'screenshots', 'build']
+PAGE = 50
+MAX_PHOTO_BYTES = 40 * 1024 * 1024
+MAX_PHOTOS = 400
+MAX_SEALED_BYTES = 2 * 1024 * 1024 * 1024
+
+MAGIC = b'winnow-beta-feedback-1\n'
+ITERATIONS = 200_000
+MEMBER_NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]*(/[A-Za-z0-9][A-Za-z0-9._-]*)*\Z')
+
+
+class Refused(Exception):
+    """What went wrong, in words for the person; never a token, a passphrase or what a tester sent."""
+
+
+def say(text):
+    print(f'beta-feedback: {text}', flush=True)
+
+
+# ---- the token ------------------------------------------------------------------------------------------------
+
+def b64url(data):
+    return base64.urlsafe_b64encode(data).rstrip(b'=').decode()
+
+
+def der_to_raw(der):
+    """An ECDSA-Sig-Value (SEQUENCE { r INTEGER, s INTEGER }) as r ‖ s, 32 bytes each (RFC 7518 §3.4)."""
+    def length(i):
+        n = der[i]
+        if n < 0x80:
+            return n, i + 1
+        k = n & 0x7f
+        return int.from_bytes(der[i + 1:i + 1 + k], 'big'), i + 1 + k
+    try:
+        if der[0] != 0x30:
+            raise Refused('openssl\'s signature is not a DER sequence')
+        _, i = length(1)
+        out = b''
+        for _ in range(2):
+            if der[i] != 0x02:
+                raise Refused('openssl\'s signature is not two DER integers')
+            n, j = length(i + 1)
+            if j + n > len(der):
+                raise Refused('openssl\'s signature is truncated')
+            value = der[j:j + n].lstrip(b'\0')
+            if len(value) > 32:
+                raise Refused('openssl\'s signature is not a P-256 one')
+            out += value.rjust(32, b'\0')
+            i = j + n
+        return out
+    except IndexError:
+        raise Refused('openssl\'s signature is truncated') from None
+
+
+def mint(key_path, key_id, issuer, now=None):
+    """A token for the App Store Connect API: `kid` the key's id, `iss` the issuer, 20 minutes from now."""
+    now = int(time.time()) if now is None else now
+    compact = lambda o: json.dumps(o, separators=(',', ':')).encode()
+    header = {'alg': 'ES256', 'kid': key_id, 'typ': 'JWT'}
+    payload = {'iss': issuer, 'iat': now, 'exp': now + 20 * 60, 'aud': 'appstoreconnect-v1'}
+    signing = f'{b64url(compact(header))}.{b64url(compact(payload))}'
+    done = subprocess.run(['openssl', 'dgst', '-sha256', '-sign', str(key_path)], input=signing.encode(),
+                          capture_output=True)
+    if done.returncode != 0:
+        raise Refused('openssl could not sign with the App Store Connect key (ASC_KEY_PATH)')
+    return f'{signing}.{b64url(der_to_raw(done.stdout))}'
+
+
+# ---- requests -------------------------------------------------------------------------------------------------
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+OPENER = urllib.request.build_opener(NoRedirect)
+
+
+def origin(url):
+    u = urllib.parse.urlsplit(url)
+    return (u.scheme, u.hostname, u.port or {'https': 443, 'http': 80}.get(u.scheme))
+
+
+def loopback(url):
+    return urllib.parse.urlsplit(url).hostname in ('127.0.0.1', 'localhost', '::1')
+
+
+def photo_url_allowed(url, api):
+    """A photo is fetched over https; plain http only from this machine, when the API itself is (a test's)."""
+    scheme = urllib.parse.urlsplit(url).scheme
+    return scheme == 'https' or (scheme == 'http' and loopback(url) and loopback(api) and api.startswith('http://'))
+
+
+def photo_opener(api):
+    """For a photo, which carries no token: a redirect is followed, to where a photo may be fetched from."""
+    class Allowed(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            if not photo_url_allowed(newurl, api):
+                return None
+            return super().redirect_request(req, fp, code, msg, headers, newurl)
+    return urllib.request.build_opener(Allowed)
+
+
+def fetch_url(url, headers, cap, what, tries=5, pause=3.0, opener=OPENER):
+    """The body and content type of `url`; a refusal that may pass (429, 5xx, the network) is tried again."""
+    last = 'no answer'
+    for attempt in range(tries):
+        try:
+            with opener.open(urllib.request.Request(url, headers=headers), timeout=60) as answer:
+                body = answer.read(cap + 1)
+                if len(body) > cap:
+                    raise Refused(f'{what}: more than {cap} bytes')
+                return body, answer.headers.get_content_type()
+        except urllib.error.HTTPError as e:
+            with e:
+                last = f'HTTP {e.code}'
+                if e.code == 401:
+                    raise Refused(f'{what}: App Store Connect refused the key (HTTP 401): check ASC_KEY_ID, '
+                                  'ASC_ISSUER_ID and the key itself') from None
+                if e.code == 403:
+                    raise Refused(f'{what}: the key may not read this (HTTP 403)') from None
+                if e.code != 429 and e.code < 500:
+                    raise Refused(f'{what}: {last}{error_titles(e)}') from None
+        except OSError as e:
+            # the network: no answer, a name that does not resolve, a connection cut
+            last = type(e).__name__
+        if attempt + 1 < tries:
+            time.sleep(pause * (attempt + 1))
+    raise Refused(f'{what}: {last}, {tries} times')
+
+
+def error_titles(e):
+    """App Store Connect's own words for a refusal (its `errors[].title`), which name no one."""
+    try:
+        errors = json.loads(e.read(65536)).get('errors', [])
+        titles = [str(x.get('title', '')) for x in errors if isinstance(x, dict)]
+        return ': ' + '; '.join(t for t in titles if t)[:300] if any(titles) else ''
+    except Exception:
+        return ''
+
+
+class Connect:
+    """App Store Connect, as one key sees it."""
+
+    def __init__(self, key_id, issuer, key_path, api=API):
+        self.key_id, self.issuer, self.key_path, self.api = key_id, issuer, key_path, api.rstrip('/')
+        self._token, self._minted = None, 0
+        # seconds before a refused request is tried again, times the attempt
+        self.pause = 3.0
+
+    @classmethod
+    def from_env(cls, env=os.environ):
+        key_id, issuer = env.get('ASC_KEY_ID'), env.get('ASC_ISSUER_ID')
+        if not key_id or not issuer:
+            raise Refused('ASC_KEY_ID and ASC_ISSUER_ID name the App Store Connect key')
+        path = env.get('ASC_KEY_PATH') or str(Path.home() / f'.appstoreconnect/private_keys/AuthKey_{key_id}.p8')
+        if not Path(path).is_file():
+            raise Refused('there is no App Store Connect key file (ASC_KEY_PATH)')
+        return cls(key_id, issuer, path, env.get('ASC_API') or API)
+
+    def token(self):
+        if self._token is None or time.time() - self._minted > 10 * 60:
+            self._token, self._minted = mint(self.key_path, self.key_id, self.issuer), time.time()
+        return self._token
+
+    def get(self, url, what):
+        """JSON from the API. `url` is a path under it, or a whole `next` link, which must be the API's own."""
+        if url.startswith('/'):
+            url = self.api + url
+        if origin(url) != origin(self.api):
+            raise Refused(f'{what}: App Store Connect named a page on another host; the token is not sent there')
+        body, _ = fetch_url(url, {'Authorization': f'Bearer {self.token()}', 'Accept': 'application/json'},
+                            16 * 1024 * 1024, what, pause=self.pause)
+        try:
+            return json.loads(body)
+        except ValueError:
+            raise Refused(f'{what}: the answer is not JSON') from None
+
+    def app_id(self, bundle_id):
+        query = urllib.parse.urlencode({'filter[bundleId]': bundle_id, 'fields[apps]': 'bundleId', 'limit': 10})
+        for row in self.get(f'/apps?{query}', 'the app').get('data', []):
+            # the filter matches a prefix too: only the app itself
+            if row.get('attributes', {}).get('bundleId') == bundle_id:
+                return str(row['id'])
+        raise Refused(f'App Store Connect has no app {bundle_id} that this key can see')
+
+
+# ---- reading the feedback ---------------------------------------------------------------------------------------
+
+DATE = re.compile(r'(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)(?:\.\d+)?(Z|[+-]\d\d:?\d\d)?\Z')
+
+
+def parse_date(text):
+    """An ISO 8601 time as App Store Connect writes them, in UTC; none for anything else."""
+    m = DATE.match(text or '')
+    if not m:
+        return None
+    try:
+        zone = m.group(7) or 'Z'
+        offset = datetime.timedelta(0)
+        if zone != 'Z':
+            digits = zone[1:].replace(':', '')
+            offset = datetime.timedelta(hours=int(digits[:2]), minutes=int(digits[2:]))
+            if zone[0] == '-':
+                offset = -offset
+        local = datetime.datetime(*(int(m.group(i)) for i in range(1, 7)), tzinfo=datetime.timezone.utc)
+        return local - offset
+    except ValueError:
+        return None
+
+
+def extension(body, content_type):
+    """What a photo is, by its first bytes; the server's word for it only when they say nothing."""
+    if body.startswith(b'\x89PNG\r\n\x1a\n'):
+        return 'png'
+    if body.startswith(b'\xff\xd8\xff'):
+        return 'jpg'
+    if body[4:8] == b'ftyp' and body[8:12] in (b'heic', b'heix', b'mif1', b'msf1', b'heim', b'heis', b'hevc'):
+        return 'heic'
+    return {'image/png': 'png', 'image/jpeg': 'jpg', 'image/heic': 'heic', 'image/webp': 'webp',
+            'image/gif': 'gif'}.get(content_type, 'bin')
+
+
+def text_of(value, limit):
+    return value[:limit] if isinstance(value, str) else None
+
+
+def fetch(connect, out, bundle_id=BUNDLE_ID, days=14, build=None, limit=200, testers=False, now=None):
+    """The app's screenshot feedback of the last `days`, newest first, written under `out`: feedback.json,
+    index.md and each submission's photos in a directory of its own. What it found, as counts and dates."""
+    out = Path(out)
+    if out.exists() and any(out.iterdir()):
+        raise Refused(f'{out} is not empty')
+    out.mkdir(parents=True, exist_ok=True)
+    now = now or datetime.datetime.now(datetime.timezone.utc)
+    since = now - datetime.timedelta(days=days)
+    app = connect.app_id(bundle_id)
+    query = urllib.parse.urlencode({
+        'sort': '-createdDate', 'limit': PAGE, 'include': 'build', 'fields[builds]': 'version',
+        'fields[betaFeedbackScreenshotSubmissions]': ','.join(FIELDS + (['email'] if testers else []))})
+    url = f'/apps/{urllib.parse.quote(app, safe="")}/betaFeedbackScreenshotSubmissions?{query}'
+    found, photos, pages = [], 0, 0
+    photos_from = photo_opener(connect.api)
+    while url and len(found) < limit and pages < 100:
+        page = connect.get(url, 'the feedback')
+        pages += 1
+        builds = {str(x.get('id')): x.get('attributes', {}).get('version') for x in page.get('included', [])
+                  if isinstance(x, dict) and x.get('type') == 'builds'}
+        older = False
+        for row in page.get('data', []):
+            attributes = row.get('attributes') or {}
+            created = parse_date(attributes.get('createdDate'))
+            if created is None:
+                continue
+            if created < since:
+                older = True
+                break
+            build_id = (((row.get('relationships') or {}).get('build') or {}).get('data') or {}).get('id')
+            number = text_of(builds.get(str(build_id)), 40)
+            if build is not None and number != str(build):
+                continue
+            if len(found) >= limit:
+                break
+            ordinal = len(found) + 1
+            directory = f'{ordinal:02d}_{created.strftime("%Y-%m-%d_%H%M")}'
+            entry = {
+                'created': created.strftime('%Y-%m-%dT%H:%M:%SZ'), 'build': number,
+                'device': text_of(attributes.get('deviceModel'), 80), 'system': text_of(attributes.get('osVersion'), 40),
+                'platform': text_of(attributes.get('appPlatform'), 20), 'locale': text_of(attributes.get('locale'), 40),
+                'timeZone': text_of(attributes.get('timeZone'), 80),
+                'screen': [attributes.get('screenWidthInPoints'), attributes.get('screenHeightInPoints')],
+                'comment': text_of(attributes.get('comment'), 20_000), 'photos': [], 'missing': 0}
+            if testers:
+                entry['email'] = text_of(attributes.get('email'), 320)
+            for shot in attributes.get('screenshots') or []:
+                address = shot.get('url') if isinstance(shot, dict) else None
+                if not isinstance(address, str) or not photo_url_allowed(address, connect.api) or photos >= MAX_PHOTOS:
+                    entry['missing'] += 1
+                    continue
+                try:
+                    body, content_type = fetch_url(address, {'Accept': 'image/*'}, MAX_PHOTO_BYTES, 'a photo',
+                                                   tries=3, pause=connect.pause, opener=photos_from)
+                except Refused:
+                    # a link that has run out is not why the rest is lost
+                    entry['missing'] += 1
+                    continue
+                photos += 1
+                name = f'{directory}/{len(entry["photos"]) + 1}.{extension(body, content_type)}'
+                (out / directory).mkdir(exist_ok=True)
+                (out / name).write_bytes(body)
+                entry['photos'].append(name)
+            found.append(entry)
+        url = None if older else (page.get('links') or {}).get('next')
+    summary = {'app': bundle_id, 'fetched': now.strftime('%Y-%m-%dT%H:%M:%SZ'), 'days': days, 'build': build,
+               'submissions': found}
+    (out / 'feedback.json').write_text(json.dumps(summary, indent=2, ensure_ascii=False) + '\n')
+    (out / 'index.md').write_text(index(summary))
+    return {'submissions': len(found), 'photos': photos, 'missing': sum(e['missing'] for e in found),
+            'newest': found[0]['created'][:10] if found else None, 'oldest': found[-1]['created'][:10] if found else None}
+
+
+def index(summary):
+    """The feedback as one page to read: each submission's line, what was written, and its photos."""
+    lines = [f'# TestFlight screenshot feedback: {summary["app"]}', '',
+             f'{len(summary["submissions"])} in the {summary["days"]} days to {summary["fetched"]}'
+             + (f', build {summary["build"]}' if summary['build'] else '') + '.', '']
+    for n, entry in enumerate(summary['submissions'], 1):
+        what = [entry['created'].replace('T', ' ').replace('Z', ' UTC')]
+        what += [f'build {entry["build"]}'] if entry['build'] else []
+        what += [x for x in (entry['device'], entry['system'], entry.get('email')) if x]
+        lines += [f'## {n}. ' + ' · '.join(what), '']
+        if entry['comment']:
+            lines += ['> ' + line for line in entry['comment'].splitlines()] + ['']
+        lines += [f'![]({name})' for name in entry['photos']]
+        if entry['missing']:
+            lines += [f'({entry["missing"]} photo{"" if entry["missing"] == 1 else "s"} could not be fetched.)']
+        lines += ['']
+    return '\n'.join(lines)
+
+
+# ---- the sealed file ------------------------------------------------------------------------------------------
+
+def mac_key(passphrase, salt):
+    return hashlib.pbkdf2_hmac('sha256', passphrase.encode(), b'winnow-beta-feedback-mac' + salt, ITERATIONS, 32)
+
+
+def cipher(passphrase, data, decrypt):
+    """AES-256-CBC by openssl, its key from the passphrase by PBKDF2; the passphrase goes by the environment."""
+    done = subprocess.run(
+        ['openssl', 'enc', '-aes-256-cbc', '-pbkdf2', '-iter', str(ITERATIONS), '-md', 'sha256', '-salt',
+         '-pass', f'env:{PASSPHRASE_ENV}'] + (['-d'] if decrypt else []),
+        input=data, capture_output=True, env={**os.environ, PASSPHRASE_ENV: passphrase})
+    if done.returncode != 0:
+        raise Refused('openssl could not ' + ('open' if decrypt else 'seal') + ' the file')
+    return done.stdout
+
+
+def seal(directory, passphrase):
+    """Every file under `directory`, as one sealed file's bytes."""
+    directory = Path(directory)
+    if len(passphrase) < 20:
+        raise Refused(f'{PASSPHRASE_ENV} is too short to keep anything')
+    packed = io.BytesIO()
+    with tarfile.open(fileobj=packed, mode='w:gz') as tar:
+        for path in sorted(p for p in directory.rglob('*') if p.is_file()):
+            name = path.relative_to(directory).as_posix()
+            if not MEMBER_NAME.match(name):
+                raise Refused(f'a file\'s name is not one the sealed file takes: {name!r}')
+            info = tarfile.TarInfo(name)
+            info.size, info.mode, info.mtime = path.stat().st_size, 0o644, int(path.stat().st_mtime)
+            with open(path, 'rb') as f:
+                tar.addfile(info, f)
+    salt = secrets.token_bytes(16)
+    body = MAGIC + salt + cipher(passphrase, packed.getvalue(), decrypt=False)
+    return body + hmac.new(mac_key(passphrase, salt), body, hashlib.sha256).digest()
+
+
+def open_sealed(sealed, passphrase, directory):
+    """A sealed file's files written under `directory`; how many. Nothing is decrypted, and nothing written,
+    unless the file is whole and this passphrase's."""
+    directory = Path(directory)
+    if not sealed.startswith(MAGIC) or len(sealed) < len(MAGIC) + 16 + 32:
+        raise Refused('that is not a sealed feedback file')
+    body, tag = sealed[:-32], sealed[-32:]
+    salt = body[len(MAGIC):len(MAGIC) + 16]
+    if not hmac.compare_digest(tag, hmac.new(mac_key(passphrase, salt), body, hashlib.sha256).digest()):
+        raise Refused('the sealed file does not open with this passphrase, or was changed')
+    packed = cipher(passphrase, body[len(MAGIC) + 16:], decrypt=True)
+    if directory.exists() and any(directory.iterdir()):
+        raise Refused(f'{directory} is not empty')
+    written = 0
+    with tarfile.open(fileobj=io.BytesIO(packed), mode='r:gz') as tar:
+        members = tar.getmembers()
+        for member in members:
+            if not member.isfile() or not MEMBER_NAME.match(member.name) or '..' in member.name.split('/'):
+                raise Refused('the sealed file holds something that is not a plain file of its own')
+        for member in members:
+            target = directory / member.name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(tar.extractfile(member).read())
+            written += 1
+    return written
+
+
+# ---- the passphrase, and the workflow from here -----------------------------------------------------------------
+
+def keychain_read():
+    if sys.platform != 'darwin':
+        return None
+    done = subprocess.run(['security', 'find-generic-password', '-s', KEYCHAIN_SERVICE, '-a', PASSPHRASE_ENV, '-w'],
+                          capture_output=True, text=True)
+    return done.stdout.strip() if done.returncode == 0 and done.stdout.strip() else None
+
+
+def keychain_write(passphrase, keychain=None):
+    """Kept by `security`'s own prompt-less mode, read from its input: the passphrase is in no command line."""
+    command = f'add-generic-password -U -s {KEYCHAIN_SERVICE} -a {PASSPHRASE_ENV} -w {passphrase}'
+    done = subprocess.run(['security', '-i'], input=command + (f' {keychain}' if keychain else '') + '\n',
+                          capture_output=True, text=True)
+    return done.returncode == 0
+
+
+def passphrase_here():
+    found = os.environ.get(PASSPHRASE_ENV) or keychain_read()
+    if not found:
+        raise Refused(f'no passphrase: run `scripts/beta-feedback setup` once, or set {PASSPHRASE_ENV}')
+    return found
+
+
+def gh(arguments, text_in=None, capture=True):
+    try:
+        done = subprocess.run(['gh'] + arguments, input=text_in, capture_output=capture, text=True, cwd=ROOT)
+    except FileNotFoundError:
+        raise Refused('this needs GitHub\'s `gh`') from None
+    if done.returncode != 0:
+        raise Refused(f'gh {arguments[0]} {arguments[1] if len(arguments) > 1 else ""} failed'
+                      + (f': {done.stderr.strip()[:300]}' if capture and done.stderr else ''))
+    return done.stdout if capture else ''
+
+
+def setup(rotate=False):
+    if sys.platform != 'darwin':
+        raise Refused(f'setup keeps the passphrase in a Mac\'s Keychain; elsewhere, choose one, set {PASSPHRASE_ENV} '
+                      f'and run `gh secret set {PASSPHRASE_ENV}`')
+    passphrase = None if rotate else keychain_read()
+    if passphrase is None:
+        passphrase = secrets.token_hex(32)
+        if not keychain_write(passphrase) or keychain_read() != passphrase:
+            raise Refused('the Keychain did not keep the passphrase')
+        say('a new passphrase is in this Mac\'s Keychain (' + KEYCHAIN_SERVICE + ')')
+    else:
+        say('this Mac\'s Keychain has the passphrase already')
+    gh(['secret', 'set', PASSPHRASE_ENV], text_in=passphrase)
+    say(f'and it is the repository\'s secret {PASSPHRASE_ENV}. A file sealed under an older one no longer opens.')
+
+
+def pull(days, build, testers, out, ref=None):
+    passphrase = passphrase_here()
+    began = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=15)
+    fields = ['-f', f'days={days}', '-f', f'testers={"true" if testers else "false"}']
+    fields += ['-f', f'build={build}'] if build is not None else []
+    gh(['workflow', 'run', WORKFLOW] + fields + (['--ref', ref] if ref else []))
+    run = None
+    for _ in range(40):
+        time.sleep(3)
+        listed = json.loads(gh(['run', 'list', '--workflow', WORKFLOW, '--event', 'workflow_dispatch', '--limit', '10',
+                                '--json', 'databaseId,createdAt']))
+        fresh = [r for r in listed if (parse_date(r.get('createdAt')) or began) > began]
+        if fresh:
+            run = str(max(fresh, key=lambda r: r['createdAt'])['databaseId'])
+            break
+    if run is None:
+        raise Refused('the workflow did not start; is .github/workflows/beta-feedback.yml on the default branch?')
+    say(f'run {run} started')
+    gh(['run', 'watch', run, '--exit-status', '--interval', '5'], capture=False)
+    with tempfile.TemporaryDirectory() as tmp:
+        gh(['run', 'download', run, '-n', ARTIFACT, '-D', tmp])
+        sealed = (Path(tmp) / SEALED_NAME).read_bytes()
+    out = Path(out) if out else ROOT / 'build' / 'beta-feedback' / began.strftime('%Y-%m-%d_%H%M%S')
+    written = open_sealed(sealed, passphrase, out)
+    say(f'{written} files in {out}; index.md is the page to read')
+    return out
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog='beta-feedback', description='TestFlight screenshot feedback.')
+    commands = parser.add_subparsers(dest='command', required=True)
+
+    def window(p):
+        p.add_argument('--days', type=int, default=14, help='how far back to read (default 14)')
+        p.add_argument('--build', type=int, help='only this build number')
+        p.add_argument('--testers', action='store_true', help='keep each tester\'s e-mail address')
+
+    p = commands.add_parser('pull', help='run the workflow, download and open what it found')
+    window(p)
+    p.add_argument('--out', help='where to open it (default build/beta-feedback/<time>)')
+    p.add_argument('--ref', help='the branch whose workflow runs (default: the default branch)')
+    p = commands.add_parser('setup', help='make the passphrase: this Mac\'s Keychain and the repository\'s secret')
+    p.add_argument('--rotate', action='store_true', help='a new passphrase even if there is one')
+    p = commands.add_parser('fetch', help='read App Store Connect (what the workflow runs)')
+    window(p)
+    p.add_argument('--out', required=True)
+    p.add_argument('--limit', type=int, default=200, help='at most this many submissions (default 200)')
+    p = commands.add_parser('seal', help='a directory as one encrypted file')
+    p.add_argument('directory')
+    p.add_argument('file')
+    p = commands.add_parser('open', help='a sealed file\'s files')
+    p.add_argument('file')
+    p.add_argument('directory')
+    args = parser.parse_args(argv)
+    try:
+        if args.command in ('pull', 'fetch') and not (1 <= args.days <= 365):
+            raise Refused('--days is from 1 to 365')
+        if args.command == 'pull':
+            pull(args.days, args.build, args.testers, args.out, args.ref)
+        elif args.command == 'setup':
+            setup(args.rotate)
+        elif args.command == 'fetch':
+            if not (1 <= args.limit <= 1000):
+                raise Refused('--limit is from 1 to 1000')
+            found = fetch(Connect.from_env(), args.out, os.environ.get('APP_BUNDLE_ID') or BUNDLE_ID, args.days,
+                          args.build, args.limit, args.testers)
+            dates = f', from {found["oldest"]} to {found["newest"]}' if found['submissions'] else ''
+            missing = f' ({found["missing"]} more could not be fetched)' if found['missing'] else ''
+            say(f'{found["submissions"]} submissions with {found["photos"]} photos{missing}{dates}')
+        elif args.command == 'seal':
+            passphrase = os.environ.get(PASSPHRASE_ENV)
+            if not passphrase:
+                raise Refused(f'{PASSPHRASE_ENV} is not set')
+            sealed = seal(args.directory, passphrase)
+            Path(args.file).write_bytes(sealed)
+            say(f'sealed: {len(sealed)} bytes')
+        elif args.command == 'open':
+            sealed = Path(args.file)
+            if sealed.stat().st_size > MAX_SEALED_BYTES:
+                raise Refused('that file is too large to be one of these')
+            say(f'{open_sealed(sealed.read_bytes(), passphrase_here(), args.directory)} files in {args.directory}')
+    except Refused as e:
+        print(f'beta-feedback: {e}', file=sys.stderr)
+        return 1
+    except OSError as e:
+        # a file that is not there, a directory that cannot be written
+        print(f'beta-feedback: {e.strerror or type(e).__name__}' + (f': {e.filename}' if e.filename else ''), file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
