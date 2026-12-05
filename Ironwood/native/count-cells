@@ -1,0 +1,49 @@
+#!/bin/sh
+# Counts the cells the compiled curve code allocates, by the function that allocates them, over one run of
+# zcash-bench: the benchmark is built as usual, PastaBench/Curve.c is compiled again with a counter on every
+# lean_alloc_ctor in it, and the counts are printed when the run ends. This is how the mixed addition was found
+# to allocate three cells a call while every operation looked able to work in place (see Curve.lean's header).
+#
+#   native/count-cells --quick
+set -eu
+cd "$(dirname "$0")/.."
+PKG="$(pwd -P)"
+LEAN="$(lean --print-prefix)"
+OUT="$PKG/.lake/build/count"
+lake build zcash-bench
+mkdir -p "$OUT"
+cat > "$OUT/count.h" <<'COUNT_H'
+#include <lean/lean.h>
+void pasta_count(const char *fn);
+#define lean_alloc_ctor(tag, objs, scalars) (pasta_count(__func__), lean_alloc_ctor(tag, objs, scalars))
+COUNT_H
+cat > "$OUT/count.c" <<'COUNT_C'
+int dprintf(int, const char *, ...);
+static const char *names[512];
+static unsigned long long counts[512];
+static int used = 0;
+static volatile int lock = 0;
+void pasta_count(const char *fn) {
+  while (__sync_lock_test_and_set(&lock, 1)) {}
+  int i = 0;
+  for (; i < used; i++) if (names[i] == fn) break;
+  if (i == used && used < 512) names[used++] = fn;
+  if (i < 512) counts[i]++;
+  __sync_lock_release(&lock);
+}
+__attribute__((destructor)) static void report(void) {
+  unsigned long long total = 0;
+  for (int i = 0; i < used; i++) total += counts[i];
+  dprintf(2, "cells allocated by the curve code: %llu\n", total);
+  for (int i = 0; i < used; i++) if (counts[i] * 200 >= total) dprintf(2, "  %10llu  %s\n", counts[i], names[i]);
+}
+COUNT_C
+"$LEAN/bin/clang" -c -o "$OUT/count.o" "$OUT/count.c" -O2
+"$LEAN/bin/clang" -c -o "$OUT/Curve.o" "$PKG/.lake/build/ir/PastaBench/Curve.c" -include "$OUT/count.h" \
+  -I "$LEAN/include" --sysroot "$LEAN" -nostdinc -isystem "$LEAN/include/clang" \
+  -ffp-contract=off -fdata-sections -ffunction-sections -fvisibility=hidden -O3 -DNDEBUG -DLEAN_EXPORTING
+CURVE="$PKG/.lake/build/ir/PastaBench/Curve.c.o.export"
+grep -q -F "$CURVE" "$PKG/.lake/build/bin/zcash-bench.rsp" || { echo "count-cells: the link line does not name $CURVE" >&2; exit 1; }
+sed "s#$CURVE#$OUT/Curve.o#" "$PKG/.lake/build/bin/zcash-bench.rsp" > "$OUT/link.rsp"
+MACOSX_DEPLOYMENT_TARGET=99.0 "$LEAN/bin/clang" -o "$OUT/zcash-bench-counted" "@$OUT/link.rsp" "$OUT/count.o"
+exec "$OUT/zcash-bench-counted" "$@"

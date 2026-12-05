@@ -13,7 +13,7 @@ arithmetic under them costs once compiled, on whatever device runs it.
 | `PastaCt/Word.lean` | Word arithmetic that does the same work whatever the numbers are: `Lean/SecpCt/Word.lean`, copied so this package stands alone, with little-endian reads and writes added. |
 | `PastaBench/` | Candidate arithmetic, none of it proved and none of it used by the wallet: both Pasta fields in Montgomery form in four layouts (`Field.lean`), Vesta with a bucket-method multi-scalar multiplication and a constant-time ladder (`Curve.lean`), a radix-2 FFT (`Fft.lean`), and the benchmark (`Run.lean`). |
 | `ZcashBench.lean` | `zcash-bench`: the checks, then the timings; `--quick` shortens the timings. |
-| `native/`, `PastaBench/Native.lean`, `ZcashBenchNative.lean` | The same routines in C, each held to its Lean counterpart and then timed: `native/build && .lake/build/bin/zcash-bench-native`. For the comparison only; nothing imports it, and no build of the app meets the C. |
+| `native/`, `PastaBench/Native.lean`, `ZcashBenchNative.lean` | The same routines in C, each held to its Lean counterpart and then timed: `native/build && .lake/build/bin/zcash-bench-native`. For the comparison only; nothing imports it, and no build of the app meets the C. `native/count-cells` runs the benchmark with a count of the cells its curve code allocates, by function. |
 | `scripts/pasta-constants` | Every constant the Lean states, derived with the Python standard library and none of the Lean code. |
 
 The multiplication the curve and the FFT use is on the processor's widening multiply. Lean has no operation
