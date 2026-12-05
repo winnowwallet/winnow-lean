@@ -2,7 +2,7 @@
 # ../Lean and using its plumbing (wire reading, framing, sockets, keys) without changing it. A package of its
 # own so that ../Lean keeps no dependencies and knows nothing of this one.
 name = "zcash"
-defaultTargets = ["WinnowZcash", "zcash-test"]
+defaultTargets = ["WinnowZcash", "zcash-test", "zcash-io-test"]
 
 [[require]]
 name = "winnow"
@@ -16,6 +16,16 @@ name = "WinnowZcash"
 [[lean_exe]]
 name = "zcash-test"
 root = "ZcashTest"
+
+# What the connection tests are made to: a fake peer that can be told to misbehave. Test code only.
+[[lean_lib]]
+name = "ZcashTestKit"
+
+# One peer connection over real sockets on this machine, against fake peers: the handshake, each peer refused,
+# questions and answers, blocks collected, the bounds, the keepalive. No network beyond the loopback interface.
+[[lean_exe]]
+name = "zcash-io-test"
+root = "ZcashIoTest"
 
 # A handshake and one request with a real Zcash node, by hand: `zcash-live-check [host[:port]] [testnet]`.
 # It reads; it sends nothing but the version exchange and a request for headers. Not part of CI.

@@ -66,6 +66,7 @@ jobs:
         Lean .lake/build/bin/fuzz --iterations 10000 --seed "0x${GITHUB_SHA:0:16}"
         Ironwood .lake/build/bin/zcash-bench --quick
         Zcash .lake/build/bin/zcash-test
+        Zcash .lake/build/bin/zcash-io-test
         LeanApp .lake/build/bin/records-test
         LeanApp .lake/build/bin/multisig-app-test
         LeanApp .lake/build/bin/ledger-transport-test

@@ -148,9 +148,12 @@ device means that device alone can sign for both.
   scanner will rest on (`zcash-bench`), which the app runs from Settings → About → Zcash speed test. Nothing in
   the wallet uses it ([Ironwood/README.md](Ironwood/README.md)).
 - `Zcash/`: a Lake package of its own for Zcash's chain and wallet, beside the Bitcoin wallet and using its
-  plumbing (wire reading, framing, sockets) without changing it. So far: the networks' parameters and the peer
-  protocol's messages (`WinnowZcash/`), their tests (`zcash-test`), and `zcash-live-check`, which does a
-  handshake and one request with a real node by hand. Nothing in the app uses it yet.
+  plumbing (wire reading, framing, sockets) without changing it. So far: the networks' parameters, the peer
+  protocol's messages and one peer connection (`WinnowZcash/`; the connection, `WinnowZcash/IO/Transport.lean`,
+  is the Bitcoin wallet's copied and made Zcash's), their tests (`zcash-test`, and `zcash-io-test` against fake
+  peers on this machine), `zcash-live-check`, which does a handshake and one request with a real node by hand,
+  and `zcash-dial`, which the [Zcash census](https://github.com/winnowwallet/zcash-census) runs daily to find
+  which nodes have room. Nothing in the app uses it yet.
 - `LeanApp/`: the app: `WinnowApp/` holds the model, update, views and commands (Elm-style, LeanNative),
   `WinnowApp/Real/` the backend, `WinnowApp/E2E.lean` the Debug-only test mode, `WinnowApp/Project.lean`
   the app's manifest: LeanNative generates the Xcode project from it (`lake exe ios-project` writes the XcodeGen
@@ -290,7 +293,7 @@ goes. Every run is the same, full run:
 
 | job | what |
 |---|---|
-| `lean` | builds `Lean/` and `LeanApp/` (every proof) and the test executables, imports the census list, then runs at the same time: `scripts/check-core`, `scripts/secp-vectors --check`, census-check on that list, the scripts' tests, multisig-test, ledger-test, silent-payment-test, card-keys-test, crypto-test, segwit-test, secpct-test, pqsb-test, fuzz, `zcash-bench --quick`, zcash-test, records-test, multisig-app-test, ledger-transport-test, cloud-backup-test, device-sync-test, and `scripts/ci-regtest`'s six suites as six lines, each against its own disposable regtest bitcoind: io-test, backend-test, multisig-differential (9 cases, six of them nested), card-regtest, segwit-regtest and pqsb-regtest; and every journey headless, the twenty (LeanNative's `wire-journey`), with `coverage.json` among the evidence |
+| `lean` | builds `Lean/` and `LeanApp/` (every proof) and the test executables, imports the census list, then runs at the same time: `scripts/check-core`, `scripts/secp-vectors --check`, census-check on that list, the scripts' tests, multisig-test, ledger-test, silent-payment-test, card-keys-test, crypto-test, segwit-test, secpct-test, pqsb-test, fuzz, `zcash-bench --quick`, zcash-test, zcash-io-test, records-test, multisig-app-test, ledger-transport-test, cloud-backup-test, device-sync-test, and `scripts/ci-regtest`'s six suites as six lines, each against its own disposable regtest bitcoind: io-test, backend-test, multisig-differential (9 cases, six of them nested), card-regtest, segwit-regtest and pqsb-regtest; and every journey headless, the twenty (LeanNative's `wire-journey`), with `coverage.json` among the evidence |
 | `app` (three at once) | the same build and census import; Debug for the simulator, checked for Swift; eighteen of the journeys split across the three, six each (`ui-journey-shards`; `scripts/ui-fixture` as the hooks); the three that fail on purpose, `torOnly`, `peerFailures`, `reorgBackToPending` and the three control journeys run headless only |
 | `media` | once both parts pass, the website's media from their evidence (LeanNative's `journey-media`: one video, the journeys in order) |
 | `release` | the same build and census import; Debug and Release for the simulator and Release for devices, each checked for Swift, and that Release ignores test mode (LeanNative's `test-mode-env`) |
