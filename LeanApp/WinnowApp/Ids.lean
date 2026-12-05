@@ -34,6 +34,7 @@ def startLockMoveButton : String := "startLockMoveButton"
 def cancelLockMoveButton : String := "cancelLockMoveButton"
 def lockTried : String := "lockTried"
 def lockFailure : String := "lockFailure"
+def lockChecking : String := "lockChecking"
 def lockSpendTxid : String := "lockSpendTxid"
 def announceLockButton : String := "announceLockButton"
 /-- A lock's row in the list. -/

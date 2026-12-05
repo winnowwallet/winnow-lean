@@ -17,7 +17,7 @@ backup's record meets the phone's own, keeps the phone's.
 
 The phases:
 
-    checking          not yet looked for on the chain from the wallet's first block: its address is not shown
+    checking          not yet looked for through the chain's last block: its address is not shown
     fresh             looked for and never paid: the address may be shown, once
     funded            paid, and this device may spend it: it made the payment itself, or the person took it over
     inherited         paid, by a payment this device did not make (another device, a restored backup, another
@@ -48,6 +48,15 @@ def Phase.rawValue : Phase → String
   | .signed => "signed" | .spent => "spent" | .spentElsewhere => "spentElsewhere"
 
 def Phase.all : List Phase := [.checking, .fresh, .funded, .inherited, .signed, .spent, .spentElsewhere]
+
+/-- The first block a lock of a wallet's could be in. A lock's script is made of numbers this code derives
+from the wallet's key under names of its own (`Winnow/Pqsb/…`), so no lock was paid before the code was
+written: these are blocks of 29 November 2026, days before PQSB was published (2026-12-04) and before any of
+this was. Looking for a lock from its wallet's first block needs nothing below them, however old the wallet. -/
+def firstBlock : Tx.BitcoinNetwork → UInt32
+  | .mainnet => 978_000
+  | .signet => 333_000
+  | .regtest => 0
 
 /-- A payment to the lock that a block has. -/
 structure Deposit where
@@ -115,8 +124,9 @@ def paidPhase (r : PqsbLockRecord) : Phase := if r.mine then .funded else .inher
 
 /-! ## What changes a record -/
 
-/-- The lock was looked for through block `through`; `complete` when that is from the wallet's first block
-to the scan's last. A lock being checked then becomes fresh, or paid if a payment was found on the way. -/
+/-- The lock was looked for through block `through`; `complete` when that is from the first block it could
+be in (`firstBlock`, or the wallet's own if that is later) to the chain's last. A lock being checked then
+becomes fresh, or paid if a payment was found on the way. -/
 def scanned (r : PqsbLockRecord) (through : UInt32) (complete : Bool) : PqsbLockRecord :=
   let r := { r with scannedThrough := some (max through (r.scannedThrough.getD 0)) }
   if complete && r.phase == .checking then

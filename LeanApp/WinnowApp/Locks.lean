@@ -213,8 +213,8 @@ def lockSections (m : Model) (id : String) : List H :=
         , .labeled "This wallet receives" (satsText l.receives) ]
     let state : List H := match l.phase with
       | .checking =>
-        [.section "" "Winnow looks through the chain for this lock from the wallet's first block, in case the same lock was made and used on another device. Its address is shown when that is done."
-           [.progress "Looking through the chain…"]]
+        [.section "" "Winnow looks through the chain for this lock, in case the same lock was made and used on another device. Its address is shown when that is done."
+           [.identified Ids.lockChecking (.progress (if l.checkNote.isEmpty then "Looking through the chain…" else l.checkNote))]]
       | .fresh =>
         [.section "Pay this lock" s!"Pay it once, at least {satsText l.minimumAmount}, from this wallet: Winnow then knows the payment as its own. Nothing else should ever pay this address."
            [ .qr l.address, literalRow m s!"lock.address.{l.id}" l.address Ids.lockAddress

@@ -150,7 +150,7 @@ restore) is therefore exactly wrong for a lock. The rules the code enforces:
 
 | phase | what it means | what can be done |
 |---|---|---|
-| checking | made, and being looked for on the chain from the wallet's first block | wait: its address is not shown |
+| checking | made, and being looked for on the chain | wait: its address is not shown; the page says how far the look has got, or what it waits for |
 | fresh | looked for and never paid | pay it once, from this wallet |
 | funded | paid, and this device's to spend | review the move, then search |
 | inherited | paid by a payment this device did not make | take it over, after a warning |
@@ -163,15 +163,31 @@ A reorganisation takes back what its blocks showed: a spent lock is signed again
 A signed lock stays signed whatever happens to the blocks.
 
 **Looking before showing.** The same phrase gives the same lock on another device. So a new lock's address
-is shown only after the chain has been looked through for its script from the wallet's first block, and
-"Look for locks made elsewhere" watches the scripts of the next five indexes at every level.
+is shown only after the chain has been looked through for its script, to its last block, and "Look for locks
+made elsewhere" watches the scripts of the next five indexes at every level. The look begins at the wallet's
+first block, or at the first block any lock of Winnow's could be in if that is later (`PqsbLock.firstBlock`:
+a block of 29 November 2026 on each network, days before PQSB was published and before this code was
+written). A lock's script is made of numbers this code derives under names of its own, so nothing paid one
+before; an old wallet is not looked through from its beginning for a script that could not be there.
 
 **Scanning.** Locks ride on the hooks the scan already has for multisig accounts
 (`LeanApp/WinnowApp/Real/Pqsb.lean`): their scripts are watched with the accounts', and a matched block is
 read for payments to a lock and for the spend of its coin. Each lock also keeps how far it has been looked
-for, and a lock that is behind (new, restored, or of a wallet that was not the open one) is brought up by a
-range scan of its own before a pass. A head start from another device, which moves a wallet past blocks
-without scanning them, is refused while the wallet has a lock.
+for, and a lock that is behind (new, restored, or of a wallet that was not the open one) is brought up by
+range scans of its own, before a pass and again when the pass has scanned. A lock is fresh only once it has
+been looked for through the chain's last block: while the wallet still has blocks to scan, one of them may
+pay it. A head start from another device, which moves a wallet past blocks without scanning them, is refused
+while the wallet has a lock.
+
+A range scan checks what a peer tells it against a filter checkpoint, which the chain has at every thousandth
+block, and refuses a range that holds none. Near the tip most ranges hold none: a new wallet's first block is
+a few hundred below the tip. 0.9.34 asked for exactly that range and was refused at every pass, so a new lock
+sat on "Looking through the chain" until the chain grew past the next thousand, up to a week; the tests did
+not see it, because a chain under a thousand blocks, as every regtest chain here was, is exempt from the
+rule. The scanner now begins such a range at the checkpoint below it and gives the caller only the blocks it
+asked for (`RangeScan.run`; the scanner is the one multisig accounts arriving from another device and a
+wallet joining the scan use, which were refused the same way), and takes a range wider than one scan may be
+in pieces. `backend-test --locks-tall` is the case on a chain past block 1,000.
 
 ## The search
 
@@ -267,7 +283,7 @@ Not established:
 
 All on 2026-12-04, on the branch `pqsb/locks`.
 
-- `pqsb-test`: 330 checks. The lock's numbers; script numbers; the interpreter on small scripts and its
+- `pqsb-test`: 332 checks. The lock's numbers; script numbers; the interpreter on small scripts and its
   refusals; the two mainnet spends; the count of arrangements against all 362,880 orders tried one by one;
   key generation and its refusals; the distance test, the witness items and the script's four checks on 600
   cases; the independent vectors (five locks, six spends, one of level 72 found after 8,535,790 tries); the
@@ -282,6 +298,13 @@ All on 2026-12-04, on the branch `pqsb/locks`.
   back; a lock paid by another wallet, taken over and moved out; a phone restored from an older backup
   finding the locks; a phone restored from a newer one receiving a signed lock; a lock file that no longer
   verifies; the lock file after the wallet is deleted.
+- `backend-test` (`tallLocksFlow`, `backend-test --locks-tall`): 7 checks on a chain of 1,650 blocks, where a
+  range scan needs a filter checkpoint: a new lock looked for and found unused with no checkpoint between the
+  wallet's first block and the tip; the lock found paid by an app opened again a block later; a second lock
+  looked for then; no look refused. Before the fix the first of these waited out its minute.
+- `io-test`: where a range scan begins and ends (`RangeScan.anchoredFrom`, `RangeScan.run`), on fixed cases,
+  each held to the rule it is there to satisfy, and a range that is refused as asked scanned to its end from
+  the checkpoint below, against the node.
 - `records-test`: the two screens over the model alone (`lockScreens`: what each phase shows and offers, the
   command each tap asks for, what the answers do), and a failure routed to them.
 - The journey `quantumSafeLock`: a level 64 lock made, a payment too small refused, the lock paid, its spend's
@@ -291,7 +314,8 @@ All on 2026-12-04, on the branch `pqsb/locks`.
   the journeys CI runs in simulators, whose recordings become the website's video.
 - Proofs: fifteen theorems restated in `Winnow/Proofs/Gate.lean`.
 - The iOS app builds for the simulator, and the screens were looked at there in the journey's screenshots.
-  No phone has run it.
+- A phone: 0.9.34 (build 42) on TestFlight, Signet. A level 80 lock was made and stayed on "Looking through
+  the chain": the range scan above. No lock has been paid or moved out on a phone yet.
 
 ## Open
 

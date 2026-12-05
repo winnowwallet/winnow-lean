@@ -642,12 +642,17 @@ private def finishOpenWork (ctx : SyncPassCtx) (multisigScripts : Array ByteArra
   if let some low := lowest then
     if scanned > low then
       let again := if owed.isSome then nowScripts else fresh
+      -- (blocks below `low` are read only to anchor the run: `RangeScan.run`)
       let applyAccounts : BlockMatch → NetM Unit := fun m => do
+        if m.height < low then return
         for discarded in ← (ctx.env.hooks.multisigApply m ctx.net : IO _) do b.cancel discarded
+      -- a pass's own blocks seldom hold a filter checkpoint, and a range that holds none is refused as asked:
+      -- it is begun at the checkpoint below
+      let (begin, last) := RangeScan.run low (scanned - 1) (← ctx.s.chain.startHeight) (← ctx.s.chain.height) arrivingScanLimits.maxBlocks
       -- what a run does not finish is owed from where it got, not from where it began: a range longer than
       -- one run can take (a slow link, a long pass) is otherwise begun again at every pass, and never done
-      let (done, owedFrom) ← match ← (ctx.f.scanRange low (scanned - 1) again (limits := arrivingScanLimits) (onMatch := applyAccounts) (stopAtCaps := true)).attempt with
-        | .ok outcome => pure (outcome.isComplete, (outcome.scannedThrough.map (· + 1)).getD low)
+      let (done, owedFrom) ← match ← (ctx.f.scanRange begin last again (limits := arrivingScanLimits) (onMatch := applyAccounts) (stopAtCaps := true)).attempt with
+        | .ok outcome => pure (outcome.isComplete && last == scanned - 1, (outcome.scannedThrough.map (· + 1)).getD low)
         | .error e =>
           ctx.env.journal "multisig.rescanWaiting" [("from", toString low), ("error", e.name)]
           pure (false, low)
@@ -672,11 +677,19 @@ private def collectScripts (joined : Array PassWallet) : NetM (Array ByteArray) 
         scripts := scripts.push x
   return scripts
 
-/-- Range scanner wired to this pass's filter sync. -/
+/-- Range scanner wired to this pass's filter sync. What is asked for is scanned as a run a range scan takes
+(`RangeScan.run`): a range with no filter checkpoint in it is begun at the checkpoint below, and one wider
+than a range may be is begun and left unfinished. Asked for as they stand, the first is refused until the
+chain grows past the next thousand, and the second for good; and by the tip most ranges are the first: the
+blocks a wallet was closed for, an account another device had current, a new lock's from its wallet's first
+block. Blocks read below `fromHeight` are read for the anchor: the caller is given none of them, and is not
+told of a run that ended among them. -/
 private def rangeScanner (ctx : SyncPassCtx) : RangeScanner := fun fromHeight toHeight scripts onMatch => do
-  match ← (ctx.f.scanRange fromHeight toHeight scripts (limits := arrivingScanLimits)
-      (onMatch := fun m => (onMatch m : IO Unit)) (stopAtCaps := true)).attempt with
-  | .ok outcome => return (outcome.scannedThrough, outcome.isComplete)
+  let limits := arrivingScanLimits
+  let (begin, last) := RangeScan.run fromHeight toHeight (← ctx.s.chain.startHeight) (← ctx.s.chain.height) limits.maxBlocks
+  match ← (ctx.f.scanRange begin last scripts (limits := limits)
+      (onMatch := fun m => if m.height < fromHeight then pure () else (onMatch m : IO Unit)) (stopAtCaps := true)).attempt with
+  | .ok outcome => return (outcome.scannedThrough.filter (· ≥ fromHeight), outcome.isComplete && last == toHeight)
   | .error (.range (.rangeBelowChain ..)) => throw (IO.userError waitingForNewerCopyText)
   | .error e => throw (IO.userError e.description)
 
@@ -771,6 +784,10 @@ def syncOnce (env : Env) (maxBlocks : Option UInt32 := none) : IO Bool := do
       let scanned ← f.nextScanHeight
       (ctx.recordFrontiers joined scanned : IO Unit)
       if openIn then ctx.finishOpenWork multisigScripts began scanned
+      -- the locks the pass watched are current to where it got, and one made since is looked for now, with
+      -- the scan at the tip and its peers at hand; never why a pass fails
+      if openIn && maxBlocks.isNone then
+        try (env.hooks.locksAfterPass scanner : IO Unit) catch _ => pure ()
       s.broadcaster.pruneConfirmed (← f.nextScanHeight)
       if let some d := ctx.network then (finishRollback d : IO Unit)
     match ← pass.attempt with
