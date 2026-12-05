@@ -519,6 +519,11 @@ def record : TM Unit := do
   let fresh := blank.scanned 500 true
   check "checked through to the scan's last block, a lock never paid is fresh" (fresh.phase == .fresh && fresh.scannedThrough == some 500)
   check "checked part of the way, it is still being checked" ((blank.scanned 400 false).phase == .checking)
+  check "checked to the wallet's scan while the wallet is behind the chain, it is still being checked, and fresh once the scan is at the tip"
+    ((blank.scanned 500 false).phase == .checking && ((blank.scanned 500 false).scanned 520 true).phase == .fresh)
+  -- no lock could be in a block from before this code: a real chain is looked through from late November 2026
+  check "a lock is looked for from no block below the first it could be in"
+    (PqsbLock.firstBlock .signet == 333_000 && PqsbLock.firstBlock .mainnet == 978_000 && PqsbLock.firstBlock .regtest == 0)
   let funded := (fresh.expecting (deposit 1 0).txid).paid (deposit 1 510)
   check "paid by the payment this device made, it is funded and this device's" (funded.phase == .funded && funded.mine)
   let bumped := (fresh.expecting (deposit 1 0).txid).replaced (deposit 1 0).txid (deposit 3 0).txid

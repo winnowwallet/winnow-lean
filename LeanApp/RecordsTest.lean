@@ -3661,6 +3661,12 @@ def lockScreens : IO Unit := do
   -- one lock, phase by phase
   let page (l : LockInfo) : Model := { (onHost (.locks 0 (overview [l])) base).1 with routes := [.settings, .locks, .lock l.id] }
   check "locks: being looked for, a lock shows no address" (contains (rendered (page (lock "aa" .checking))) "Looking through the chain" && !contains (rendered (page (lock "aa" .checking))) "bcrt1qlock")
+  let waitingPage := page { lock "aa" .checking with checkNote := "Waiting for this wallet to catch up with the chain." }
+  check "locks: and says what the look waits for, or how far it has got, in place of the bare spinner"
+    (contains (rendered waitingPage) "Waiting for this wallet to catch up with the chain." && !contains (rendered waitingPage) "Looking through the chain…" &&
+      contains (rendered (page { lock "aa" .checking with checkNote := "Looked through block 333,400 of 333,787." })) "Looked through block 333,400 of 333,787.")
+  check "locks: a lock that is not being looked for shows no such note"
+    (!contains (rendered (page { lock "aa" .fresh with checkNote := "Looked through block 1 of 2." })) "Looked through block")
   let fresh := page (lock "aa" .fresh)
   check "locks: fresh, it shows its address, the least to pay, and Pay from this wallet"
     (contains (rendered fresh) "bcrt1qlock" && contains (rendered fresh) "11,060 sats" && contains (rendered fresh) "Pay from this wallet")

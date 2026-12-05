@@ -153,6 +153,9 @@ once the chain has the block it names. -/
   them. Without the lock layer a bundle that carries locks is refused rather than restored without them. -/
   locksRestore : Array PqsbLockRecord → IO Unit := fun rs => do
     unless rs.isEmpty do notPorted "Restoring quantum-safe locks"
+  /-- A pass the open wallet was in has scanned as far as it will and recorded where: the locks it watched
+  are current to there, and one that is not is looked for by a range scan (`PqsbApp.catchUp`). -/
+  locksAfterPass : RangeScanner → IO Unit := fun _ => pure ()
   /-- The open wallet changed or went (`adopt`, `destroyWallet`, a network switch): the iCloud backup
   controller lets go of the old one (`cloudBackups.configure(directory: nil, walletID: nil)`). -/
   walletChanged : IO Unit := pure ()

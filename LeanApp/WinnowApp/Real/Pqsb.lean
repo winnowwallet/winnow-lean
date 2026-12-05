@@ -11,16 +11,18 @@ app does with one, and every rule here is there because a lock's secrets are goo
 
 **Made.** `createLock` derives lock `n` of the wallet's account key (`Keys/PqsbKeys.lean`), checks the
 secrets (`checkSetup`), and files the script as `checking`. The secrets are let go. Nothing is shown until
-the chain has been looked through for the script from the wallet's first block: the same key gives the same
-lock on another device, and a lock that was used is never offered as new.
+the chain has been looked through for the script, from the first block a lock of this wallet's could be in
+(`PqsbLock.firstBlock`, or the wallet's own first block if that is later) to its last: the same key gives the
+same lock on another device, and a lock that was used is never offered as new.
 
 **Watched.** The lock layer rides on the account hooks the scan already has (`hooks`): every lock's script
 is watched with the accounts', a matched block is read for payments to a lock and for the spend of its coin,
-and a rollback takes them back. Each lock also keeps its own `scannedThrough`. Before a pass, `catchUp` brings
-a lock that is behind (new, restored, or of a wallet that was not open) up to the pass's first block by a
-range scan of its own; a lock the last pass watched from that pass's first block is current to this one's.
-A head start from another device, which jumps the wallet over blocks without scanning them, is refused
-while the wallet has a lock.
+and a rollback takes them back. Each lock also keeps its own `scannedThrough`. Before a pass and again when
+it has scanned, `catchUp` brings a lock that is behind (new, restored, or of a wallet that was not open) up
+to the wallet's scan by range scans of its own; a lock a pass watched from its first block is current to
+where the pass got. What a look that cannot go on waits for is kept for the lock's page (`checkNote`): a lock
+is never left looked-for with nothing said. A head start from another device, which jumps the wallet over
+blocks without scanning them, is refused while the wallet has a lock.
 
 **Paid.** Send knows a lock's address: a payment to one is taken only for a lock that is fresh and was never
 paid, and for at least what moving it out again costs (`guardSend`). The payment's identifier is written
@@ -71,6 +73,8 @@ structure PqsbApp where
   riding : IO.Ref (Array String × UInt32)
   /-- Whether signed spends no block has taken were handed to the broadcaster since the store was read. -/
   announced : IO.Ref Bool
+  /-- What the look for the locks being checked last got to, or waits for; none with nothing to say. -/
+  checkNote : IO.Ref (Option String)
   /-- Tries a second on this device, measured once. -/
   rate : IO.Ref (Option Float)
   measuring : IO.Ref Bool
@@ -80,7 +84,7 @@ structure PqsbApp where
 def PqsbApp.new (keys : StoreKeyVault) (writeData : WriteData := writeAtomically) : IO PqsbApp := do
   return { keys, writeData, threads := ← IO.mkRef none, state := ← Std.Mutex.new {}, loadedFor := ← IO.mkRef none,
            env := ← IO.mkRef none, jobs := ← IO.mkRef #[], riding := ← IO.mkRef (#[], 0), announced := ← IO.mkRef false,
-           rate := ← IO.mkRef none, measuring := ← IO.mkRef false }
+           checkNote := ← IO.mkRef none, rate := ← IO.mkRef none, measuring := ← IO.mkRef false }
 
 namespace PqsbApp
 
@@ -136,6 +140,7 @@ def ready (a : PqsbApp) : IO Bool := do
   a.loadedFor.set (some key)
   a.riding.set (#[], 0)
   a.announced.set false
+  a.checkNote.set none
   return true
 
 /-- The records changed by `f` and written; they change in memory only when the file has. -/
@@ -225,55 +230,102 @@ def announcePending (a : PqsbApp) (env : Env) : IO Unit := do
     | .ok txid => env.journal "locks.announced" [("id", r.id), ("txid", Winnow.displayHex txid)]
     | .error e => env.journal "locks.announceFailed" [("id", r.id), ("error", toString e)]
 
-/-- The `multisigCatchUp` half, before a pass whose first block is `frontier`. A lock the last pass watched
-from its first block has been looked for through the block before this one. Every other lock is looked for by
-a range scan from where its own record stops (a new lock: from the wallet's first block); one the scan
-cannot finish now stays where it got and is taken up by the next pass. -/
-def catchUp (a : PqsbApp) (frontier : UInt32) (scan : RangeScanner) : IO Unit := do
+/-- Range scans one look for the locks behind may make before the pass goes on; each is a minute at most. -/
+def catchUpRuns : Nat := 3
+
+def waitingForSyncText : String := "Waiting for this wallet to catch up with the chain."
+
+def lookedThroughText (reached target : UInt32) : String :=
+  s!"Looked through block {groupDigits reached.toNat} of {groupDigits target.toNat}."
+
+def lookWaitingText (reason : String) : String :=
+  s!"Winnow could not look through the chain just now, and tries again by itself. {reason}"
+
+/-- The locks brought up to the wallet's scan, whose next block is `frontier`.
+
+A lock the last pass watched from its first block has been looked for through the block before `frontier`.
+Every other lock is looked for by range scans from where its record stops; a new lock from the first block it
+could be in (`PqsbLock.firstBlock`), or the wallet's own first block if that is later. A scan that does not
+finish leaves each lock where it got, and says what it waits for (`checkNote`).
+
+A lock being checked becomes fresh only once it has been looked for through the chain's last block: while the
+wallet has blocks left to scan, one of them may pay it. -/
+def bringUp (a : PqsbApp) (env : Env) (scan : RangeScanner) : IO Unit := do
+  let store ← a.read
+  if store.records.isEmpty || store.notice.isSome then return
+  let core ← env.get
+  let (some w, some stack) := (core.wallet, core.stack) | return
+  let state ← w.state
+  let frontier := state.nextScanHeight
+  if frontier == 0 then return
+  let target := frontier - 1
+  -- the wallet's scan is one past the last header: nothing is left for it to scan that the chain has now
+  let atTip := frontier == (← stack.chain.height) + 1
+  let first := max state.creationHeight (PqsbLock.firstBlock w.network)
+  let mut waiting : Option String := none
+  for _ in [0:catchUpRuns] do
+    waiting := none
+    let store ← a.read
+    let (ridden, since) ← a.riding.get
+    let next (r : PqsbLockRecord) : UInt32 :=
+      if ridden.contains r.id && since ≤ frontier then frontier
+      else match r.scannedThrough with
+        | some through => max first (through + 1)
+        | none => first
+    let behind := store.records.filter fun r => next r ≤ target
+    let mut through : Option UInt32 := none
+    let mut complete := true
+    if !behind.isEmpty then
+      let begin := behind.foldl (fun low r => min low (next r)) target
+      let lost ← IO.mkRef false
+      match ← (scan begin target (behind.map (·.scriptPubKey)) fun m => do
+          unless ← a.applyMatch m do lost.set true).toBaseIO with
+      | .ok (reached, whole) => through := reached; complete := whole
+      | .error e =>
+        complete := false
+        waiting := some (lookWaitingText (toString e))
+        env.journal "locks.catchUpWaiting" [("from", toString begin), ("error", toString e)]
+      -- a block that could not be written was not looked through
+      if ← lost.get then
+        complete := false
+        through := none
+        waiting := some (lookWaitingText "A block could not be saved to the locks.")
+    -- only the locks this run began with: one made meanwhile has not been looked for at all
+    let lagging := behind.map (·.id)
+    let ahead := (store.records.filter fun r => next r > target).map (·.id)
+    a.modify fun records => pure (records.map (fun r =>
+      if ahead.contains r.id then r.scanned target atTip
+      else if !lagging.contains r.id then r
+      else if complete then r.scanned target atTip
+      else match through with
+        | some reached => if reached + 1 ≥ next r then r.scanned reached false else r
+        | none => r), ())
+    let current := (← a.read).records.filter fun r =>
+      (ahead.contains r.id || lagging.contains r.id) && r.scannedThrough.any (· ≥ target)
+    a.riding.set (current.map (·.id), frontier)
+    -- done, or as far as this look gets: a run that moved nothing is not tried again at once
+    if complete || through.isNone then break
+  let checking := (← a.read).records.filter (·.phase == .checking)
+  a.checkNote.set <|
+    if checking.isEmpty then none
+    else match waiting with
+      | some text => some text
+      | none =>
+        if !atTip then some waitingForSyncText
+        else
+          let reached := checking.foldl (fun low r => min low (r.scannedThrough.getD 0)) target
+          if reached ≥ first && reached < target then some (lookedThroughText reached target) else none
+
+/-- `bringUp`, before a pass (the `multisigCatchUp` half) and when it has scanned (`locksAfterPass`); never
+why a pass fails. -/
+def catchUp (a : PqsbApp) (scan : RangeScanner) : IO Unit := do
   unless ← a.ready do return
   let some env ← a.env.get | return
   a.announcePending env
-  let store ← a.read
-  if store.records.isEmpty || store.isDamaged || store.unavailable || frontier == 0 then return
-  let some w := (← env.get).wallet | return
-  let birthday := (← w.state).creationHeight
-  let target := frontier - 1
-  let (ridden, since) ← a.riding.get
-  -- the block each lock is to be looked for from
-  let next (r : PqsbLockRecord) : UInt32 :=
-    if ridden.contains r.id && since ≤ frontier then frontier
-    else match r.scannedThrough with
-      | some through => through + 1
-      | none => birthday
-  let behind := store.records.filter fun r => next r ≤ target
-  let mut through : Option UInt32 := none
-  let mut complete := true
-  if !behind.isEmpty then
-    let first := behind.foldl (fun low r => min low (next r)) target
-    -- a block that could not be written to the locks was not looked through, whatever the scan says
-    let lost ← IO.mkRef false
-    match ← (scan first target (behind.map (·.scriptPubKey)) fun m => do
-        unless ← a.applyMatch m do lost.set true).toBaseIO with
-    | .ok (reached, whole) => through := reached; complete := whole
-    | .error e =>
-      complete := false
-      env.journal "locks.catchUpWaiting" [("from", toString first), ("error", toString e)]
-    if ← lost.get then
-      complete := false
-      through := none
-  -- only the locks that were here when this began: one made while the scan ran has not been looked for at all
-  let lagging := behind.map (·.id)
-  let ahead := (store.records.filter fun r => next r > target).map (·.id)
-  a.modify fun records => pure (records.map (fun r =>
-    if ahead.contains r.id then r.scanned target true
-    else if !lagging.contains r.id then r
-    else if complete then r.scanned target true
-    else match through with
-      | some reached => if reached + 1 ≥ next r then r.scanned reached false else r
-      | none => r), ())
-  let current := (← a.read).records.filter fun r =>
-    (ahead.contains r.id || lagging.contains r.id) && r.scannedThrough.any (· ≥ target)
-  a.riding.set (current.map (·.id), frontier)
+  try a.bringUp env scan
+  catch e =>
+    a.checkNote.set (some (lookWaitingText (toString e)))
+    env.journal "locks.catchUpFailed" [("error", toString e)]
 
 /-- The lock layer over the hooks below it: the locks' scripts watched with the accounts', a matched block
 and a rollback given to the locks as well, a lock behind brought up before a pass, and no head start while
@@ -295,7 +347,10 @@ def hooks (a : PqsbApp) (base : Hooks) : Hooks :=
       base.multisigApply m network
     multisigCatchUp := fun network frontier scan hashes => do
       base.multisigCatchUp network frontier scan hashes
-      a.catchUp frontier scan
+      a.catchUp scan
+    locksAfterPass := fun scan => do
+      base.locksAfterPass scan
+      a.catchUp scan
     multisigRollBack := fun fork => do
       base.multisigRollBack fork
       a.rollBack fork
@@ -387,7 +442,7 @@ def createLock (a : PqsbApp) (env : Env) (bits : Nat) : IO String := do
 def lookAhead : UInt32 := 5
 
 /-- `Backend.findLocks`: the locks this wallet's key gives at the indexes up to five past the last one known,
-at every level offered, watched from the wallet's first block. One found paid is listed as inherited; when
+at every level offered, looked for from the first block a lock could be in. One found paid is listed as inherited; when
 the last ones looked for were paid, looking again goes further. -/
 def findLocks (a : PqsbApp) (env : Env) : IO Nat := do
   requireOffered env
@@ -593,7 +648,8 @@ def measure (a : PqsbApp) : IO Unit := do
     finally a.measuring.set false
 
 /-- A lock as the screens show it. -/
-def info (a : PqsbApp) (network : Tx.BitcoinNetwork) (tip : UInt32) (outputScript : ByteArray) (r : PqsbLockRecord) : IO LockInfo := do
+def info (a : PqsbApp) (network : Tx.BitcoinNetwork) (tip : UInt32) (outputScript : ByteArray) (behind : Bool)
+    (r : PqsbLockRecord) : IO LockInfo := do
   let job := (← a.jobs.get).find? (·.id == r.id)
   let running ← match job with
     | some job => do pure !(← job.done.get)
@@ -609,9 +665,12 @@ def info (a : PqsbApp) (network : Tx.BitcoinNetwork) (tip : UInt32) (outputScrip
     | .spent => .spent | .spentElsewhere => .spentElsewhere
     | .funded => if running then .searching else .funded
   let coin := r.coin?
+  -- what the last look said; before any has, a wallet with blocks left to scan is what a new lock waits for
+  let note := (← a.checkNote.get) <|> (if behind then some waitingForSyncText else none)
   return {
     id := r.id, level := r.level.bits, phase
     address := if r.phase == .checking then "" else (AddressDecoder.address r.scriptPubKey network).getD ""
+    checkNote := if r.phase == .checking then note.getD "" else ""
     amount := (coin.map (·.amount.toInt)).getD 0
     confirmations := match coin with
       | some coin => if tip ≥ coin.height then (tip - coin.height).toNat + 1 else 0
@@ -639,7 +698,8 @@ def overview (a : PqsbApp) (env : Env) : IO LocksOverview := do
   let height ← tip env
   let outputScript := addressSizedScript
   let shown := store.records.filter fun r => r.offered || !r.deposits.isEmpty
-  let locks ← shown.toList.mapM (a.info w.network height outputScript)
+  let behind := (← w.state).nextScanHeight != height + 1
+  let locks ← shown.toList.mapM (a.info w.network height outputScript behind)
   return {
     available := true, locks, notice := store.notice
     levels := offeredLevels.map fun level =>

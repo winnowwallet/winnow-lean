@@ -700,6 +700,9 @@ structure LockInfo where
   phase : LockPhase
   /-- The address to pay; empty until the lock has been looked for. -/
   address : String := ""
+  /-- While the lock is looked for: how far the look has got, or what it waits for; empty when there is
+  nothing to say yet. -/
+  checkNote : String := ""
   /-- The coin's amount; 0 with no coin. -/
   amount : Int := 0
   /-- Blocks on the coin's payment, and how many it needs before it is moved out. -/

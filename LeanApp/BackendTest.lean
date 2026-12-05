@@ -2309,6 +2309,61 @@ def pqsbFlow (dir : String) (n : Node) : IO Unit := do
   ivy.deleteWallet
   check "locks: the wallet deleted, the file of its locks that still hold coins stays" (← file.pathExists)
 
+/-- Locks on a chain as tall as a real one. Past block 1,000 a range scan must reach a filter checkpoint (a
+multiple of 1,000) or begin at one, and a new wallet's first block and the tip seldom have one between them: the
+look through the chain for a new lock is such a scan, and so is the look a lock is owed after the app was
+closed. `pqsbFlow`'s chain is under 1,000 blocks, where that rule does not apply; 0.9.34 left a new lock
+"Looking through the chain" on Signet for as long as its wallet's blocks held no checkpoint. -/
+def tallLocksFlow (dir : String) (n : Node) : IO Unit := do
+  let settings := regtestSettings n
+  let mineAddr ← n.wallet #["getnewaddress"]
+  -- a tip at x,650: a new wallet's first block is at most 500 below the tip, with no thousand between them
+  let height ← n.height
+  let tall := (height / 1_000 + 1) * 1_000 + 650
+  n.mine (tall - height) mineAddr
+  n.waitFilterIndex
+  let secrets ← IO.mkRef ({} : Keys.InMemorySecrets)
+  let (lux, _, _, _) ← Backend.realWithLocks (deps secrets "Lux")
+  let dirLux := s!"{dir}/Lux/BTCSwift/regtest"
+  IO.FS.createDirAll dirLux
+  discard <| lux.openWallet .regtest dirLux
+  lux.startNetworking settings
+  discard <| lux.createWallet .regtest dirLux
+  let addr ← lux.receiveAddress false
+  discard <| n.wallet #["sendtoaddress", addr, "0.05"]
+  n.mine 1 mineAddr
+  n.waitFilterIndex
+  let (start, _) ← syncUntil lux 120_000 fun s p => s.balance == 5_000_000 && p == .synced
+  check "tall chain: Lux holds a coin" (start.balance == 5_000_000) s!"{start.balance}"
+  let waiting (tag : String) : IO (List String) := do
+    return ((← journalEvents.get).filterMap fun (who, name, _) =>
+      if who == tag && name == "locks.catchUpWaiting" then some name else none).toList
+  let id ← lux.createLock 64
+  let fresh ← waitLock lux id 60_000 (·.phase == .fresh)
+  check "tall chain: a new lock is looked for and found unused, with no checkpoint between the wallet's first block and the tip"
+    (fresh.phase == .fresh && fresh.address.startsWith "bcrt1q") s!"{showLock fresh}, {fresh.checkNote}, tip {← n.height}"
+  check "tall chain: and no look was refused on the way" (← waiting "Lux").isEmpty s!"{← waiting "Lux"}"
+  let pay : SendInputs := { destination := fresh.address, amount := "150000", network := .regtest }
+  let deposit := (← lux.sendPayment pay (← lux.previewSend pay)).txid
+  check "tall chain: the deposit reaches the node" (← waitUntil 20_000 (do return (← n.mempool).contains deposit))
+  lux.stopNetworking
+  -- the app closed over a block: the lock is owed that block, a range of one with no checkpoint in it
+  n.mine 1 mineAddr
+  n.waitFilterIndex
+  let (again, _, _, _) ← Backend.realWithLocks (deps secrets "Lux2")
+  discard <| again.openWallet .regtest dirLux
+  again.startNetworking settings
+  let paid ← waitLock again id 60_000 (·.phase == .funded)
+  check "tall chain: opened again a block later, the lock is found paid" (paid.phase == .funded && paid.amount == 150_000) (showLock paid)
+  let second ← again.createLock 72
+  let fresh2 ← waitLock again second 60_000 (·.phase == .fresh)
+  check "tall chain: and a lock made then is looked for too" (fresh2.phase == .fresh) s!"{showLock fresh2}, {fresh2.checkNote}"
+  n.mine 1 mineAddr
+  n.waitFilterIndex
+  discard <| waitLock again id 60_000 (·.confirmations == 2)
+  check "tall chain: nothing the reopened app looked for was refused" (← waiting "Lux2").isEmpty s!"{← waiting "Lux2"}"
+  again.stopNetworking
+
 /-- What `openWallet` found, for a check's detail. -/
 def bootText : BootResult → String
   | .opened id => s!"opened {id}" | .missing => "missing" | .damaged m => s!"damaged: {m}"
@@ -2909,9 +2964,19 @@ def main (args : List String) : IO UInt32 := do
         n.waitFilterIndex
         pqsbFlow tmp.toString n
       finally try IO.FS.removeDirAll tmp catch _ => pure ()
+  -- and on a chain past block 1,000, where a range scan needs a filter checkpoint
+  if let ["--locks-tall"] := args then
+    return ← runMain "backend-test" (progress := true) do
+      let tmp ← IO.FS.createTempDir
+      try withNode tmp.toString fun n => do
+        discard <| n.cli #["createwallet", "w"]
+        n.mine 101 (← n.wallet #["getnewaddress"])
+        n.waitFilterIndex
+        tallLocksFlow tmp.toString n
+      finally try IO.FS.removeDirAll tmp catch _ => pure ()
   runMain "backend-test" (progress := true) do
     let tmp ← IO.FS.createTempDir
     let dir := tmp.toString
     say s!"backend-test: work dir {dir}"
-    try withNode dir fun n => do flow dir n; pqsbFlow dir n; segwitFlow dir n; devicesFlow dir n; walletsFlow dir n; anchorFlow dir n; headStartFlow dir n; heldKeysFlow dir n; accountDuringPassFlow dir n; peopleFlow dir n; cardFlow dir n; cardRestoreFlow dir n; oldPaymentFlow dir n; paymentRaceFlow dir n; oldWalletWritesFlow dir n; resetPeersFlow dir n; resetPeersFailureFlow dir n; retryPeersFlow dir n; refusalsFlow dir n
+    try withNode dir fun n => do flow dir n; pqsbFlow dir n; segwitFlow dir n; devicesFlow dir n; walletsFlow dir n; anchorFlow dir n; headStartFlow dir n; heldKeysFlow dir n; accountDuringPassFlow dir n; peopleFlow dir n; cardFlow dir n; cardRestoreFlow dir n; oldPaymentFlow dir n; paymentRaceFlow dir n; oldWalletWritesFlow dir n; resetPeersFlow dir n; resetPeersFailureFlow dir n; retryPeersFlow dir n; refusalsFlow dir n; tallLocksFlow dir n
     finally try IO.FS.removeDirAll tmp catch _ => pure ()
