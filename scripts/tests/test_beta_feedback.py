@@ -1,8 +1,8 @@
 """scripts/beta-feedback offline: the token, the reading of App Store Connect, and the sealed file.
 
-App Store Connect is a server on this machine that answers as the API does (the app, two pages of screenshot
-feedback, the photos) and writes down what it was asked and with which headers. The key is a P-256 key openssl
-makes for the test.
+App Store Connect is a server on this machine that answers as the API does (the app, screenshot and crash
+feedback across pages, crash logs, the photos) and writes down what it was asked and with which headers.
+The key is a P-256 key openssl makes for the test.
 """
 import base64
 import contextlib
@@ -34,6 +34,10 @@ JPEG = b'\xff\xd8\xff\xe0' + b'a send sheet' * 20
 PASSPHRASE = 'a passphrase for the test, long enough'
 COMMENT = 'The lock stays on Looking through the chain'
 EMAIL = 'tester@example.org'
+CRASH_COMMENT = 'Crashed opening lightning invoice'
+CRASH_EMAIL = 'crasher@example.org'
+CRASH_LOG_TEXT = 'Incident Identifier: TEST-CRASH-1\nProcess: Winnow [123]\nException Type: EXC_CRASH\n'
+CRASH_LOG_JSON = json.dumps({'app_name': 'Winnow', 'bug_type': '309', 'termination': {'code': 6}})
 
 
 def unb64url(text):
@@ -110,6 +114,62 @@ class Store(http.server.BaseHTTPRequestHandler):
                 rows, following = [], None
             return self.answer(200, json.dumps({'data': rows, 'included': included,
                                                 'links': {'next': following} if following else {}}).encode())
+        if url.path == '/v1/apps/A2/betaFeedbackCrashSubmissions':
+            if server.crash_redirect:
+                return self.answer(302, b'', headers=[('Location', server.crash_redirect)])
+            if server.crash_mode == 'empty':
+                return self.answer(200, json.dumps({'data': [], 'included': [], 'links': {}}).encode())
+
+            def crash_row(n, created, build, comment=CRASH_COMMENT):
+                rel = {'build': {'data': {'type': 'builds', 'id': f'B{build}'}}}
+                if server.crash_related_link is not None:
+                    rel['crashLog'] = {'links': {'related': server.crash_related_link}}
+                elif not server.crash_omit_related:
+                    rel['crashLog'] = {'links': {'related': f'{here}/v1/betaFeedbackCrashSubmissions/C{n}/crashLog'}}
+                return {'type': 'betaFeedbackCrashSubmissions', 'id': f'C{n}', 'attributes': {
+                    'createdDate': created, 'comment': comment, 'email': CRASH_EMAIL,
+                    'deviceModel': 'iPhone17,2', 'osVersion': '27.2', 'locale': 'en-US',
+                    'timeZone': 'America/Los_Angeles', 'appPlatform': 'IOS', 'devicePlatform': 'IOS',
+                    'deviceFamily': 'IPHONE', 'architecture': 'arm64e', 'connectionType': 'WIFI',
+                    'pairedAppleWatch': 'Watch7,5', 'appUptimeInMilliseconds': 12345,
+                    'diskBytesAvailable': 10_000_000, 'diskBytesTotal': 64_000_000, 'batteryPercentage': 81,
+                    'screenWidthInPoints': 440, 'screenHeightInPoints': 956, 'buildBundleId': 'com.btcswift.app'},
+                    'relationships': rel}
+
+            included = [{'type': 'builds', 'id': 'B42', 'attributes': {'version': '42'}},
+                        {'type': 'builds', 'id': 'B41', 'attributes': {'version': '41'}}]
+            cursor = query.get('cursor', ['1'])[0]
+            if cursor == '1':
+                rows = [crash_row(1, '2026-12-05T08:00:00Z', 42),
+                        crash_row(2, '2026-12-02T14:30:00Z', 41, comment=None)]
+                following = server.crash_next_link or f'{here}/v1/apps/A2/betaFeedbackCrashSubmissions?cursor=2'
+            elif cursor == '2':
+                rows = [crash_row(3, '2026-11-30T01:00:00Z', 42, comment='Crash without log'),
+                        crash_row(4, '2026-10-01T00:00:00Z', 42)]
+                following = f'{here}/v1/apps/A2/betaFeedbackCrashSubmissions?cursor=3'
+            else:
+                rows, following = [], None
+            return self.answer(200, json.dumps({'data': rows, 'included': included,
+                                                'links': {'next': following} if following else {}}).encode())
+        if url.path.startswith('/v1/betaFeedbackCrashSubmissions/') and url.path.endswith('/crashLog'):
+            cid = url.path.split('/')[3]
+            override = server.crash_log_overrides.get(cid)
+            if override == 'redirect':
+                return self.answer(302, b'', headers=[('Location', f'{here}/v1/betaFeedbackCrashSubmissions/C1/crashLog')])
+            if override == 'bad_json':
+                return self.answer(200, b'not json at all', 'application/json')
+            if override == 'empty':
+                return self.answer(200, json.dumps({'data': {'type': 'betaCrashLogs', 'id': f'L{cid}',
+                                                             'attributes': {'logText': '   '}}}).encode())
+            if isinstance(override, int):
+                return self.answer(override, json.dumps({'errors': [{'title': 'Crash log refusal'}]}).encode())
+            if cid == 'C1':
+                return self.answer(200, json.dumps({'data': {'type': 'betaCrashLogs', 'id': 'L1',
+                                                             'attributes': {'logText': CRASH_LOG_TEXT}}}).encode())
+            if cid == 'C2':
+                return self.answer(200, json.dumps({'data': {'type': 'betaCrashLogs', 'id': 'L2',
+                                                             'attributes': {'logText': CRASH_LOG_JSON}}}).encode())
+            return self.answer(404, json.dumps({'errors': [{'title': 'Not found'}]}).encode())
         return self.answer(404, b'{}')
 
 
@@ -125,6 +185,9 @@ class BetaFeedback(unittest.TestCase):
         subprocess.run(['openssl', 'pkey', '-in', str(cls.key), '-pubout', '-out', str(cls.public)], check=True)
         cls.server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Store)
         cls.server.asked, cls.server.refuse, cls.server.next_link = [], [], None
+        cls.server.crash_mode, cls.server.crash_next_link = 'default', None
+        cls.server.crash_related_link, cls.server.crash_omit_related = None, False
+        cls.server.crash_redirect, cls.server.crash_log_overrides = None, {}
         threading.Thread(target=cls.server.serve_forever, daemon=True).start()
 
     @classmethod
@@ -137,6 +200,12 @@ class BetaFeedback(unittest.TestCase):
         self.server.asked.clear()
         self.server.refuse.clear()
         self.server.next_link = None
+        self.server.crash_mode = 'default'
+        self.server.crash_next_link = None
+        self.server.crash_related_link = None
+        self.server.crash_omit_related = False
+        self.server.crash_redirect = None
+        self.server.crash_log_overrides = {}
         self.work = tempfile.TemporaryDirectory()
         self.addCleanup(self.work.cleanup)
         self.out = Path(self.work.name) / 'out'
@@ -178,9 +247,12 @@ class BetaFeedback(unittest.TestCase):
 
     # ---- reading
 
-    def test_the_feedback_of_the_window_is_written_with_its_photos(self):
+    def test_the_feedback_of_the_window_is_written_with_its_photos_and_crashes(self):
         found = feedback.fetch(self.connect(), self.out, days=14, now=NOW)
-        self.assertEqual(found, {'submissions': 3, 'photos': 3, 'missing': 2, 'newest': '2026-12-05', 'oldest': '2026-11-30'})
+        self.assertEqual(found, {
+            'submissions': 3, 'photos': 3, 'missing': 2,
+            'crashes': 3, 'crash_logs': 2, 'missing_crash_logs': 1,
+            'newest': '2026-12-05', 'oldest': '2026-11-30'})
         summary = json.loads((self.out / 'feedback.json').read_text())
         first, second, third = summary['submissions']
         # 18:10 in California is the next day in UTC
@@ -192,16 +264,65 @@ class BetaFeedback(unittest.TestCase):
         self.assertEqual((self.out / first['photos'][1]).read_bytes(), JPEG)
         self.assertEqual((second['build'], second['photos'], second['missing']), ('41', ['02_2026-12-03_0900/1.jpg'], 2))
         self.assertEqual((third['comment'], third['photos']), (None, []))
+
+        c1, c2, c3 = summary['crashes']
+        self.assertEqual((c1['created'], c1['build'], c1['device'], c1['architecture']),
+                         ('2026-12-05T08:00:00Z', '42', 'iPhone17,2', 'arm64e'))
+        self.assertEqual((c1['appUptimeInMilliseconds'], c1['batteryPercentage'], c1['pairedAppleWatch']),
+                         (12345, 81, 'Watch7,5'))
+        self.assertEqual(c1['crashLog'], 'crashes/01_2026-12-05_0800/crash.crash')
+        self.assertEqual((self.out / c1['crashLog']).read_text(), CRASH_LOG_TEXT)
+        self.assertEqual((c2['build'], c2['comment'], c2['crashLog']),
+                         ('41', None, 'crashes/02_2026-12-02_1430/crash.json'))
+        self.assertEqual((self.out / c2['crashLog']).read_text(), CRASH_LOG_JSON)
+        self.assertIsNone(c3['crashLog'])
+
         page = (self.out / 'index.md').read_text()
         self.assertIn('> ' + COMMENT, page)
         self.assertIn('![](01_2026-12-05_0210/1.png)', page)
         self.assertIn('(2 photos could not be fetched.)', page)
+        self.assertIn('## Crash feedback', page)
+        self.assertIn('> ' + CRASH_COMMENT, page)
+        self.assertIn('[crash log](crashes/01_2026-12-05_0800/crash.crash)', page)
+        self.assertIn('[crash log](crashes/02_2026-12-02_1430/crash.json)', page)
+        self.assertIn('(Crash log could not be fetched.)', page)
+
+    def test_zero_crash_submissions_does_not_affect_screenshots(self):
+        self.server.crash_mode = 'empty'
+        found = feedback.fetch(self.connect(), self.out, days=14, now=NOW)
+        self.assertEqual(found, {
+            'submissions': 3, 'photos': 3, 'missing': 2,
+            'crashes': 0, 'crash_logs': 0, 'missing_crash_logs': 0,
+            'newest': '2026-12-05', 'oldest': '2026-11-30'})
+        summary = json.loads((self.out / 'feedback.json').read_text())
+        self.assertEqual(summary['crashes'], [])
+        self.assertEqual(len(summary['submissions']), 3)
+        self.assertIn('0 crash submissions', (self.out / 'index.md').read_text())
+
+    def test_missing_and_unfetchable_crash_logs_do_not_fail_fetch(self):
+        self.server.crash_log_overrides = {'C1': 500, 'C2': 'empty', 'C3': 'bad_json'}
+        found = feedback.fetch(self.connect(), self.out, days=14, now=NOW)
+        self.assertEqual((found['submissions'], found['photos']), (3, 3))
+        self.assertEqual((found['crashes'], found['crash_logs'], found['missing_crash_logs']), (3, 0, 3))
+        summary = json.loads((self.out / 'feedback.json').read_text())
+        self.assertTrue(all(c['crashLog'] is None for c in summary['crashes']))
+
+    def test_crash_log_fallback_path_when_relationship_link_omitted(self):
+        self.server.crash_omit_related = True
+        found = feedback.fetch(self.connect(), self.out, days=14, now=NOW)
+        self.assertEqual((found['crashes'], found['crash_logs']), (3, 2))
+        log_queries = [a[1] for a in self.server.asked if a[0].endswith('/crashLog')]
+        self.assertEqual(len(log_queries), 3)
+        self.assertEqual(log_queries[0]['fields[betaCrashLogs]'], ['logText'])
 
     def test_the_token_goes_to_the_api_and_to_nothing_else(self):
         feedback.fetch(self.connect(), self.out, days=14, now=NOW)
         api = [a for a in self.server.asked if a[0].startswith('/v1/')]
         photos = [a for a in self.server.asked if a[0].startswith('/photo/')]
         self.assertTrue(api and photos)
+        paths = {a[0] for a in api}
+        self.assertIn('/v1/apps/A2/betaFeedbackCrashSubmissions', paths)
+        self.assertIn('/v1/betaFeedbackCrashSubmissions/C1/crashLog', paths)
         self.assertTrue(all(a[2] and a[2].startswith('Bearer ') and a[2].count('.') == 2 for a in api))
         self.assertTrue(all(a[2] is None for a in photos))
 
@@ -209,34 +330,82 @@ class BetaFeedback(unittest.TestCase):
         feedback.fetch(self.connect(), self.out, days=14, now=NOW)
         cursors = [a[1].get('cursor', ['1'])[0] for a in self.server.asked if a[0].endswith('ScreenshotSubmissions')]
         self.assertEqual(cursors, ['1', '2'])
+        crash_cursors = [a[1].get('cursor', ['1'])[0] for a in self.server.asked if a[0].endswith('CrashSubmissions')]
+        self.assertEqual(crash_cursors, ['1', '2'])
 
     def test_no_e_mail_address_is_asked_for_or_written_unless_testers_are(self):
         feedback.fetch(self.connect(), self.out, days=14, now=NOW)
         asked = next(a[1] for a in self.server.asked if a[0].endswith('ScreenshotSubmissions'))
         self.assertNotIn('email', asked['fields[betaFeedbackScreenshotSubmissions]'][0].split(','))
         self.assertEqual(asked['sort'], ['-createdDate'])
-        self.assertNotIn(EMAIL, (self.out / 'feedback.json').read_text() + (self.out / 'index.md').read_text())
+        crash_asked = next(a[1] for a in self.server.asked if a[0].endswith('CrashSubmissions'))
+        self.assertNotIn('email', crash_asked['fields[betaFeedbackCrashSubmissions]'][0].split(','))
+        self.assertEqual(crash_asked['sort'], ['-createdDate'])
+        written = (self.out / 'feedback.json').read_text() + (self.out / 'index.md').read_text()
+        self.assertNotIn(EMAIL, written)
+        self.assertNotIn(CRASH_EMAIL, written)
         self.server.asked.clear()
         named = Path(self.work.name) / 'named'
         feedback.fetch(self.connect(), named, days=14, testers=True, now=NOW)
         asked = next(a[1] for a in self.server.asked if a[0].endswith('ScreenshotSubmissions'))
         self.assertIn('email', asked['fields[betaFeedbackScreenshotSubmissions]'][0].split(','))
-        self.assertEqual(json.loads((named / 'feedback.json').read_text())['submissions'][0]['email'], EMAIL)
+        crash_asked = next(a[1] for a in self.server.asked if a[0].endswith('CrashSubmissions'))
+        self.assertIn('email', crash_asked['fields[betaFeedbackCrashSubmissions]'][0].split(','))
+        summary = json.loads((named / 'feedback.json').read_text())
+        self.assertEqual(summary['submissions'][0]['email'], EMAIL)
+        self.assertEqual(summary['crashes'][0]['email'], CRASH_EMAIL)
+        self.assertIn(CRASH_EMAIL, (named / 'index.md').read_text())
 
     def test_one_build_and_a_limit(self):
         found = feedback.fetch(self.connect(), self.out, days=14, build=41, now=NOW)
-        self.assertEqual((found['submissions'], found['photos']), (1, 1))
+        self.assertEqual((found['submissions'], found['photos'], found['crashes'], found['crash_logs']), (1, 1, 1, 1))
         limited = Path(self.work.name) / 'limited'
-        self.assertEqual(feedback.fetch(self.connect(), limited, days=14, limit=1, now=NOW)['submissions'], 1)
+        limited_found = feedback.fetch(self.connect(), limited, days=14, limit=1, now=NOW)
+        self.assertEqual((limited_found['submissions'], limited_found['crashes']), (1, 1))
 
     def test_a_narrower_window(self):
-        self.assertEqual(feedback.fetch(self.connect(), self.out, days=1, now=NOW)['submissions'], 1)
+        found = feedback.fetch(self.connect(), self.out, days=1, now=NOW)
+        self.assertEqual((found['submissions'], found['crashes']), (1, 1))
 
     def test_a_next_page_on_another_host_is_not_asked(self):
         self.server.next_link = 'https://example.org/v1/apps/A2/betaFeedbackScreenshotSubmissions?cursor=2'
         with self.assertRaises(feedback.Refused) as refused:
             feedback.fetch(self.connect(), self.out, days=14, now=NOW)
         self.assertIn('another host', str(refused.exception))
+
+    def test_a_crash_next_page_or_relationship_link_on_another_host_is_refused(self):
+        self.server.crash_next_link = 'https://example.org/v1/apps/A2/betaFeedbackCrashSubmissions?cursor=2'
+        with self.assertRaises(feedback.Refused) as refused:
+            feedback.fetch(self.connect(), self.out, days=14, now=NOW)
+        self.assertIn('another host', str(refused.exception))
+
+        self.server.crash_next_link = None
+        for i, bad_link in enumerate(('https://example.org/v1/betaFeedbackCrashSubmissions/C1/crashLog', '//example.org/evil')):
+            self.server.asked.clear()
+            self.server.crash_related_link = bad_link
+            with self.assertRaises(feedback.Refused) as refused:
+                feedback.fetch(self.connect(), Path(self.work.name) / f'cross_rel_{i}', days=14, now=NOW)
+            self.assertIn('another host', str(refused.exception))
+            self.assertFalse(any(a[0].endswith('/crashLog') for a in self.server.asked))
+
+    def test_api_redirects_are_refused(self):
+        self.server.crash_redirect = f'http://127.0.0.1:{self.server.server_port}/v1/apps'
+        with self.assertRaises(feedback.Refused) as refused:
+            feedback.fetch(self.connect(), self.out, days=14, now=NOW)
+        self.assertIn('302', str(refused.exception))
+
+        self.server.crash_redirect = None
+        self.server.crash_log_overrides = {'C1': 'redirect'}
+        with self.assertRaises(feedback.Refused) as refused:
+            feedback.fetch(self.connect(), Path(self.work.name) / 'log_redir', days=14, now=NOW)
+        self.assertIn('302', str(refused.exception))
+
+    def test_crash_log_auth_refusal_propagates(self):
+        for status, words in ((401, 'refused the key'), (403, 'may not read')):
+            self.server.crash_log_overrides = {'C1': status}
+            with self.assertRaises(feedback.Refused) as refused:
+                feedback.fetch(self.connect(), Path(self.work.name) / f'crash_auth_{status}', days=14, now=NOW)
+            self.assertIn(words, str(refused.exception))
 
     def test_a_refusal_that_may_pass_is_tried_again_and_one_that_will_not_is_said(self):
         self.server.refuse[:] = [500, 429]
@@ -266,8 +435,9 @@ class BetaFeedback(unittest.TestCase):
             feedback.os.environ.update(old)
         self.assertEqual(code, 0, errors.getvalue())
         said = printed.getvalue() + errors.getvalue()
-        self.assertRegex(said, r'beta-feedback: \d+ submissions with \d+ photos')
-        for private in (COMMENT, EMAIL, 'iPhone17,1', 'Bearer', 'KEYID'):
+        self.assertRegex(said, r'beta-feedback: \d+ submissions with \d+ photos.*, \d+ crashes with \d+ crash logs?')
+        for private in (COMMENT, EMAIL, CRASH_COMMENT, CRASH_EMAIL, 'TEST-CRASH-1', 'EXC_CRASH',
+                        'iPhone17,1', 'iPhone17,2', 'Bearer', 'KEYID'):
             self.assertNotIn(private, said)
 
     def test_where_a_photo_may_be_fetched_from(self):
@@ -298,11 +468,14 @@ class BetaFeedback(unittest.TestCase):
         plain = self.filled()
         sealed = feedback.seal(plain, PASSPHRASE)
         self.assertTrue(sealed.startswith(feedback.MAGIC))
-        for private in (COMMENT.encode(), PNG, JPEG, b'feedback.json'):
+        for private in (COMMENT.encode(), CRASH_COMMENT.encode(), CRASH_LOG_TEXT.encode(),
+                        CRASH_LOG_JSON.encode(), PNG, JPEG, b'feedback.json'):
             self.assertNotIn(private, sealed)
         opened = Path(self.work.name) / 'opened'
         count = feedback.open_sealed(sealed, PASSPHRASE, opened)
         names = sorted(p.relative_to(plain).as_posix() for p in plain.rglob('*') if p.is_file())
+        self.assertIn('crashes/01_2026-12-05_0800/crash.crash', names)
+        self.assertIn('crashes/02_2026-12-02_1430/crash.json', names)
         self.assertEqual(count, len(names))
         self.assertEqual(sorted(p.relative_to(opened).as_posix() for p in opened.rglob('*') if p.is_file()), names)
         for name in names:
