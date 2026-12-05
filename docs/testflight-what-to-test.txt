@@ -1,7 +1,7 @@
 Winnow: the same wallet, rewritten in Lean
 
-New in 0.9.35: a new lock no longer stays on "Looking through the chain"
-0.9.34 left a new lock looking for up to a week (the scan it asked for was refused near the chain's tip). It now takes seconds, and the page says how far the look has got or what it waits for. A lock made in 0.9.34 is taken up by itself: open it and wait a moment.
+New in 0.9.37: a new lock no longer stays on "Looking through the chain"
+0.9.34 to 0.9.36 left a new lock looking for up to a week (the scan it asked for was refused near the chain's tip). It now takes seconds, and the page says how far the look has got or what it waits for. A lock made in an earlier build is taken up by itself: open it and wait a moment.
 
 Since 0.9.34: quantum-safe locks, on Signet only
 A lock is an address whose coins are moved out by showing secrets that only hashes commit to (PQSB, Espresso Systems, 2026-12-04), found by a search this phone does. It is days old and unreviewed, so it is not offered on mainnet. Test coins only.
