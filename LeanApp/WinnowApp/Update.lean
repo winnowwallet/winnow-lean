@@ -45,6 +45,8 @@ def Model.onWalletHost (m : Model) (h : Host) : Model × List Cmd :=
   match h with
   | .launched forced => ({ m with forcedNetwork := forced }, [])
   | .versionRead text => ({ m with appVersion := some text }, [])
+  | .zcashBenchLine line => ({ m with zcashBench := { m.zcashBench with lines := m.zcashBench.lines.push line } }, [])
+  | .zcashBenchDone ok => ({ m with zcashBench := { m.zcashBench with running := false, finished := some ok } }, [])
   | .settingsLoaded s =>
     let m := { m with settings := s }.loadGatewayDraft
     (m, [.setAppearance s.appearance, .openWallet m.generation s.network true])
@@ -345,7 +347,7 @@ def onHost (h : Host) (m : Model) : Model × List Cmd :=
   (m, cs ++ cs2)
 where onArea (h : Host) (m : Model) : Model × List Cmd :=
   match h with
-  | .launched .. | .versionRead .. | .settingsLoaded .. | .booted .. | .renamed .. | .walletPlace .. | .created .. | .imported .. | .cloud ..
+  | .launched .. | .versionRead .. | .zcashBenchLine .. | .zcashBenchDone .. | .settingsLoaded .. | .booted .. | .renamed .. | .walletPlace .. | .created .. | .imported .. | .cloud ..
   | .cloudRestored ..
   | .deleted .. =>
     m.onWalletHost h

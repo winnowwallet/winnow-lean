@@ -17,6 +17,13 @@ git = "https://github.com/LeanNative/leannative.git"
 rev = "cc59397ece1160d4945388670ba505d8dc468a96"
 subDir = "framework/lean"
 
+# The Zcash cryptography (the Pasta curves, the Orchard protocol, the Halo 2 prover) is to be a repository of
+# its own. Until it is on GitHub, ../Ironwood holds a copy of what the app uses of it (today, the arithmetic
+# benchmark); a `git` and `rev` replace the path then, and the copy goes.
+[[require]]
+name = "ironwood"
+path = "../Ironwood"
+
 [[lean_lib]]
 name = "WinnowApp"
 

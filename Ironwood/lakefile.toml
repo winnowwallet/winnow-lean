@@ -1,0 +1,17 @@
+# Zcash's Ironwood pool in Lean: the Pasta curves, the Orchard protocol and a Halo 2 prover, with nothing that
+# is not Lean in what ships. Stage I0 holds only the benchmark that chooses the limb layout.
+name = "ironwood"
+defaultTargets = ["PastaCt", "PastaBench", "zcash-bench"]
+
+# Word arithmetic that does the same thing whatever the numbers are (from winnow-lean's SecpCt/Word.lean).
+[[lean_lib]]
+name = "PastaCt"
+
+# Candidate field, curve, MSM and FFT code for the benchmark, and the benchmark itself (PastaBench/Run.lean),
+# which the app's Debug hook also calls. Unproved; the layout that wins is rewritten in PastaCt and proved there.
+[[lean_lib]]
+name = "PastaBench"
+
+[[lean_exe]]
+name = "zcash-bench"
+root = "ZcashBench"

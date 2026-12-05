@@ -49,6 +49,8 @@ inductive Sheet where
   | wallets
   /-- "Rename this profile". -/
   | renameWallet
+  /-- Settings → About → "Zcash speed test": the arithmetic Zcash will need, timed on this device. -/
+  | zcashBench
   deriving Repr, BEq, Inhabited
 
 /-- Settings → Network's pushed screens. -/
@@ -600,6 +602,15 @@ inductive BootResult where
   | damaged (message : String)
   deriving Repr, Inhabited
 
+/-- Settings → About → "Zcash speed test": what the benchmark has printed so far. `finished` is whether its
+checks passed, once it has ended. It runs on a thread of its own and is not tied to the sheet: closing the sheet
+leaves it running, and opening it again shows where it has got to. -/
+structure ZcashBenchState where
+  running : Bool := false
+  finished : Option Bool := none
+  lines : Array String := #[]
+  deriving Repr, Inhabited
+
 structure Model where
   /-- While the screen is captured, recovery words are not drawn (ScreenCaptureMonitor). -/
   captured : Bool := false
@@ -663,6 +674,7 @@ structure Model where
   collect : CollectForm := {}
   /-- Paper shown in the Design papers sheet. -/
   paper : Option Nat := none
+  zcashBench : ZcashBenchState := {}
   /-- Bumped on suspend, network switch and rebuild: an answer from an older generation is dropped. -/
   generation : Nat := 0
   /-- The generation this wallet opened at (network switch, delete). The phone's own stores and the Ledger
@@ -724,6 +736,10 @@ inductive Host where
   /-- The version on this build's bundle (`BundleInfo.versionText?`), read at launch; not sent when the
   bundle has none to read (the tests' executables). -/
   | versionRead (text : String)
+  /-- A line the Zcash speed test printed, and then whether its checks passed. No generation: the measurement
+  is of the device, not of a wallet. -/
+  | zcashBenchLine (line : String)
+  | zcashBenchDone (ok : Bool)
   | settingsLoaded (s : Settings)
   | booted (gen : Nat) (r : BootResult)
   /-- Which place was opened and the wallets kept for the network: before `booted`, and again when one is
@@ -893,6 +909,8 @@ inductive SettingsMsg where
   | openPapers
   | openPaper (i : Nat)
   | closePaper
+  | openZcashBench
+  | runZcashBench
   | refreshPeers
   | askResetPeers
   | resetPeers
@@ -1244,6 +1262,8 @@ inductive Cmd where
   | scanLedgers (gen : Nat)
   /-- Ask for Bluetooth (`ble.state`, which makes iOS ask the person the first time). -/
   | askBluetooth
+  /-- Run the Zcash arithmetic benchmark (`PastaBench.run`) on a thread of its own, posting each line. -/
+  | runZcashBench
   deriving Inhabited
 
 instance : Lean.ToJson Cmd := ⟨fun _ => Lean.Json.null⟩

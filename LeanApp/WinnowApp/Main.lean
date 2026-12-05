@@ -6,6 +6,7 @@ import WinnowApp.Sample
 import WinnowApp.Real
 import WinnowApp.E2E
 import Winnow.Pqsb.Search
+import PastaBench.Run
 
 /-! The Winnow app in LeanNative native mode: the model and screens (Update, View and the area modules),
 the commands run by `perform` against the `Backend` (the Lean wallet and network) and the shell's
@@ -146,6 +147,21 @@ def pqsbBench : IO Unit := do
     for threads in (if cores > 1 then [1, cores] else [1]) do
       let rate ← Winnow.Pqsb.Search.calibrate threads 3000
       IO.eprintln s!"[pqsb-bench] {threads} of {cores} threads: {rate.toUInt64} tries a second"
+
+/-- `WINNOW_ZCASH_BENCH=1` (Debug builds only; passed with `SIMCTL_CHILD_` by `simctl launch`, or in the
+environment `devicectl` launches a phone's app with): runs `zcash-bench` in the app as it is built, on a thread
+of its own, and writes its lines to standard error. It is the same checks and timings the Mac prints
+(`PastaBench.run`), so what a phone prints here says whether proving and scanning in Lean are fast enough on
+it. `WINNOW_ZCASH_BENCH=quick` shortens the timings. -/
+def zcashBench : IO Unit := do
+  unless (← debugBuild.get) do return
+  let quick ← match (← IO.getEnv "WINNOW_ZCASH_BENCH") with
+    | some "1" => pure false
+    | some "quick" => pure true
+    | _ => return
+  discard <| IO.asTask (prio := .dedicated) do
+    let ok ← PastaBench.run quick fun line => IO.eprintln s!"[zcash-bench] {line}"
+    IO.eprintln s!"[zcash-bench] {if ok then "done" else "a check failed"}"
 
 /-- Run `act` in a task and post its answer, or `failed gen target false message`. -/
 def background (fx : Effects Host) (gen : Nat) (target : FailTarget) (act : IO Host) : IO Unit :=
@@ -291,6 +307,7 @@ def bootApp (fx : Effects Host) : IO Unit := discard <| IO.asTask do
   let debug := (build.getObjValAs? Bool "debug").toOption.getD false
   debugBuild.set debug
   pqsbBench
+  zcashBench
   let mode ← if debug then resolveE2E else pure none
   let paths := (← IO.wait (← fx.ask "paths" Json.null))
   let support := (paths.getObjValAs? String "support").toOption.getD "."
@@ -782,6 +799,13 @@ def perform (c : Cmd) (fx : Effects Host) : IO Unit := do
   let b ← backendRef.get
   match c with
   | .boot => bootApp fx
+  | .runZcashBench =>
+    -- the same function the Debug hook runs, on a thread of its own; a failure inside it ends as a failed check
+    discard <| IO.asTask (prio := .dedicated) do
+      -- test mode runs the short timings: a journey waits for the end, and its figures are not the point
+      let quick := (← e2eRef.get).isSome
+      let ok ← try PastaBench.run quick (fun line => fx.post (.zcashBenchLine line)) catch _ => pure false
+      fx.post (.zcashBenchDone ok)
   | .saveSettings .. | .openWallet .. | .openSlot .. | .createWallet .. | .importWallet .. | .finishOnboarding ..
   | .deleteWallet .. | .renameWallet .. =>
     performWallet b fx c

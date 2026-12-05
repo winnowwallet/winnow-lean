@@ -96,6 +96,9 @@ def stepSettings (msg : SettingsMsg) (m : Model) : Model × List Cmd :=
   | .openPapers => ({ m with paper := none }.present .papers, [])
   | .openPaper i => ({ m with paper := some i }, [])
   | .closePaper => ({ m with paper := none }, [])
+  | .openZcashBench => (m.present .zcashBench, [])
+  | .runZcashBench =>
+    if m.zcashBench.running then (m, []) else ({ m with zcashBench := { running := true } }, [.runZcashBench])
   | .refreshPeers => (m, [.connectedPeers g])
   | .askResetPeers => ({ m with confirm := some .resetPeers }, [])
   | .resetPeers => ({ m with confirm := none, settingsDraft := { d with resettingPeers := true } }, [.resetPeers g])
@@ -291,7 +294,8 @@ def settingsSections (m : Model) : List H :=
   [networkSection m] ++ walletsSection m ++ [securitySection m, backupSection m] ++
   [.section "About" ""
     ([.identified Ids.appVersion (.labeled "Version" (m.appVersion.getD "Unknown")), .labeled "Wallet ID" (m.walletID.getD "—")] ++
-     [navLink "Design papers" (some (.settings .openPapers)) (symbol := "doc.text")])] ++
+     [navLink "Design papers" (some (.settings .openPapers)) (symbol := "doc.text"),
+      .identified Ids.zcashBenchLink (navLink "Zcash speed test" (some (.settings .openZcashBench)) (symbol := "speedometer"))])] ++
   (if m.walletID.isSome then
     [.section "Danger zone" s!"Removes {m.walletLabel} ({m.walletID.getD ""}), this device's {s.network.name} profile that is open, so you can create or import another. The key is deleted from this device; restore it from your iCloud backup or a backup file that includes the recovery phrase, or the money is gone. People you added stay on this phone, and block headers are kept, so the next wallet does not re-sync the chain."
       [.button "Delete wallet from this device" .destructive (some (.settings .askDelete))]] else [])
@@ -309,6 +313,29 @@ def papersSheet (m : Model) (inner : List H) : H :=
     formSheet "Design papers" (some .closeSheet) [closeBar "Done"]
       (papers.zipIdx.map fun ((_, title, blurb), i) =>
           .col [navLink title (some (.settings (.openPaper i))), caption blurb]) inner
+
+/-- Settings → About → "Zcash speed test". Winnow is to hold Zcash's shielded pool with a prover and a block
+scanner written in Lean, and whether that is fast enough is a question about each phone. This runs the
+arithmetic they will rest on (`PastaBench.run`: checked first against plain arithmetic, then timed) and shows
+what it prints, for the person to copy and send. It uses no key and no network. -/
+def zcashBenchText (m : Model) : String := "\n".intercalate m.zcashBench.lines.toList
+
+def zcashBenchSheet (m : Model) (inner : List H) : H :=
+  let b := m.zcashBench
+  formSheet "Zcash speed test" (some .closeSheet) [closeBar "Done"]
+    ([.section "" "Times the arithmetic that Zcash's shielded payments will need, on this device. It uses no key and no network, and nothing is sent anywhere. It takes a minute or two, on every core, and warms the phone: run it plugged in, out of Low Power Mode, and keep Winnow open until it ends."
+        [.identified Ids.zcashBenchRun
+          (.button (if b.running then "Running…" else if b.finished.isSome then "Run again" else "Run") .plain
+            (if b.running then none else some (.settings .runZcashBench)))]] ++
+     (match b.finished with
+      | some ok =>
+        [.section (if ok then "Finished" else "A check failed") (if ok then "Copy the results and send them to whoever asked you to run this." else "A check of the arithmetic failed on this device, so nothing was timed. Copy what is below and send it.")
+          [.identified Ids.zcashBenchCopy
+            (.button (if m.copied == some "zcash.bench" then "Copied" else "Copy results") .plain
+              (some (.copy "zcash.bench" (zcashBenchText m))))]]
+      | none => []) ++
+     (if b.lines.isEmpty then [] else
+        [.identified Ids.zcashBenchLines (.section "Results" "" (b.lines.toList.map fun line => literal line))])) inner
 
 /-- `ReadSideDocumentView`. -/
 def readSideSheet (inner : List H) : H :=

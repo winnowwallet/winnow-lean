@@ -236,6 +236,21 @@ is the design, the rules and the results; this is where to look.
 - **Its tests**: pqsb-test, pqsb-regtest, two fuzz targets, backend-test's `pqsbFlow`, records-test's
   `lockScreens`, the journey `quantumSafeLock`, and `pqsb-bench` for the search's speed.
 
+## Not from upstream: a Zcash speed test (2026-12-04)
+
+Winnow is to hold Zcash: transparent addresses and the shielded Ironwood pool, with the prover and the block
+scanner written in Lean like everything else. Whether Lean is fast enough for that is a question about each
+phone, so the first thing built is the measurement. `Ironwood/` is a Lake package of its own (to become a
+repository of its own) holding candidate arithmetic for the two Pasta fields and for Vesta, none of it proved
+and none of it used by the wallet, and a benchmark that checks each routine against a plainer one and then
+times it ([Ironwood/README.md](Ironwood/README.md)).
+- **In the app**: Settings → About → Zcash speed test runs it on a thread of its own, shows its lines as they
+  come and offers them to copy (`WinnowApp/Settings.lean`'s `zcashBenchSheet`; `Cmd.runZcashBench` in
+  `Main.lean`). It uses no key and no network. A Debug build launched with `WINNOW_ZCASH_BENCH=1` writes the
+  same lines to standard error.
+- **Its tests**: `zcash-bench --quick` in CI's `lean` job, records-test's nine checks of the sheet, and a
+  step of the journey `settingsAndSyncControls`, which runs it in the app itself.
+
 ## Tracking upstream "one wallet" (#259, with #256 nested multisig)
 
 The next upstream step is winnowwallet/winnow#259 at d2ca878, which includes #256 (nested multisig).

@@ -39,7 +39,7 @@ jobs:
       # up: delete the variable before it goes away, or the jobs wait for it). A fork's pull request always runs
       # on GitHub's: only a branch of this repository (never a fork, nor a fork since deleted) gets the self-hosted label.
       runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.MACOS_RUNNER || 'macos-26' }}
-      lean-packages: Lean LeanApp
+      lean-packages: Lean Ironwood LeanApp
       build-targets: |
         Lean multisig-test ledger-test silent-payment-test card-keys-test card-regtest crypto-test segwit-test secpct-test pqsb-test pqsb-regtest io-test multisig-differential segwit-regtest census-check fuzz
         LeanApp records-test multisig-app-test ledger-transport-test backend-test cloud-backup-test device-sync-test journeys
@@ -64,6 +64,7 @@ jobs:
         Lean .lake/build/bin/secpct-test 2000
         Lean .lake/build/bin/pqsb-test
         Lean .lake/build/bin/fuzz --iterations 10000 --seed "0x${GITHUB_SHA:0:16}"
+        Ironwood .lake/build/bin/zcash-bench --quick
         LeanApp .lake/build/bin/records-test
         LeanApp .lake/build/bin/multisig-app-test
         LeanApp .lake/build/bin/ledger-transport-test

@@ -5,7 +5,7 @@ import Journeys.Screens
 Walks real user-facing controls that the main happy-path and failure journeys do not reach:
 - `settingsAndSyncControls`: onboarding iCloud re-check, Appearance picker, Sync now + diagnostics copy,
   Block explorer presets/custom URL + "What this trades away", Chain verification from genesis, gateway
-  re-check, Recovery phrase copy, and Design papers;
+  re-check, Recovery phrase copy, Design papers, and the Zcash speed test;
 - `signersPeopleAndSendControls`: Receive copy/label cancel/save/remove + own display name + external
   explorer confirmation, Signers add/open/rename/remove, Saved recipients add/rename/choose/clear/card/remove,
   Send fee priority + New payment, Payment detail label edit + recipient save/remove + sender label/attach/send/remove;
@@ -124,7 +124,20 @@ def settingsAndSyncControls : Journey := ⟨"settingsAndSyncControls", do
     tap (.button "Design papers")
     waitFor (.nav "Design papers") 10
     tap (.button "Done")
-    expectGone (.nav "Design papers") 10⟩
+    expectGone (.nav "Design papers") 10
+
+  step "Settings → About → Zcash speed test: run it, see its lines, copy the results" do
+    scrolled zcashBenchLink
+    tap zcashBenchLink
+    waitFor (.nav "Zcash speed test") 10
+    tap zcashBenchRun
+    -- test mode runs the short timings; the checks alone take a few seconds on a slow runner
+    waitFor zcashBenchCopy 240
+    waitFor (.text "trial decryptions a second on one core") 10
+    tap zcashBenchCopy
+    waitFor (.button "Copied") 10
+    tap (.button "Done")
+    expectGone (.nav "Zcash speed test") 10⟩
 
 /-- Receive labels & own name, Signer rename/remove, Saved recipients & priority send, and Payment detail actions. -/
 def signersPeopleAndSendControls : Journey := ⟨"signersPeopleAndSendControls", do

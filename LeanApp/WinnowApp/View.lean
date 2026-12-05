@@ -43,6 +43,7 @@ def sheetView (m : Model) (s : Sheet) (inner : List H) : H :=
   | .exportBundle => exportSheet m inner
   | .revealPhrase => revealSheet m inner
   | .papers => papersSheet m inner
+  | .zcashBench => zcashBenchSheet m inner
   | .readSide => readSideSheet inner
   | .signerPicker => signerPickerSheet m inner
   | .ledgerNearby => ledgerNearbySheet m inner

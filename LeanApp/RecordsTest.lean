@@ -1275,6 +1275,29 @@ def settingsScreen (root : System.FilePath) : IO Unit := do
   check "papers: back to the list" (back.paper.isNone && contains (renderedH (papersSheet back [])) "A phone wallet")
   let (done, _) := step .closeSheet paper
   check "papers: closing forgets the page" (done.sheets.isEmpty && done.paper.isNone)
+  -- Settings → About → Zcash speed test: one run at a time, its lines as they come, a copy when it ends
+  check "zcash speed test: Settings offers it" (contains (rendered (update (.home .openSettings) m)) "Zcash speed test")
+  let (bench, _) := stepSettings .openZcashBench m
+  let benchSheet (m : Model) : String := renderedH (zcashBenchSheet m [])
+  check "zcash speed test: the sheet, with nothing run" (bench.topSheet == some .zcashBench &&
+    contains (benchSheet bench) "no key and no network" && !contains (benchSheet bench) "Copy results")
+  let (running, benchCmds) := stepSettings .runZcashBench bench
+  check "zcash speed test: Run starts one" (running.zcashBench.running && benchCmds.length == 1 &&
+    contains (benchSheet running) "Running…")
+  check "zcash speed test: Run while one runs starts nothing" (stepSettings .runZcashBench running).2.isEmpty
+  let lined := update (.host (.zcashBenchLine "     Fp multiply: 30.0 ns")) running
+  check "zcash speed test: a line shows as it comes" (contains (benchSheet lined) "Fp multiply: 30.0 ns" &&
+    !contains (benchSheet lined) "Copy results")
+  let ended := update (.host (.zcashBenchDone true)) lined
+  check "zcash speed test: the end offers the copy and another run" (!ended.zcashBench.running &&
+    contains (benchSheet ended) "Copy results" && contains (benchSheet ended) "Run again")
+  check "zcash speed test: a failed check says so"
+    (contains (benchSheet (update (.host (.zcashBenchDone false)) lined)) "A check failed")
+  let (again, _) := stepSettings .runZcashBench ended
+  check "zcash speed test: another run starts clean" (again.zcashBench.lines.isEmpty && again.zcashBench.running)
+  let (shut, shutCmds) := step .closeSheet lined
+  check "zcash speed test: closing the sheet leaves the run and its lines"
+    (shut.sheets.isEmpty && shut.zcashBench.running && shut.zcashBench.lines.size == 1 && shutCmds.isEmpty)
   -- Refresh and Reset peers
   calls.set #[]
   let (m, _) ← tap .refreshPeers m

@@ -1,0 +1,268 @@
+import PastaCt.Word
+
+/-! # Two candidate layouts for the Pasta fields
+
+Both fields are 2²⁵⁴ + (a 126-bit number) + 1, so neither has secp256k1's shortcut for reduction: an element is
+kept in Montgomery form (`x·2²⁵⁶ mod m`), four words, least significant first, always below the modulus.
+
+Lean has no 64×64→128 multiply, so the question this file exists to answer is which way of building one costs
+least once compiled:
+
+* `Mont64`: 64-bit limbs, each product built from four 32-bit products (`mulWide`), as SecpCt does.
+* `Mont32`: the same four words split into eight 32-bit limbs for the multiplication, where a limb product
+  plus two limbs fits a word and no carry has to be reconstructed.
+
+Each core takes the modulus limbs as arguments and is inlined into the two fields, so the compiler sees them as
+constants (a zero limb, a limb that is a power of two, a limb that is 1). Nothing here is proved. -/
+
+namespace PastaBench
+open PastaCt
+
+structure Fe where
+  a0 : UInt64
+  a1 : UInt64
+  a2 : UInt64
+  a3 : UInt64
+  deriving Inhabited, BEq
+
+namespace Fe
+
+def toNat (a : Fe) : Nat := a.a0.toNat + (a.a1.toNat <<< 64) + (a.a2.toNat <<< 128) + (a.a3.toNat <<< 192)
+
+def ofNat (n : Nat) : Fe := ⟨n.toUInt64, (n >>> 64).toUInt64, (n >>> 128).toUInt64, (n >>> 192).toUInt64⟩
+
+@[inline] def choose (m : UInt64) (a b : Fe) : Fe :=
+  ⟨select m a.a0 b.a0, select m a.a1 b.a1, select m a.a2 b.a2, select m a.a3 b.a3⟩
+
+@[inline] def isZero (a : Fe) : Bool := (a.a0 ||| a.a1 ||| a.a2 ||| a.a3) == 0
+
+end Fe
+
+/-- `x − m` when `x ≥ m`, else `x`, for `x < 2m`. -/
+@[inline] def canon (p0 p1 p2 p3 u0 u1 u2 u3 : UInt64) : Fe :=
+  let (v0, k) := sbb u0 p0 0
+  let (v1, k) := sbb u1 p1 k
+  let (v2, k) := sbb u2 p2 k
+  let (v3, k) := sbb u3 p3 k
+  let m := mask k
+  ⟨select m u0 v0, select m u1 v1, select m u2 v2, select m u3 v3⟩
+
+/-- `a + b`: both are below the modulus, which is below 2²⁵⁵, so the sum cannot carry out. -/
+@[inline] def addCore (p0 p1 p2 p3 : UInt64) (a b : Fe) : Fe :=
+  let (s0, k) := adc a.a0 b.a0 0
+  let (s1, k) := adc a.a1 b.a1 k
+  let (s2, k) := adc a.a2 b.a2 k
+  let (s3, _) := adc a.a3 b.a3 k
+  canon p0 p1 p2 p3 s0 s1 s2 s3
+
+/-- `a − b`: on a borrow the modulus is added back. -/
+@[inline] def subCore (p0 p1 p2 p3 : UInt64) (a b : Fe) : Fe :=
+  let (d0, k) := sbb a.a0 b.a0 0
+  let (d1, k) := sbb a.a1 b.a1 k
+  let (d2, k) := sbb a.a2 b.a2 k
+  let (d3, k) := sbb a.a3 b.a3 k
+  let m := mask k
+  let (d0, k) := adc d0 (p0 &&& m) 0
+  let (d1, k) := adc d1 (p1 &&& m) k
+  let (d2, k) := adc d2 (p2 &&& m) k
+  let (d3, _) := adc d3 (p3 &&& m) k
+  ⟨d0, d1, d2, d3⟩
+
+namespace Mont64
+
+/-- One round: `(t + aᵢ·b + m·p) / 2⁶⁴`, with `m` chosen so the low word vanishes. `t < 2p` going in and
+coming out, so four words hold it. -/
+@[inline] def step (p0 p1 p2 p3 inv ai b0 b1 b2 b3 t0 t1 t2 t3 : UInt64) : UInt64 × UInt64 × UInt64 × UInt64 :=
+  let (s0, s1, s2, s3, s4) := mulRow ai b0 b1 b2 b3 t0 t1 t2 t3
+  let m := s0 * inv
+  let (k, _) := mulAdd m p0 s0 0
+  let (k, r0) := mulAdd m p1 s1 k
+  let (k, r1) := mulAdd m p2 s2 k
+  let (k, r2) := mulAdd m p3 s3 k
+  (r0, r1, r2, s4 + k)
+
+@[inline] def mul (p0 p1 p2 p3 inv : UInt64) (a b : Fe) : Fe :=
+  let (t0, t1, t2, t3) := step p0 p1 p2 p3 inv a.a0 b.a0 b.a1 b.a2 b.a3 0 0 0 0
+  let (t0, t1, t2, t3) := step p0 p1 p2 p3 inv a.a1 b.a0 b.a1 b.a2 b.a3 t0 t1 t2 t3
+  let (t0, t1, t2, t3) := step p0 p1 p2 p3 inv a.a2 b.a0 b.a1 b.a2 b.a3 t0 t1 t2 t3
+  let (t0, t1, t2, t3) := step p0 p1 p2 p3 inv a.a3 b.a0 b.a1 b.a2 b.a3 t0 t1 t2 t3
+  canon p0 p1 p2 p3 t0 t1 t2 t3
+
+end Mont64
+
+namespace Mont32
+
+/-- `t + x·y + c` for 32-bit `t`, `x`, `y`, `c`: it fits a word. The low half and what is carried. -/
+@[inline] def acc (t x y c : UInt64) : UInt64 × UInt64 :=
+  let v := t + x * y + c
+  (v &&& 0xFFFFFFFF, v >>> 32)
+
+/-- `t + x·(y0..y7)` in nine limbs. -/
+@[inline] def row (x y0 y1 y2 y3 y4 y5 y6 y7 t0 t1 t2 t3 t4 t5 t6 t7 t8 : UInt64) :
+    UInt64 × UInt64 × UInt64 × UInt64 × UInt64 × UInt64 × UInt64 × UInt64 × UInt64 :=
+  let (t0, c) := acc t0 x y0 0
+  let (t1, c) := acc t1 x y1 c
+  let (t2, c) := acc t2 x y2 c
+  let (t3, c) := acc t3 x y3 c
+  let (t4, c) := acc t4 x y4 c
+  let (t5, c) := acc t5 x y5 c
+  let (t6, c) := acc t6 x y6 c
+  let (t7, c) := acc t7 x y7 c
+  (t0, t1, t2, t3, t4, t5, t6, t7, t8 + c)
+
+/-- `(t + m·q) / 2³²`, with `m` chosen so the low limb vanishes. -/
+@[inline] def red (q0 q1 q2 q3 q4 q5 q6 q7 inv t0 t1 t2 t3 t4 t5 t6 t7 t8 : UInt64) :
+    UInt64 × UInt64 × UInt64 × UInt64 × UInt64 × UInt64 × UInt64 × UInt64 × UInt64 :=
+  let m := (t0 * inv) &&& 0xFFFFFFFF
+  let (_, c) := acc t0 m q0 0
+  let (r0, c) := acc t1 m q1 c
+  let (r1, c) := acc t2 m q2 c
+  let (r2, c) := acc t3 m q3 c
+  let (r3, c) := acc t4 m q4 c
+  let (r4, c) := acc t5 m q5 c
+  let (r5, c) := acc t6 m q6 c
+  let (r6, c) := acc t7 m q7 c
+  let v := t8 + c
+  (r0, r1, r2, r3, r4, r5, r6, v &&& 0xFFFFFFFF, v >>> 32)
+
+@[inline] def mul (q0 q1 q2 q3 q4 q5 q6 q7 inv : UInt64) (p0 p1 p2 p3 : UInt64) (a b : Fe) : Fe :=
+  let x0 := a.a0 &&& 0xFFFFFFFF; let x1 := a.a0 >>> 32
+  let x2 := a.a1 &&& 0xFFFFFFFF; let x3 := a.a1 >>> 32
+  let x4 := a.a2 &&& 0xFFFFFFFF; let x5 := a.a2 >>> 32
+  let x6 := a.a3 &&& 0xFFFFFFFF; let x7 := a.a3 >>> 32
+  let y0 := b.a0 &&& 0xFFFFFFFF; let y1 := b.a0 >>> 32
+  let y2 := b.a1 &&& 0xFFFFFFFF; let y3 := b.a1 >>> 32
+  let y4 := b.a2 &&& 0xFFFFFFFF; let y5 := b.a2 >>> 32
+  let y6 := b.a3 &&& 0xFFFFFFFF; let y7 := b.a3 >>> 32
+  let (t0, t1, t2, t3, t4, t5, t6, t7, t8) := row x0 y0 y1 y2 y3 y4 y5 y6 y7 0 0 0 0 0 0 0 0 0
+  let (t0, t1, t2, t3, t4, t5, t6, t7, t8) := red q0 q1 q2 q3 q4 q5 q6 q7 inv t0 t1 t2 t3 t4 t5 t6 t7 t8
+  let (t0, t1, t2, t3, t4, t5, t6, t7, t8) := row x1 y0 y1 y2 y3 y4 y5 y6 y7 t0 t1 t2 t3 t4 t5 t6 t7 t8
+  let (t0, t1, t2, t3, t4, t5, t6, t7, t8) := red q0 q1 q2 q3 q4 q5 q6 q7 inv t0 t1 t2 t3 t4 t5 t6 t7 t8
+  let (t0, t1, t2, t3, t4, t5, t6, t7, t8) := row x2 y0 y1 y2 y3 y4 y5 y6 y7 t0 t1 t2 t3 t4 t5 t6 t7 t8
+  let (t0, t1, t2, t3, t4, t5, t6, t7, t8) := red q0 q1 q2 q3 q4 q5 q6 q7 inv t0 t1 t2 t3 t4 t5 t6 t7 t8
+  let (t0, t1, t2, t3, t4, t5, t6, t7, t8) := row x3 y0 y1 y2 y3 y4 y5 y6 y7 t0 t1 t2 t3 t4 t5 t6 t7 t8
+  let (t0, t1, t2, t3, t4, t5, t6, t7, t8) := red q0 q1 q2 q3 q4 q5 q6 q7 inv t0 t1 t2 t3 t4 t5 t6 t7 t8
+  let (t0, t1, t2, t3, t4, t5, t6, t7, t8) := row x4 y0 y1 y2 y3 y4 y5 y6 y7 t0 t1 t2 t3 t4 t5 t6 t7 t8
+  let (t0, t1, t2, t3, t4, t5, t6, t7, t8) := red q0 q1 q2 q3 q4 q5 q6 q7 inv t0 t1 t2 t3 t4 t5 t6 t7 t8
+  let (t0, t1, t2, t3, t4, t5, t6, t7, t8) := row x5 y0 y1 y2 y3 y4 y5 y6 y7 t0 t1 t2 t3 t4 t5 t6 t7 t8
+  let (t0, t1, t2, t3, t4, t5, t6, t7, t8) := red q0 q1 q2 q3 q4 q5 q6 q7 inv t0 t1 t2 t3 t4 t5 t6 t7 t8
+  let (t0, t1, t2, t3, t4, t5, t6, t7, t8) := row x6 y0 y1 y2 y3 y4 y5 y6 y7 t0 t1 t2 t3 t4 t5 t6 t7 t8
+  let (t0, t1, t2, t3, t4, t5, t6, t7, t8) := red q0 q1 q2 q3 q4 q5 q6 q7 inv t0 t1 t2 t3 t4 t5 t6 t7 t8
+  let (t0, t1, t2, t3, t4, t5, t6, t7, t8) := row x7 y0 y1 y2 y3 y4 y5 y6 y7 t0 t1 t2 t3 t4 t5 t6 t7 t8
+  let (t0, t1, t2, t3, t4, t5, t6, t7, _) := red q0 q1 q2 q3 q4 q5 q6 q7 inv t0 t1 t2 t3 t4 t5 t6 t7 t8
+  canon p0 p1 p2 p3 (t0 ||| (t1 <<< 32)) (t2 ||| (t3 <<< 32)) (t4 ||| (t5 <<< 32)) (t6 ||| (t7 <<< 32))
+
+end Mont32
+
+/-! ## The two fields, each in both layouts
+
+Constants are from `scripts/pasta-constants`. `r2` is 2⁵¹² mod m, which takes a number into Montgomery form;
+`one` is 2²⁵⁶ mod m. -/
+
+namespace Fp
+
+def r2 : Fe := ⟨0x8c78ecb30000000f, 0xd7d30dbd8b0de0e7, 0x7797a99bc3c95d18, 0x096d41af7b9cb714⟩
+def one : Fe := ⟨0x34786d38fffffffd, 0x992c350be41914ad, 0xffffffffffffffff, 0x3fffffffffffffff⟩
+def zero : Fe := ⟨0, 0, 0, 0⟩
+def modulus : Nat := 0x40000000000000000000000000000000224698fc094cf91b992d30ed00000001
+
+def add (a b : Fe) : Fe := addCore 0x992d30ed00000001 0x224698fc094cf91b 0 0x4000000000000000 a b
+def sub (a b : Fe) : Fe := subCore 0x992d30ed00000001 0x224698fc094cf91b 0 0x4000000000000000 a b
+
+def mul64 (a b : Fe) : Fe :=
+  Mont64.mul 0x992d30ed00000001 0x224698fc094cf91b 0 0x4000000000000000 0x992d30ecffffffff a b
+
+def mul32 (a b : Fe) : Fe :=
+  Mont32.mul 0x00000001 0x992d30ed 0x094cf91b 0x224698fc 0 0 0 0x40000000 0xffffffff
+    0x992d30ed00000001 0x224698fc094cf91b 0 0x4000000000000000 a b
+
+end Fp
+
+namespace Fq
+
+def r2 : Fe := ⟨0xfc9678ff0000000f, 0x67bb433d891a16e3, 0x7fae231004ccf590, 0x096d41af7ccfdaa9⟩
+def one : Fe := ⟨0x5b2b3e9cfffffffd, 0x992c350be3420567, 0xffffffffffffffff, 0x3fffffffffffffff⟩
+def zero : Fe := ⟨0, 0, 0, 0⟩
+def modulus : Nat := 0x40000000000000000000000000000000224698fc0994a8dd8c46eb2100000001
+
+def add (a b : Fe) : Fe := addCore 0x8c46eb2100000001 0x224698fc0994a8dd 0 0x4000000000000000 a b
+def sub (a b : Fe) : Fe := subCore 0x8c46eb2100000001 0x224698fc0994a8dd 0 0x4000000000000000 a b
+
+def mul64 (a b : Fe) : Fe :=
+  Mont64.mul 0x8c46eb2100000001 0x224698fc0994a8dd 0 0x4000000000000000 0x8c46eb20ffffffff a b
+
+def mul32 (a b : Fe) : Fe :=
+  Mont32.mul 0x00000001 0x8c46eb21 0x0994a8dd 0x224698fc 0 0 0 0x40000000 0xffffffff
+    0x8c46eb2100000001 0x224698fc0994a8dd 0 0x4000000000000000 a b
+
+end Fq
+
+end PastaBench
+
+/-! ## What the curve and the FFT need beyond the three operations
+
+The 32-bit layout is the multiplication from here on (see the benchmark's first lines for why). -/
+
+namespace PastaBench
+
+/-- `a ^ e` for an exponent that is not secret. -/
+@[specialize] def powWith (mul : Fe → Fe → Fe) (one : Fe) (a : Fe) (e : Nat) : Fe := Id.run do
+  let mut r := one
+  let bits := e.log2 + 1
+  for i' in [0:bits] do
+    let i := bits - 1 - i'
+    r := mul r r
+    if e.testBit i then r := mul r a
+  r
+
+/-- Tonelli–Shanks for a field whose `m − 1 = 2³² · t`: a square root, or none. Not constant-time: for points
+that arrive in the open. `root` has order exactly 2³². -/
+@[specialize] def sqrtWith (mul : Fe → Fe → Fe) (one root : Fe) (t : Nat) (a : Fe) : Option Fe := Id.run do
+  if a.isZero then return some a
+  let w := powWith mul one a ((t - 1) / 2)
+  let mut x := mul a w
+  let mut b := mul x w
+  let mut c := root
+  let mut m := 32
+  for _ in [0:33] do
+    if b == one then return some x
+    -- the least i with b^(2^i) = 1
+    let mut i := 0
+    let mut bb := b
+    while i < m && bb != one do
+      bb := mul bb bb
+      i := i + 1
+    if i == m then return none
+    let mut wv := c
+    for _ in [0:m - i - 1] do
+      wv := mul wv wv
+    x := mul x wv
+    c := mul wv wv
+    b := mul b c
+    m := i
+  return none
+
+namespace Fp
+def mul (a b : Fe) : Fe := mul32 a b
+def ofNatM (n : Nat) : Fe := mul (Fe.ofNat (n % modulus)) r2
+def toNatM (a : Fe) : Nat := (mul a (Fe.ofNat 1)).toNat
+def neg (a : Fe) : Fe := sub zero a
+def pow (a : Fe) (e : Nat) : Fe := powWith mul one a e
+def inv (a : Fe) : Fe := pow a (modulus - 2)
+/-- Of order exactly 2³² (`scripts/pasta-constants`). -/
+def root : Fe := ofNatM 0x2bce74deac30ebda362120830561f81aea322bf2b7bb7584bdad6fabd87ea32f
+def sqrt? (a : Fe) : Option Fe := sqrtWith mul one root ((modulus - 1) >>> 32) a
+end Fp
+
+namespace Fq
+def mul (a b : Fe) : Fe := mul32 a b
+def ofNatM (n : Nat) : Fe := mul (Fe.ofNat (n % modulus)) r2
+def toNatM (a : Fe) : Nat := (mul a (Fe.ofNat 1)).toNat
+def neg (a : Fe) : Fe := sub zero a
+def pow (a : Fe) (e : Nat) : Fe := powWith mul one a e
+def inv (a : Fe) : Fe := pow a (modulus - 2)
+def root : Fe := ofNatM 0x2de6a9b8746d3f589e5c4dfd492ae26e9bb97ea3c106f049a70e2c1102b6d05f
+def sqrt? (a : Fe) : Option Fe := sqrtWith mul one root ((modulus - 1) >>> 32) a
+end Fq
+
+end PastaBench
