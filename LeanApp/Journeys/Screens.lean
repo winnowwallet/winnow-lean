@@ -155,17 +155,37 @@ def Run.paste (r : Run) (text : String) (button : Find) : UI Unit := do
 
 /-! ## Onboarding and home -/
 
+/-- Taps `button` and waits up to `within` seconds for `arrived` to hold, retrying the tap every
+`retryEvery` seconds while `button` stays present, enabled, and hittable (hosted simulators occasionally
+drop a single tap while SwiftUI views or sheets settle). -/
+def tapToAdvance (button : Find) (what : String) (arrived : UI Bool)
+    (retryEvery : Float := 5) (within : Float := 30) : UI Unit := do
+  let deadline := (← IO.monoMsNow) + (within * 1000).toUInt64.toNat
+  tap button
+  if ← arrived then return
+  let mut nextRetry := (← IO.monoMsNow) + (retryEvery * 1000).toUInt64.toNat
+  repeat
+    if ← arrived then return
+    let now ← IO.monoMsNow
+    if now ≥ deadline then break
+    if now ≥ nextRetry then
+      let st ← state button
+      if !(← arrived) && st.present && st.enabled && st.hittable then
+        try tap button catch _ => pure ()
+        if ← arrived then return
+      nextRetry := (← IO.monoMsNow) + (retryEvery * 1000).toUInt64.toNat
+    pause 0.25
+  unless ← arrived do failure what
+
 /-- Creates the wallet (creation opens it): the home screen with its balance. With the simulated Ledger
 (`bluetooth`), onboarding ends with the Bluetooth card over the home instead, which the journey answers. -/
 def createWallet (bluetooth := false) : UI Unit := do
-  waitFor createWalletButton 60
+  waitFor createWalletButton 90
   shot "01-onboarding"
-  tap createWalletButton
-  if bluetooth then
-    waitFor bluetoothIntroCard 60
-  else
-    waitFor receiveButton 60
-    waitFor balanceText 30
+  let target := if bluetooth then bluetoothIntroCard else receiveButton
+  tapToAdvance createWalletButton s!"{target} does not appear within 60 s" (exists? target)
+    (retryEvery := 10) (within := 60)
+  unless bluetooth do waitFor balanceText 30
 
 def balance : UI (Option Nat) := amount balanceText
 
@@ -188,14 +208,14 @@ def backToWalletList : UI Unit := do
     if ← exists? .back then
       try tap .back catch _ => pure ()
     pause 0.5
-  waitFor receiveButton 10
-  waitFor balanceText 10
+  waitFor receiveButton 30
+  waitFor balanceText 30
 
 /-- The home's Settings button: Appearance, Network, Security, Backup. -/
 def openSettings : UI Unit := do
-  waitFor settingsButton 10
-  tap settingsButton
-  waitFor networkSyncButton 10
+  waitFor settingsButton 20
+  tapToAdvance settingsButton "networkSyncButton does not appear within 30 s" (exists? networkSyncButton)
+    (retryEvery := 5) (within := 30)
 
 /-- Settings → Security → Multisig accounts: Create, Join and the accounts. -/
 def openMultisigAccounts : UI Unit := do
@@ -215,13 +235,11 @@ def openAccountRow (account : String) : UI Unit := do
 namespace Receive
 
 /-- Opens Receive and reads the address it shows. The first address of a run on a simulator just booted can take
-longer than 30 s (the first journey of a CI shard timed out at 30 twice: #133, #134). -/
+longer than 30 s (the first journey of a CI shard timed out at 30 twice: #133, #134), and tapping Receive while
+Home settles can drop, so the sheet opening itself is retried before waiting on the address. -/
 def address : UI String := do
-  tap receiveButton
-  -- If Home was still settling when tapped and the Receive sheet did not open, tap once more rather than
-  -- waiting 90 s on Home.
-  unless ← exists? closeReceiveButton 5 do
-    if ← exists? receiveButton then tap receiveButton
+  tapToAdvance receiveButton "closeReceiveButton does not appear within 30 s" (exists? closeReceiveButton)
+    (retryEvery := 5) (within := 30)
   waitFor receiveAddress 90
   let address ← text receiveAddress
   expect (address.startsWith "bcrt1") s!"not a regtest address: {address}"
@@ -558,10 +576,10 @@ namespace Profiles
 
 /-- Opens the Home's Profiles sheet by tapping the open profile's name. -/
 def openSheet : UI Unit := do
-  waitFor walletNameButton 10
+  waitFor walletNameButton 20
   scrolled walletNameButton
-  tap walletNameButton
-  waitFor renameWalletButton 10
+  tapToAdvance walletNameButton "renameWalletButton does not appear within 30 s" (exists? renameWalletButton)
+    (retryEvery := 5) (within := 30)
 
 /-- Renames the open profile (from Settings or the Profiles sheet). On a simulator, typing into
 `renameWalletField` submits on return and closes the sheet; headless, `saveWalletNameButton` saves it. -/

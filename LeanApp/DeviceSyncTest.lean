@@ -260,6 +260,12 @@ def device (root : System.FilePath) (name : String) (cloud : MemoryCloud) (cloud
 
 namespace Device
 
+/-- Waits until any scheduled automatic backup upload has finished. -/
+def settleBackup (d : Device) : IO Unit :=
+  discard <| waitUntil 2_000 (every := 10) do
+    let s ← d.app.controller.get
+    return !s.scheduled && !s.busy
+
 /-- A new wallet, its first backup saved. -/
 def create (d : Device) : TM String := do
   discard <| d.backend.openWallet .signet d.dir
@@ -268,9 +274,7 @@ def create (d : Device) : TM String := do
   let id ← d.backend.createWallet .signet d.dir
   unless ← waitUntil 5_000 (every := 10) (do return (← d.app.controller.get).lastSaved.isSome) do throw "the first backup was not saved"
   -- the scheduled update is over: from here a test says when a backup is saved
-  discard <| waitUntil 2_000 (every := 10) do
-    let s ← d.app.controller.get
-    return !s.scheduled && !s.busy
+  d.settleBackup
   return id
 
 /-- This device's backup saved now, with what it holds. -/
@@ -279,8 +283,10 @@ def publish (d : Device) : IO Unit :=
     let bundle ← d.app.exportedBundle
     return { bundle, appState := some (← d.app.cloudAppState bundle).encoded }
 
-/-- One look at the other devices' backups. -/
-def look (d : Device) : IO Unit := Real.CloudM.toIO d.app.follow.round
+/-- One look at the other devices' backups, once any backup upload it triggered has finished. -/
+def look (d : Device) : IO Unit := do
+  Real.CloudM.toIO d.app.follow.round
+  d.settleBackup
 
 def overview (d : Device) : IO MultisigOverview := d.backend.multisigOverview
 

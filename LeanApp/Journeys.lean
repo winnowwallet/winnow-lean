@@ -278,7 +278,14 @@ def ledgerPairVerifySpend : Journey := ⟨"ledgerPairVerifySpend", do
   step "Send from the account: this phone signs, then the Ledger" do
     Send.fromAccount r account destination payment "needs 2 of 2"
     Collect.countIs multisigSignatureCount "1 of 2"
-    tap ledgerSignButton
+    scrolled ledgerSignButton
+    tapToAdvance ledgerSignButton "Ledger signing did not start" (do
+      if ← exists? multisigSignatureCount then
+        if (← text multisigSignatureCount 1) == "2 of 2" then return true
+      if ← exists? (.button "Approve on the Ledger…") then return true
+      if ← exists? multisigError then return true
+      let st ← state ledgerSignButton
+      return st.present && !st.enabled) (retryEvery := 5) (within := 30)
     Collect.countIs multisigSignatureCount "2 of 2"
     shot "21-ledger-signed"
 

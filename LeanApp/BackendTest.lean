@@ -1356,14 +1356,30 @@ def paymentRaceFlow (dir : String) (n : Node) : IO Unit := do
   let otherBackup ← o.exportBundle true
   o.stopNetworking
   dropPaymentDetails (System.FilePath.mk (phone "Race") / "wallet.json") [sent]
+  let startSynced (b : Backend) (env : Real.Env) : IO Status := do
+    discard <| waitUntil 10_000 (do return !(← env.diagnostics).syncing)
+    let before := (← env.diagnostics).syncPasses
+    b.startNetworking settings
+    let lastRef ← IO.mkRef ({} : Status)
+    let ok ← waitUntil 60_000 (every := 100) do
+      let d ← env.diagnostics
+      let (s, p) ← b.snapshot
+      lastRef.set s
+      -- Let `startSyncLoop`'s initial `syncOnce` finish (`syncPasses > before && !syncing`) before opening a
+      -- payment, so `f.transaction` never collides with `f.beginRequest` ("Finishing sync...").
+      if d.syncPasses > before && !d.syncing && !s.syncing then
+        if p == .synced then return true
+        b.syncNow
+      return false
+    unless ok do throw (IO.userError s!"payment race: wallet did not sync (passes={(← env.diagnostics).syncPasses})")
+    lastRef.get
   -- one phone per race, from the same files: `change` runs as the transaction arrives
-  let race (name : String) (change : Backend → String → IO Unit) : IO (Backend × Status) := do
+  let race (name : String) (change : Backend → String → IO Unit) : IO (Backend × Real.Env × Status) := do
     let home := phone name
     copyDirectory (phone "Race") home
-    let (b, _) ← Backend.realWithEnv racing
+    let (b, env) ← Backend.realWithEnv racing
     discard <| b.openWallet .regtest home
-    b.startNetworking settings
-    let (opened, _) ← syncUntil b 60_000 fun _ p => p == .synced
+    let opened ← startSynced b env
     check s!"payment race, {name}: the payment opens without its transaction" (bare opened sent)
     let file := System.FilePath.mk home / "wallet.json"
     let changed ← IO.mkRef (none : Option (Option ByteArray))
@@ -1379,15 +1395,14 @@ def paymentRaceFlow (dir : String) (n : Node) : IO Unit := do
     check s!"payment race, {name}: the late answer is dropped without an error" (loaded matches .ok _)
       (match loaded with | .error e => e | .ok _ => "")
     check s!"payment race, {name}: wallet.json gains nothing" (changed == some after)
-    return (b, s)
+    return (b, env, s)
   -- the same, but `change` is tried once the check has passed and before the write: it must wait for the write
   let between (name : String) (change : Backend → String → IO Unit) : IO (Backend × Status) := do
     let home := phone name
     copyDirectory (phone "Race") home
-    let (b, _) ← Backend.realWithEnv racing
+    let (b, env) ← Backend.realWithEnv racing
     discard <| b.openWallet .regtest home
-    b.startNetworking settings
-    let (opened, _) ← syncUntil b 60_000 fun _ p => p == .synced
+    let opened ← startSynced b env
     check s!"payment race, {name}: the payment opens without its transaction" (bare opened sent)
     let file := System.FilePath.mk home / "wallet.json"
     let pending ← IO.mkRef (none : Option (Task (Except IO.Error Unit)))
@@ -1410,10 +1425,9 @@ def paymentRaceFlow (dir : String) (n : Node) : IO Unit := do
     let (s, _) ← b.snapshot
     return (b, s)
   -- the phone goes to the background: the same wallet, a new generation
-  let (b, s) ← race "Background" fun b _ => b.stopNetworking
+  let (b, env, s) ← race "Background" fun b _ => b.stopNetworking
   check "payment race, Background: the payment is still without its transaction" (bare s sent)
-  b.startNetworking settings
-  discard <| syncUntil b 60_000 fun _ p => p == .synced
+  discard <| startSynced b env
   b.loadPaymentDetails sent
   let (back, _) ← b.snapshot
   check "payment race, Background: back from the background, opening the payment loads it"
@@ -1421,12 +1435,12 @@ def paymentRaceFlow (dir : String) (n : Node) : IO Unit := do
   b.stopNetworking
   -- another wallet's backup imported over this one
   let imported ← IO.mkRef ""
-  let (b, s) ← race "Another" fun b home => do imported.set (← b.importBundle .regtest home otherBackup).1
+  let (b, _, s) ← race "Another" fun b home => do imported.set (← b.importBundle .regtest home otherBackup).1
   check "payment race, Another: the other wallet is open" ((← imported.get) == otherID) (← imported.get)
   check "payment race, Another: it shows nothing of the old payment" (history? s sent).isNone
   b.stopNetworking
   -- this wallet's own backup imported again: the same wallet ID, but not the wallet that asked
-  let (b, s) ← race "Same" fun b home => discard <| b.importBundle .regtest home ownBackup
+  let (b, _, s) ← race "Same" fun b home => discard <| b.importBundle .regtest home ownBackup
   check "payment race, Same: the imported wallet shows the payment as its backup has it"
     (history? s sent == history? paid sent) s!"{(history? s sent).map (·.outputs.isSome)}"
   b.stopNetworking
@@ -1441,7 +1455,7 @@ def paymentRaceFlow (dir : String) (n : Node) : IO Unit := do
     (history? s sent == history? paid sent) s!"{(history? s sent).map (·.outputs.isSome)}"
   b.stopNetworking
   -- erased, and a new wallet made
-  let (b, s) ← race "Erased" fun b home => do
+  let (b, _, s) ← race "Erased" fun b home => do
     b.deleteWallet
     b.startNetworking settings
     discard <| b.createWallet .regtest home
