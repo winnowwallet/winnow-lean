@@ -1,8 +1,9 @@
 Winnow: the same wallet, rewritten in Lean
 
-New in 0.9.37
-1. The Zcash speed test's arithmetic now uses the processor's widening multiply; on a Mac that took the projected proof from 2.5 s to 1.5. Please run Settings → About → Zcash speed test and send what it shows: when it ends tap "Copy results", take a screenshot of its last lines ("In short"), tap the screenshot, Done, Share Beta Feedback, and paste into the comment. No key and no network; a minute or two on every core, and it warms the phone: run it plugged in, out of Low Power Mode, with Winnow open until it ends. An iPhone 17 Pro Max on 0.9.35 did 3,032 trial decryptions a second on one core.
-2. A new lock no longer stays on "Looking through the chain". 0.9.34 to 0.9.36 left it looking for up to a week; it now takes seconds, and the page says how far the look has got or what it waits for. A lock made earlier is taken up by itself: open it and wait a moment.
+New in 0.9.38
+1. Zcash speed test: 0.9.37 hit 7,159 trial decryptions/s on 1 core (17,182 on 6) and a 1.6 s projected proof on iPhone 17 Pro Max. 0.9.38 speeds up the FFT (9.7 ms to 1.7 ms on Mac), carries, and non-Nat scalar ops (Mac projected proof 1.5 s to 0.9 s). Please run Settings → About → Zcash speed test (plugged in, out of Low Power Mode, Winnow open), screenshot "In short", and send via Share Beta Feedback (paste just "In short" if the comment hits the length limit).
+2. Quantum-safe locks (Signet): a search asks iOS 26 for a continued background task when leaving the app and saves its checkpoint if paused; a stuck signed spend can now be bumped with a CPFP child transaction without re-signing the lock.
+3. A lock made earlier picks up its range scan within seconds once synced.
 
 Since 0.9.34: quantum-safe locks, on Signet only
 A lock is an address whose coins are moved out by showing secrets that only hashes commit to (PQSB, Espresso Systems, 2026-12-04), found by a search this phone does. It is days old and unreviewed, so it is not offered on mainnet. Test coins only.

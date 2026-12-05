@@ -288,7 +288,7 @@ Not established:
 
 ## Results
 
-Updated on the branch `swarm-locks-enhancer-b9cbc3e9` (original baseline 2026-12-04 on `pqsb/locks`):
+Updated on the branch `release/0.9.38` (original baseline 2026-12-04 on `pqsb/locks`):
 
 - `pqsb-test`: 332 checks. The lock's numbers; script numbers; the interpreter on small scripts and its
   refusals; the two mainnet spends; the count of arrangements against all 362,880 orders tried one by one;
