@@ -304,6 +304,13 @@ repository's secrets `ASC_KEY_ID`, `ASC_ISSUER_ID`, `ASC_PRIVATE_KEY`, `DEV_CERT
 `DEV_CERT_P12_PASSWORD`. Dispatched by hand it does everything but the upload: the build, signing, the archive
 and export with their checks, and a read-only App Store Connect call.
 
+`.github/workflows/beta-feedback.yml`, run by hand, reads TestFlight's screenshot feedback (the photos testers
+send with "Send Beta Feedback", and what they wrote) from App Store Connect with the same key. A public
+repository's artifacts are public, so what it uploads is one sealed file that only the secret
+`BETA_FEEDBACK_PASSPHRASE` opens; its log says how many it found and nothing a tester sent.
+`scripts/beta-feedback setup` makes the passphrase once, and `scripts/beta-feedback pull` runs the workflow and
+opens the result under `build/beta-feedback/`.
+
 The public website is maintained in
 [winnowwallet/website](https://github.com/winnowwallet/website). This repository
 contains the app's offline guides and engineering records. The
