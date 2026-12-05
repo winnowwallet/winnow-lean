@@ -8,7 +8,7 @@ gRPC framing & error cases, exact round-trips of every `CompactTxStreamer` messa
 tag 9 and ZSA tag 10), captured live `zec.rocks` wire frames, and exhaustive mutation fuzzing with
 no payload-size skip. -/
 
-open Winnow Winnow.Zcash Winnow.Zcash.Net Winnow.Zcash.Net.Protobuf Winnow.Zcash.Net.Grpc TestKit
+open Winnow Winnow.Zcash Winnow.Zcash.Net Winnow.Zcash.Net.Protobuf Winnow.Zcash.Net.Grpc Winnow.Zcash.Sync TestKit
 
 def bytesOf (n : Nat) (seed : Nat) : ByteArray :=
   ByteArray.mk ((Array.range n).map fun i => (seed * 37 + i * 11).toUInt8)
@@ -376,6 +376,149 @@ def damaged : TM Unit := do
   check s!"{tried} damaged protobuf bodies (including >3KB CompactBlock): all safe, {accepted} accepted, {unstable} unstable"
     (unstable == 0 && tried > 4_000)
 
+def syncTests : TM Unit := do
+  -- ServerPolicy.effectiveCrossCheck
+  let pDefault : ServerPolicy := {}
+  let pDisabled : ServerPolicy := { crossCheckEnabled := false }
+  let pCustom : ServerPolicy := { customServer := some "https://custom.invalid:443", crossCheckEnabled := true }
+  let pMutated := { pDefault with customServer := some "https://custom.invalid:443" }
+  check "ServerPolicy.effectiveCrossCheck respects customServer and crossCheckEnabled"
+    (pDefault.effectiveCrossCheck &&
+     !pDisabled.effectiveCrossCheck &&
+     !pCustom.effectiveCrossCheck &&
+     !pMutated.effectiveCrossCheck)
+
+  -- parseTreeStateHash?
+  let wireHash := bytesOf 32 0x42
+  let dispHex := Winnow.Net.displayHex wireHash
+  check "parseTreeStateHash? reverses display-order hex to 32-byte wire order"
+    (SyncState.parseTreeStateHash? dispHex == some wireHash &&
+     (SyncState.parseTreeStateHash? "abcd").isNone &&
+     (SyncState.parseTreeStateHash? (String.ofList (List.replicate 64 'z'))).isNone)
+
+  -- Contiguous anchors & trimAnchors
+  let makeChainAnchors (start : UInt64) (count : Nat) : Array BlockAnchor := Id.run do
+    let mut out : Array BlockAnchor := Array.mkEmpty count
+    let mut prev := bytesOf 32 0x01
+    for i in [:count] do
+      let h := start + i.toUInt64
+      let cur := bytesOf 31 (i + 2) ++ ByteArray.mk #[i.toUInt8]
+      out := out.push { height := h, hash := cur, prevHash := prev, time := 1_760_000_000 + i.toUInt32 }
+      prev := cur
+    return out
+
+  let longAnchors := makeChainAnchors 3_600_000 125
+  let trimmed := SyncState.trimAnchors longAnchors
+  check "trimAnchors caps rolling window at maxReorgDepth (100) keeping tail"
+    (trimmed.size == SyncState.maxReorgDepth &&
+     (trimmed[0]?.map (·.height)) == some 3_600_025 &&
+     (trimmed.back?.map (·.height)) == some 3_600_124)
+
+  -- SyncState JSON round-trip (unsynced and synced)
+  let unsynced : SyncState := {
+    network := .testnet
+    birthdayHeight := 4_200_000
+    transparentEnabled := false
+    customServer := none
+    crossCheckEnabled := true
+    eagerMemos := false
+  }
+  match SyncState.decodeJsonText unsynced.encodeJsonText with
+  | .error e => check "unsynced SyncState JSON round-trip" false e
+  | .ok back =>
+    check "unsynced SyncState JSON round-trip matches"
+      (back == unsynced && (Store.validate back (some .testnet)).isOk)
+
+  let lastAnchor := trimmed.back?.getD { height := 0, hash := .empty, prevHash := .empty, time := 0 }
+  let synced : SyncState := {
+    network := .mainnet
+    birthdayHeight := 3_600_000
+    birthdayTreeState := some {
+      network := "main"
+      height := 3_600_000
+      hash := Winnow.Net.displayHex (bytesOf 32 0x11)
+      time := 1_760_000_000
+      saplingTree := "aa"
+      orchardTree := "bb"
+      ironwoodTree := "cc"
+    }
+    syncedHeight := lastAnchor.height
+    syncedHash := lastAnchor.hash
+    anchors := trimmed
+    transparentEnabled := true
+    customServer := some "https://my.zaino:443"
+    crossCheckEnabled := false
+    eagerMemos := true
+  }
+  let encodedText := synced.encodeJsonText
+  check "SyncState JSON includes schemaVersion 1" (encodedText.contains "\"schemaVersion\":1")
+  match Store.decode encodedText.toUTF8 (some .mainnet) with
+  | .error e => check "synced SyncState Store.decode round-trip" false e
+  | .ok back => check "synced SyncState Store.decode round-trip matches" (back == synced)
+
+  -- Corrupt / discontinuous store rejection
+  check "Store.decode rejects wrong schemaVersion"
+    (!(Store.decode (encodedText.replace "\"schemaVersion\":1" "\"schemaVersion\":2").toUTF8).isOk)
+  check "Store.decode rejects network mismatch"
+    (!(Store.decode encodedText.toUTF8 (some .testnet)).isOk)
+  check "Store.decode rejects invalid JSON and huge exponents"
+    (!(Store.decode "{not json".toUTF8).isOk &&
+     !(Store.decode "{\"schemaVersion\":1e99999999}".toUTF8).isOk)
+
+  let gapAnchors := #[longAnchors[0]?.getD lastAnchor, longAnchors[2]?.getD lastAnchor]
+  let gapLast := gapAnchors.back?.getD lastAnchor
+  let gapState : SyncState := { synced with syncedHeight := gapLast.height, syncedHash := gapLast.hash, anchors := gapAnchors }
+  check "Store.validate rejects anchor height discontinuity"
+    (!(Store.validate gapState (some .mainnet)).isOk)
+
+  let badLinkAnchor := { (longAnchors[1]?.getD lastAnchor) with prevHash := bytesOf 32 0xff }
+  let badLinkAnchors := #[longAnchors[0]?.getD lastAnchor, badLinkAnchor]
+  let badLinkState : SyncState := { synced with syncedHeight := badLinkAnchor.height, syncedHash := badLinkAnchor.hash, anchors := badLinkAnchors }
+  check "Store.validate rejects broken prevHash link"
+    (!(Store.validate badLinkState (some .mainnet)).isOk)
+
+  let badTipState : SyncState := { synced with syncedHeight := synced.syncedHeight + 1 }
+  check "Store.validate rejects trailing anchor height mismatch"
+    (!(Store.validate badTipState (some .mainnet)).isOk)
+
+  let badTipHashState : SyncState := { synced with syncedHash := bytesOf 32 0xee }
+  check "Store.validate rejects trailing anchor hash mismatch"
+    (!(Store.validate badTipHashState (some .mainnet)).isOk)
+
+  let emptyAnchorsState : SyncState := { synced with anchors := #[] }
+  check "Store.validate rejects synced state with empty anchors"
+    (!(Store.validate emptyAnchorsState (some .mainnet)).isOk)
+
+  let overAnchorsState : SyncState := {
+    synced with
+    syncedHeight := (longAnchors.back?.getD lastAnchor).height
+    syncedHash := (longAnchors.back?.getD lastAnchor).hash
+    anchors := longAnchors
+  }
+  check "Store.validate rejects anchor window exceeding maxReorgDepth"
+    (!(Store.validate overAnchorsState (some .mainnet)).isOk)
+
+  let unsyncedWithAnchor : SyncState := { unsynced with anchors := #[lastAnchor] }
+  check "Store.validate rejects unsynced state with non-empty anchors"
+    (!(Store.validate unsyncedWithAnchor).isOk)
+
+  -- Disk atomic save/load? round-trip and corrupt file rejection
+  let tmpPath : System.FilePath := s!"/tmp/winnow-zcash-store-test-{← IO.monoMsNow}.json"
+  try
+    check "Store.load? returns none when file is absent" ((← Store.load? tmpPath (some .mainnet)).isNone)
+    Store.save tmpPath synced
+    let loaded ← Store.load? tmpPath (some .mainnet)
+    check "Store.load? restores saved SyncState atomically" (loaded == some synced)
+    IO.FS.writeBinFile tmpPath (encodedText.replace "\"schemaVersion\":1" "\"schemaVersion\":9").toUTF8
+    let threwCorrupt ← (try
+      discard <| Store.load? tmpPath (some .mainnet)
+      pure false
+    catch _ =>
+      pure true : IO Bool)
+    check "Store.load? fails loudly on corrupt/bad-version disk file" threwCorrupt
+  finally
+    try IO.FS.removeFile tmpPath catch _ => pure ()
+
 def main : IO UInt32 := runMain "zcash-test" do
   runTest "params" paramsTests
   runTest "protobuf" protobufTests
@@ -383,3 +526,4 @@ def main : IO UInt32 := runMain "zcash-test" do
   runTest "compactTxStreamerRoundTrips" compactTxStreamerRoundTrips
   runTest "liveWireVectors" liveWireVectors
   runTest "damaged" damaged
+  runTest "sync" syncTests

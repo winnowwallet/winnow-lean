@@ -7,7 +7,7 @@ import TestKit.Check
 No external network access: tests run against `FakeZaino.mockPost` and `FakeZaino.fakeZainoServer` on
 `127.0.0.1` via `curlHttp2Post`. -/
 
-open Winnow Winnow.IO Winnow.Net Winnow.Zcash Winnow.Zcash.Net Winnow.Zcash.IO
+open Winnow Winnow.IO Winnow.Net Winnow.Zcash Winnow.Zcash.Net Winnow.Zcash.IO Winnow.Zcash.Sync
 open TestKit ZcashTestKit
 
 private def runNet {α} (what : String) (x : NetM α) : TM α := do
@@ -274,9 +274,352 @@ def crossCheck : TM Unit := do
     | .ok c => pure c | .error e => throw e.description
   mustFail "crossCheckTip rejects empty consensusBranchId" (crossCheckTip cEmpty1 cEmpty2)
 
+private def routeMockPost (routes : List (String × IO.Ref FakeZainoState)) : GrpcPost := fun req => do
+  match routes.find? (fun (prefixUrl, _) => req.url.startsWith prefixUrl) with
+  | some (_, stRef) => mockPost stRef req
+  | none => throw (.http (.transport s!"no mock route for {req.url}"))
+
+private def withForkBlocks (st : FakeZainoState) (forkStart : UInt64) (totalCount : Nat)
+    (forkSeed : UInt8) : FakeZainoState := Id.run do
+  let kept := st.blocks.filter (·.height < forkStart)
+  let mut prevHash := match kept.back? with
+    | some b => b.hash
+    | none => if forkStart == 0 then filledBytes 32 0 else hashOfHeight 0x10 (forkStart - 1)
+  let mut blocks := kept
+  let mut treeStates := st.treeStates.filter (fun (h, _) => h < forkStart)
+  let keptCount := kept.size
+  let forkCount := if totalCount > keptCount then totalCount - keptCount else 0
+  for i in [:forkCount] do
+    let h := forkStart + i.toUInt64
+    let hHash := hashOfHeight forkSeed h
+    let blk : CompactBlock := {
+      protoVersion := 4
+      height := h
+      hash := hHash
+      prevHash
+      time := 1_760_050_000 + i.toUInt32 * 25
+      vtx := #[]
+    }
+    blocks := blocks.push blk
+    treeStates := treeStates.push (h, {
+      network := st.params.chainName
+      height := h
+      hash := Winnow.Net.displayHex hHash
+      time := blk.time
+      saplingTree := "00"
+      orchardTree := "01"
+      ironwoodTree := "02"
+    })
+    prevHash := hHash
+  let tipHeight := match blocks.back? with | some b => b.height | none => forkStart
+  return {
+    st with
+    blocks
+    treeStates
+    info := { st.info with blockHeight := tipHeight, estimatedHeight := tipHeight }
+  }
+
+def syncEngineTests : TM Unit := do
+  let urlA := "https://zaino-a.invalid:443"
+  let urlB := "https://zaino-b.invalid:443"
+  let urlC := "https://zaino-c.invalid:443"
+  let mkParams (urls : Array String) : Winnow.Zcash.NetworkParams :=
+    { Winnow.Zcash.NetworkParams.mainnet with defaultServers := urls }
+
+  -- 1. Multi-batch sync + Store persistence + cross-check pass (1-block tip skew within maxTipSkew=2)
+  let refPrimary ← IO.mkRef (makeFakeChain 3_600_000 12 (seed := 0x10))
+  let refSecondary ← IO.mkRef (makeFakeChain 3_600_000 11 (seed := 0x10)) -- 1 block behind
+  let post := routeMockPost [(urlA, refPrimary), (urlB, refSecondary)]
+  let batchesRef ← IO.mkRef (#[] : Array Nat)
+  let rollbacksRef ← IO.mkRef (#[] : Array UInt64)
+  let tmpStore : System.FilePath := s!"/tmp/winnow-zcash-sync-test-{← IO.monoMsNow}.json"
+  try
+    let cfg : SyncConfig := {
+      params := mkParams #[urlA, urlB]
+      post
+      batchSize := 3
+      maxTipSkew := 2
+      storePath := some tmpStore
+      onBatch := fun bs => batchesRef.modify (·.push bs.size)
+      onRollback := fun h => rollbacksRef.modify (·.push h)
+    }
+    let initBirthday : SyncState := { network := .mainnet, birthdayHeight := 3_600_000 }
+    let rep1 ← runNet "multi-batch sync" (Engine.sync cfg initBirthday)
+    let batches ← batchesRef.get
+    let loaded ← Store.load? tmpStore (some .mainnet)
+    check "multi-batch sync initializes at birthday, syncs 4 batches (3,3,3,2), cross-checks, and persists"
+      (rep1.startHeight == 3_600_001 &&
+       rep1.endHeight == 3_600_011 &&
+       rep1.blocksProcessed == 11 &&
+       rep1.reorgsHandled == 0 &&
+       rep1.rollbackTo.isNone &&
+       rep1.upgradeRequired.isNone &&
+       rep1.crossCheck == .verified 3_600_010 (hashOfHeight 0x10 3_600_010) &&
+       rep1.state.syncedHeight == 3_600_011 &&
+       rep1.state.syncedHash == hashOfHeight 0x10 3_600_011 &&
+       rep1.state.anchors.size == 12 &&
+       batches == #[3, 3, 3, 2] &&
+       loaded == some rep1.state)
+
+    -- 2. New-wallet GetTreeState init (birthdayHeight == 0 -> starts at primary tip)
+    let newWalletBatches ← IO.mkRef (#[] : Array Nat)
+    let repNew ← runNet "new-wallet init" (Engine.sync {
+      params := mkParams #[urlA, urlB]
+      post
+      onBatch := fun bs => newWalletBatches.modify (·.push bs.size)
+    } { network := .mainnet, birthdayHeight := 0 })
+    check "new-wallet init seeds at primary tip via GetTreeState with 0 forward blocks"
+      (repNew.blocksProcessed == 0 &&
+       repNew.state.syncedHeight == 3_600_011 &&
+       repNew.state.syncedHash == hashOfHeight 0x10 3_600_011 &&
+       (repNew.state.birthdayTreeState.map (·.height)) == some 3_600_011 &&
+       repNew.state.anchors.size == 1 &&
+       (← newWalletBatches.get).isEmpty)
+
+    -- 3. Birthday clamping below ironwoodActivationHeight
+    let ironwoodH := Winnow.Zcash.NetworkParams.mainnet.ironwoodActivationHeight
+    let refIron ← IO.mkRef (makeFakeChain ironwoodH 5 (seed := 0x12))
+    let repIron ← runNet "birthday clamped to ironwoodActivationHeight" (Engine.sync {
+      params := mkParams #[urlA]
+      post := routeMockPost [(urlA, refIron)]
+      batchSize := 10
+    } { network := .mainnet, birthdayHeight := 1_000_000, crossCheckEnabled := false })
+    check "birthday below ironwoodActivationHeight clamps start to ironwoodActivationHeight"
+      ((repIron.state.birthdayTreeState.map (·.height)) == some ironwoodH &&
+       repIron.startHeight == ironwoodH + 1 &&
+       repIron.endHeight == ironwoodH + 4 &&
+       repIron.blocksProcessed == 4)
+
+    -- 4. Primary failover (first server dead -> falls back to urlB and cross-checks urlC)
+    let refDead ← IO.mkRef (makeFakeChain 3_600_000 12 (seed := 0x10))
+    refDead.modify fun s => { s with fault := .transportFailure "connection refused" }
+    let refBackup ← IO.mkRef (makeFakeChain 3_600_000 12 (seed := 0x10))
+    let repFailover ← runNet "primary failover" (Engine.sync {
+      params := mkParams #[urlA, urlB, urlC]
+      post := routeMockPost [(urlA, refDead), (urlB, refBackup), (urlC, refPrimary)]
+    } { network := .mainnet, birthdayHeight := 3_600_008 })
+    check "primary failover selects reachable urlB and cross-checks against urlC"
+      (repFailover.blocksProcessed == 3 &&
+       repFailover.crossCheck == .verified 3_600_011 (hashOfHeight 0x10 3_600_011))
+
+    -- 5. Cross-check fail-closed on hash mismatch, branchId mismatch, and excessive tip skew (no disk mutation)
+    let preFailSaved ← Store.load? tmpStore (some .mainnet)
+    let refSplit ← IO.mkRef (makeFakeChain 3_600_000 12 (seed := 0x99))
+    mustFail "cross-check fails closed on fork hash mismatch" (Engine.sync {
+      params := mkParams #[urlA, urlB]
+      post := routeMockPost [(urlA, refPrimary), (urlB, refSplit)]
+      storePath := some tmpStore
+    } rep1.state)
+    check "fail-closed hash mismatch did not mutate persisted store"
+      ((← Store.load? tmpStore (some .mainnet)) == preFailSaved)
+
+    let refBadBranch ← IO.mkRef (makeFakeChain 3_600_000 12 (seed := 0x10))
+    refBadBranch.modify fun s => { s with info := { s.info with consensusBranchId := "37a5165b" } }
+    mustFail "cross-check fails closed on consensusBranchId mismatch" (Engine.sync {
+      params := mkParams #[urlA, urlB]
+      post := routeMockPost [(urlA, refPrimary), (urlB, refBadBranch)]
+      storePath := some tmpStore
+    } rep1.state)
+
+    let refFarBehind ← IO.mkRef (makeFakeChain 3_600_000 8 (seed := 0x10))
+    mustFail "cross-check fails closed on tip skew > maxTipSkew" (Engine.sync {
+      params := mkParams #[urlA, urlB]
+      post := routeMockPost [(urlA, refPrimary), (urlB, refFarBehind)]
+      maxTipSkew := 2
+    } rep1.state)
+
+    -- 6. Cross-check warn-and-proceed when secondary is unreachable
+    let refUnreach ← IO.mkRef (makeFakeChain 3_600_000 12 (seed := 0x10))
+    refUnreach.modify fun s => { s with fault := .transportFailure "timed out" }
+    let repWarn ← runNet "cross-check warn secondary unreachable" (Engine.sync {
+      params := mkParams #[urlA, urlB]
+      post := routeMockPost [(urlA, refPrimary), (urlB, refUnreach)]
+    } { network := .mainnet, birthdayHeight := 3_600_009 })
+    check "unreachable secondary produces warnSecondaryUnreachable and proceeds with primary"
+      (repWarn.blocksProcessed == 2 &&
+       match repWarn.crossCheck with | .warnSecondaryUnreachable _ => true | _ => false)
+
+    -- 7. Custom server skips cross-check (even with crossCheckEnabled := true and split server in defaultServers)
+    let splitCallsBefore := (← refSplit.get).requests.size
+    let repCustom ← runNet "custom server skips cross-check" (Engine.sync {
+      params := mkParams #[urlA, urlB]
+      post := routeMockPost [(urlA, refPrimary), (urlB, refSplit)]
+    } { network := .mainnet, birthdayHeight := 3_600_009, customServer := some urlA, crossCheckEnabled := true })
+    check "customServer skips cross-check and never contacts default secondary"
+      (repCustom.crossCheck == .skippedCustomServer &&
+       repCustom.blocksProcessed == 2 &&
+       (← refSplit.get).requests.size == splitCallsBefore)
+
+    -- 8. 1-block reorg rollback (extension to 3_600_012 after replacing 3_600_011)
+    refPrimary.modify fun s => withForkBlocks s 3_600_011 13 0x30
+    refSecondary.modify fun s => withForkBlocks s 3_600_011 13 0x30
+    rollbacksRef.set #[]
+    batchesRef.set #[]
+    let repReorg1 ← runNet "1-block reorg" (Engine.sync {
+      params := mkParams #[urlA, urlB]
+      post
+      batchSize := 5
+      storePath := some tmpStore
+      onBatch := fun bs => batchesRef.modify (·.push bs.size)
+      onRollback := fun h => rollbacksRef.modify (·.push h)
+    } rep1.state)
+    check "1-block reorg rolls back to 3600010, replays 3600011..3600012, and persists"
+      (repReorg1.reorgsHandled == 1 &&
+       repReorg1.rollbackTo == some 3_600_010 &&
+       (← rollbacksRef.get) == #[3_600_010] &&
+       repReorg1.blocksProcessed == 2 &&
+       repReorg1.state.syncedHeight == 3_600_012 &&
+       repReorg1.state.syncedHash == hashOfHeight 0x30 3_600_012 &&
+       (← Store.load? tmpStore (some .mainnet)) == some repReorg1.state)
+
+    -- 9. Multi-block reorg rollback (3 blocks: fork at 3_600_010..3_600_014, rolling back to 3_600_009)
+    refPrimary.modify fun s => withForkBlocks s 3_600_010 15 0x40
+    refSecondary.modify fun s => withForkBlocks s 3_600_010 15 0x40
+    rollbacksRef.set #[]
+    let repReorg3 ← runNet "3-block reorg" (Engine.sync {
+      params := mkParams #[urlA, urlB]
+      post
+      batchSize := 2
+      storePath := some tmpStore
+      onRollback := fun h => rollbacksRef.modify (·.push h)
+    } repReorg1.state)
+    check "multi-block reorg rolls back to 3600009, replays 5 blocks (3600010..3600014), and persists"
+      (repReorg3.reorgsHandled == 1 &&
+       repReorg3.rollbackTo == some 3_600_009 &&
+       (← rollbacksRef.get) == #[3_600_009] &&
+       repReorg3.blocksProcessed == 5 &&
+       repReorg3.state.syncedHeight == 3_600_014 &&
+       repReorg3.state.syncedHash == hashOfHeight 0x40 3_600_014 &&
+       (← Store.load? tmpStore (some .mainnet)) == some repReorg3.state)
+
+    -- 9b. Same-height tip reorg (syncedHeight == primaryTip.height with different hash at tip)
+    refPrimary.modify fun s => withForkBlocks s 3_600_014 15 0x45
+    refSecondary.modify fun s => withForkBlocks s 3_600_014 15 0x45
+    rollbacksRef.set #[]
+    let repSameHeight ← runNet "same-height tip reorg" (Engine.sync {
+      params := mkParams #[urlA, urlB]
+      post
+      batchSize := 5
+      storePath := some tmpStore
+      onRollback := fun h => rollbacksRef.modify (·.push h)
+    } repReorg3.state)
+    check "same-height tip reorg rolls back to 3600013 and replays 3600014"
+      (repSameHeight.reorgsHandled == 1 &&
+       repSameHeight.rollbackTo == some 3_600_013 &&
+       (← rollbacksRef.get) == #[3_600_013] &&
+       repSameHeight.blocksProcessed == 1 &&
+       repSameHeight.state.syncedHeight == 3_600_014 &&
+       repSameHeight.state.syncedHash == hashOfHeight 0x45 3_600_014)
+
+    -- 9c. Tip-shrinkage reorg (syncedHeight > primaryTip.height; skips getBlock above primaryTip.height)
+    refPrimary.modify fun s =>
+      let truncated := { s with blocks := s.blocks.filter (·.height ≤ 3_600_011) }
+      { truncated with info := { truncated.info with blockHeight := 3_600_011, estimatedHeight := 3_600_011 } }
+    refSecondary.modify fun s =>
+      let truncated := { s with blocks := s.blocks.filter (·.height ≤ 3_600_011) }
+      { truncated with info := { truncated.info with blockHeight := 3_600_011, estimatedHeight := 3_600_011 } }
+    let reqsBeforeShrink := (← refPrimary.get).requests.size
+    rollbacksRef.set #[]
+    let repShrink ← runNet "tip-shrinkage reorg" (Engine.sync {
+      params := mkParams #[urlA, urlB]
+      post
+      batchSize := 5
+      storePath := some tmpStore
+      onRollback := fun h => rollbacksRef.modify (·.push h)
+    } repSameHeight.state)
+    let shrinkReqs := ((← refPrimary.get).requests.extract reqsBeforeShrink (← refPrimary.get).requests.size)
+    let getBlockHeights ← shrinkReqs.foldlM (fun acc r => do
+      if r.url.endsWith "GetBlock" then
+        match (Grpc.decodeUnary r.body).toOption.bind (fun p => (BlockID.decode p).toOption) with
+        | some bid => return acc.push bid.height
+        | none => return acc
+      else return acc) (#[] : Array UInt64)
+    check "tip-shrinkage reorg skips GetBlock above tip and rolls back to 3600011"
+      (repShrink.reorgsHandled == 1 &&
+       repShrink.rollbackTo == some 3_600_011 &&
+       (← rollbacksRef.get) == #[3_600_011] &&
+       repShrink.blocksProcessed == 0 &&
+       repShrink.state.syncedHeight == 3_600_011 &&
+       repShrink.state.syncedHash == hashOfHeight 0x40 3_600_011 &&
+       getBlockHeights == #[3_600_011])
+
+    -- 9d. birthdayHeight > primaryTip.height refusal
+    mustFail "birthdayHeight ahead of primary tip fails closed" (Engine.sync {
+      params := mkParams #[urlA, urlB]
+      post
+    } { network := .mainnet, birthdayHeight := 3_600_999 })
+
+    -- 10. Deep-reorg refusal (no anchor in state.anchors matches server)
+    let truncatedAnchors := repReorg3.state.anchors.extract (repReorg3.state.anchors.size - 3) repReorg3.state.anchors.size
+    let narrowState : SyncState := { repReorg3.state with anchors := truncatedAnchors }
+    Store.save tmpStore narrowState
+    refPrimary.modify fun s => withForkBlocks s 3_600_000 15 0x55
+    refSecondary.modify fun s => withForkBlocks s 3_600_000 15 0x55
+    rollbacksRef.set #[]
+    mustFail "deep reorg beyond anchor window fails closed" (Engine.sync {
+      params := mkParams #[urlA, urlB]
+      post
+      storePath := some tmpStore
+      onRollback := fun h => rollbacksRef.modify (·.push h)
+    } narrowState)
+    check "deep reorg refusal does not call onRollback or overwrite disk state"
+      ((← rollbacksRef.get).isEmpty &&
+       (← Store.load? tmpStore (some .mainnet)) == some narrowState)
+
+    -- 11. Unknown consensusBranchId upgrade interlock
+    let refUnknown ← IO.mkRef (makeFakeChain 3_600_000 5 (seed := 0x10))
+    refUnknown.modify fun s => { s with info := { s.info with consensusBranchId := "deadbeef" } }
+    let repUpgrade ← runNet "unknown branchId interlock" (Engine.sync {
+      params := mkParams #[urlA]
+      post := routeMockPost [(urlA, refUnknown)]
+    } { network := .mainnet, birthdayHeight := 3_600_000, crossCheckEnabled := false })
+    check "unknown consensusBranchId triggers upgradeRequired interlock without advancing"
+      (repUpgrade.upgradeRequired.isSome &&
+       repUpgrade.blocksProcessed == 0 &&
+       repUpgrade.state.syncedHeight == 0)
+
+    -- 12. fetchTxWithDecoys: shuffled k+1 requests, dedupe & target exclusion, ignore decoy errors
+    let refDecoy ← IO.mkRef (makeFakeChain 3_600_000 15 (seed := 0x10))
+    let decoyClient ← match ZainoClient.new .mainnet urlA (mockPost refDecoy) with
+      | .ok c => pure c | .error e => throw e.description
+    let targetTxid := hashOfHeight 0x11 3_600_005
+    let mut candidates : Array ByteArray := #[]
+    -- Include 10 real txids, 2 missing 32-byte decoy txids, duplicates, targetTxid itself, and invalid length
+    for i in [:10] do
+      candidates := candidates.push (hashOfHeight 0x11 (3_600_000 + i.toUInt64))
+    candidates := candidates
+      |>.push targetTxid
+      |>.push (filledBytes 16 0xaa)
+      |>.push (filledBytes 32 0xee) -- missing on server (decoy error ignored)
+      |>.push (filledBytes 32 0xef) -- missing on server (decoy error ignored)
+      |>.push (hashOfHeight 0x11 3_600_000) -- duplicate
+    let rawTx ← runNet "fetchTxWithDecoys" (Engine.fetchTxWithDecoys decoyClient targetTxid candidates (decoyCount := 10))
+    let reqs := (← refDecoy.get).requests
+    let txReqHashes ← reqs.foldlM (fun acc r => do
+      if r.url.endsWith "GetTransaction" then
+        match (Grpc.decodeUnary r.body).toOption.bind (fun p => (TxFilter.decode p).toOption) with
+        | some f => return acc.push f.hash
+        | none => return acc
+      else return acc) (#[] : Array ByteArray)
+    let distinctCount := txReqHashes.foldl (fun acc h => if acc.contains h then acc else acc.push h) (#[] : Array ByteArray) |>.size
+    check "fetchTxWithDecoys issues k+1 distinct GetTransaction requests, ignores decoy errors, returns target"
+      (rawTx.height == 3_600_005 &&
+       rawTx.data.size == 64 &&
+       txReqHashes.size == 11 &&
+       distinctCount == 11 &&
+       txReqHashes.contains targetTxid)
+
+    -- Missing target fails fetchTxWithDecoys
+    let missingTarget := filledBytes 32 0xdd
+    mustFail "fetchTxWithDecoys fails when target txid is missing"
+      (Engine.fetchTxWithDecoys decoyClient missingTarget candidates (decoyCount := 5))
+  finally
+    try IO.FS.removeFile tmpStore catch _ => pure ()
+
 def main : IO UInt32 := runMain "zcash-io-test" (progress := true) do
   runTest "urlAndRouting" urlAndRouting
   runTest "mockRpcs" mockRpcs
   runTest "loopbackCurl" loopbackCurl
   runTest "faultsAndContinuity" faultsAndContinuity
   runTest "crossCheck" crossCheck
+  runTest "syncEngine" syncEngineTests
