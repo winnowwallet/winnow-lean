@@ -2278,7 +2278,10 @@ def pqsbFlow (dir : String) (n : Node) : IO Unit := do
   check "locks: a phone restored from a backup older than the locks has none" (← jo.locksOverview).locks.isEmpty
   let watched ← jo.findLocks
   check "locks: it looks for the locks its key gives: five indexes at three levels" (watched == 15) s!"{watched}"
-  let found ← waitUntil 90_000 (do jo.syncNow; return (← jo.locksOverview).locks.any (·.id == fifth))
+  let found ← waitUntil 90_000 do
+    jo.syncNow
+    let ls := (← jo.locksOverview).locks
+    return ls.any (·.id == fifth) && ls.all (·.phase != .checking)
   let onJo := (← jo.locksOverview).locks
   check "locks: and finds every one that was paid: the spent ones as spent elsewhere, the others as inherited"
     (found && onJo.length == 5 && (onJo.find? (·.id == id)).any (·.phase == .spentElsewhere) &&
