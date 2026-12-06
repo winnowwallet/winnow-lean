@@ -1,9 +1,9 @@
 Winnow: the same wallet, rewritten in Lean
 
-New in 0.9.38
-1. Zcash speed test: 0.9.37 hit 7,159 trial decryptions/s on 1 core (17,182 on 6) and a 1.6 s projected proof on iPhone 17 Pro Max. 0.9.38 speeds up the FFT (9.7 ms to 1.7 ms on Mac), carries, and non-Nat scalar ops (Mac projected proof 1.5 s to 0.9 s). Please run Settings → About → Zcash speed test (plugged in, out of Low Power Mode, Winnow open), screenshot "In short", and send via Share Beta Feedback (paste just "In short" if the comment hits the length limit).
-2. Quantum-safe locks (Signet): a search asks iOS 26 for a continued background task when leaving the app and saves its checkpoint if paused; a stuck signed spend can now be bumped with a CPFP child transaction without re-signing the lock.
-3. A lock made earlier picks up its range scan within seconds once synced.
+New in 0.9.39
+1. Sync reliability: fixed a race where an expired background sync or network switch could tear down networking right after it restarted, leaving sync stuck on Idle (Peers: 0) with stale connected peers in diagnostics.
+2. Zcash speed test: simplified scanning to Jacobian scalar multiplication (M5 Max now reaches 18,265 trial decryptions/s on 1 core and 181,172/s on 18 cores; projected two-action proof 0.8 s on 1 core). Please run Settings → About → Zcash speed test (plugged in, out of Low Power Mode, Winnow open), screenshot "In short", and send via Share Beta Feedback (paste just "In short" if the comment hits the length limit).
+3. Quantum-safe locks (Signet): searches ask iOS 26 for a continued background task when leaving the app and save their checkpoint if paused; a stuck signed spend can be bumped with a CPFP child spend without re-signing the lock.
 
 Since 0.9.34: quantum-safe locks, on Signet only
 A lock is an address whose coins are moved out by showing secrets that only hashes commit to (PQSB, Espresso Systems, 2026-12-04), found by a search this phone does. It is days old and unreviewed, so it is not offered on mainnet. Test coins only.
