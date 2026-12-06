@@ -1,0 +1,105 @@
+# Quantum-Safe Locks in Winnow
+
+Draft — Alex Newman · December 6, 2026
+
+*Winnow 0.9.40 shipped Espresso Systems' PQSB-SegWit quantum-safe locks on Signet — written clean-room in Lean 4, compatible byte for byte with Espresso's mainnet spends, and running on an iPhone. In 0.9.41, after testing a live Level 80 lock on Signet and fixing what it turned up, we are enabling locks experimentally on mainnet too (for small amounts you can afford to lose).*
+
+Bitcoin's signature schemes — ECDSA and Schnorr — rest on the hardness of finding a private key from a public key on `secp256k1`. A quantum computer large enough to run Shor's algorithm breaks that assumption, while changing Bitcoin's consensus rules to adopt a new post-quantum signature scheme takes years.
+
+On December 4, 2026, Ben Fisch, Benedikt Bünz, and colleagues at Espresso Systems published [*Practical Quantum Safe Bitcoin* (PQSB)](https://github.com/EspressoSystems/PQSB) and demonstrated **PQSB-SegWit** on Bitcoin mainnet. Earlier script-level quantum-safe constructions — StarkWare's in August 2026 (reported at roughly 3,100 GPU hours) and Fireblocks' PQB on December 1, 2026 (roughly eight hours on an RTX 4090) — produced non-standard transactions that ordinary nodes do not relay and had to be handed directly to a miner. PQSB-SegWit instead spends an ordinary P2WSH output in roughly 1,060 vB, relays across standard nodes, and can be searched on a CPU or a phone in seconds to minutes.
+
+Winnow 0.9.40 built PQSB-SegWit with pins clean-room in Lean 4 on Signet, and 0.9.41 enables it experimentally on mainnet as well so anyone can test small locks on either network from an iPhone today.
+
+## Byte-for-byte compatible with Espresso's mainnet spends
+
+Winnow implements the paper's **PQSB-SegWit with pins** layout — not a simplified toy variant. Each lock commits to 79 secret numbers `s_1 … s_79` plus one ordinary key. Let `r` be the x-coordinate of `G/2` (21 bytes). Each secret's 60-byte signature `(r, s_j)` is its *opening*, and `HASH160(opening)` is its commitment. Until the lock is spent, only hashes sit on the chain.
+
+The resulting witnessScript is 1,985 bytes and 201 operations — right at Bitcoin's standard script limits — across 9 positions, the first 4 of which are pinned:
+
+1. For each position, the witness picks a commitment from the 79-item pool and reveals its opening; for the 4 pinned positions, it also opens a second commitment a fixed number of slots below it using a `SHA256` *tag* (blocking an attacker from permuting openings across pinned positions, leaving at least `5! = 120` valid arrangements).
+2. Unused commitments are dropped (`33 × OP_2DROP`).
+3. Across the 9 positions, `OP_CODESEPARATOR` steps the sighash digest from `D_0` through `D_9`. At each position `i`, four `OP_CHECKSIGVERIFY` checks and one `OP_SIZE` length check test whether `2·(D_(i+1) - D_i) mod n` lies near a secret number or its negation — a DER signature reaches the required byte length `D` only when the resulting scalar `u` is small enough.
+4. A trailing `<ordinary key> OP_CHECKSIG` ensures a lock is at least as strong as an ordinary address against anyone without a quantum computer.
+
+The security level sets the signature byte length required at the first position (`58` through `55` bytes, then `59` for the remaining eight):
+
+| Level | Length of `T` (first, then eight) | Forger's bound per try | Signer's tries (average) | Exposed in Winnow |
+|---|---|---|---|---|
+| 64 | 58, 59 | 2^-64.09 | 2^15.79 | Signet |
+| 72 | 57, 59 | 2^-72.09 | 2^23.79 | Signet |
+| 80 | 56, 59 | 2^-80.09 | 2^31.79 | Signet |
+| 88 | 55, 59 | 2^-88.09 | 2^39.79 | Script validation |
+
+Winnow generates the exact same script format as Espresso's own mainnet demonstrations, and Winnow's Lean script interpreter executes both of Espresso's mainnet spends to `true` while rejecting mutated witnesses, altered amounts, swapped tags, or moved pins:
+
+- Level 80 mainnet spend: [`3a237ee5...d390bc9`](https://mempool.space/tx/3a237ee5f8c07b72d1b38d5dc213833016e1eb6d13da2702f80dd3b96d390bc9)
+- Level 88 mainnet spend: [`fa160ab0...78cd57b4`](https://mempool.space/tx/fa160ab0659890d7d6945f63fd84448b074f1592d476b4fed931254778cd57b4)
+
+## Walking through our live Signet lock
+
+In Winnow 0.9.40 on Signet, we created a fresh lock and funded it in transaction [`9ec5fd5d...ecaa988e`](https://mempool.space/signet/tx/9ec5fd5d089ca0ecfcf205caff2f48f25b452f71330238091d1e6a6aecaa988e), confirmed in Signet block `334,017` (`locktime` `334,016`):
+
+- **Inputs**: two 10,000-sat P2TR inputs from the Signet wallet
+- **Output 0 (lock)**: `12,000` sats to P2WSH `tb1q0lxhqvyrq9z4fplr736qgrrrlc0r7x84dsh2pacqkl9fzymakrcs08qayp`
+- **Output 1 (change)**: `6,940` sats to P2TR `tb1peplj773whxs63tp9xmakkege3xjlcz9w7ufqcwjn59skafxrjp0s20gxpx`
+- **Fee**: `1,060` sats (`846` WU, ~`5.01` sat/vB)
+
+On chain, that funding output looks identical to any standard P2WSH script hash until it is spent.
+
+Winnow enforces **6 confirmations** on Signet before allowing the spend search to start (block `334,022` for this deposit). Because a lock may only ever be spent once, signing a spend for a deposit that a chain reorganization later removes would expose nine openings for nothing.
+
+Once block `334,022` settles and **Search and move out** completes on the phone, the spend details go here:
+
+```markdown
+[TBD — fill in after live spend on 0.9.41]
+- Network and lock funding txid: <signet/mainnet txid>
+- Spend txid: <txid>
+- Confirmed in block: <block height>
+- Security level chosen: <64 / 72 / 80>
+- Phone search metrics: <tries> tries in <elapsed time> (<tries/s> tries/sec)
+- Final transaction size and fee: <bytes> B / <vB> vB, <fee> sats
+```
+
+### What live Signet testing caught
+
+Testing the `12,000`-sat Level 80 lock end to end on `0.9.40` surfaced two lessons that went straight into `0.9.41`:
+
+1. **A historical wallet fee median can trap a small lock.** A Level 80 spend is `1,067` vB (`maxVsize`), so `12,000` sats minus the `330`-sat dust floor leaves at most `11,670` sats for the fee (~`10.9` sat/vB). When reviewing **Move out**, even selecting **Low** priority failed with `"The lock holds 12000 sats, too little to move out at this fee."` Why? In [`FeePolicy.lean`](https://github.com/winnowwallet/winnow-lean/blob/main/Lean/Winnow/Wallet/FeePolicy.lean), once a wallet has confirmed spends in `observedFeeRates`, `FeePolicy.resolution` uses the wallet's historical median fee rate instead of the Low/Normal/High presets — and unlike the normal **Send** sheet, lock **Move out** had no custom fee rate field (`overrideMilli` was wired in the backend but hardcoded to `none` in [`Main.lean`](https://github.com/winnowwallet/winnow-lean/blob/main/LeanApp/WinnowApp/Main.lean)). In `0.9.41`, Move out adds an optional **Custom fee rate (sat/vB)** input so you can enter `1` or `2` sat/vB explicitly (around `1,067`–`2,134` sats on Level 80), and the refusal message now states the exact `sat/vB` rate and satoshi fee.
+2. **A second deposit cannot rescue an underfunded lock.** When trying to top up the same Signet lock address with another `7,000` sats in [`7e78ca84...616a76c0`](https://mempool.space/signet/tx/7e78ca84c686ca6df970ac388b5f04e133c57e01709d4f79f600f686616a76c0) (block `334,025`), that second UTXO did not increase the `12,000`-sat lock balance — by design. A PQSB lock is strictly **one deposit, one spend**: spending a second UTXO from the same lock would require signing a second spend and revealing another nine openings. Winnow only ever counts and spends `deposits[0]` and displays a warning for any later deposit to the same script. Alongside that, `0.9.41` hardens `guardSend` in [`Real/Pqsb.lean`](https://github.com/winnowwallet/winnow-lean/blob/main/LeanApp/WinnowApp/Real/Pqsb.lean) so paying via a saved recipient (`personID`) also enforces the one-payment-per-lock check.
+
+## Building it into a phone wallet in Lean 4
+
+Espresso's repository carries no software licence, so nothing in Winnow is copied from it. The script builder, interpreter, key derivation, searcher, and wallet record logic were written clean-room from the paper in pure Lean 4 — and what ships in the iOS app is Lean 4 with no C or assembly search engine alongside it.
+
+**Fast pure-Lean search.** Each try tests one `(nSequence, nLockTime)` pair. Because everything before the final 8 bytes of each digest preimage stays fixed within a `nSequence` run, the hot loop in [`Sha256Words.lean`](https://github.com/winnowwallet/winnow-lean/blob/main/Lean/Winnow/Pqsb/Sha256Words.lean) and [`Search.lean`](https://github.com/winnowwallet/winnow-lean/blob/main/Lean/Winnow/Pqsb/Search.lean) costs five SHA-256 compressions for the first position's two digests plus a 131,072-byte (128 KB) lookup filter before passing candidates to the full test. On an Apple M5 Max (18 hardware threads), `pqsb-bench` runs at **2.08 M tries/s** on 1 thread and **27.7 M tries/s** on 18 threads, finding a full level 80 solution (390,179,452 tries, `2^28.54`) in **16.3 seconds**. On an iPhone, Winnow runs a third-of-a-second real calibration when you open the levels screen so time estimates reflect your actual device. Crucially, the fast searcher is untrusted: it only proposes a candidate, and Winnow's full Lean script interpreter validates the witness and relay rules before anything is saved.
+
+**Deterministic derivation and scanning.** Lock secrets derive from the wallet's account key via two hardened BIP32 steps (`0x50515342'` — `"PQSB"` — and the lock index) followed by tagged hashes, so the recovery phrase restores every lock's keys cleanly. No secrets are stored on disk: the 79 numbers exist only in memory during an active search behind device authentication. Before revealing a new lock's address, Winnow scans forward from `PqsbLock.firstBlock` (November 29, 2026) through the tip to verify the script has not already been used elsewhere.
+
+**One spend, ever — and CPFP instead of RBF.** A lock's security bound holds for *one* revealed spend. Most normal wallet habits — replacing a stuck transaction with RBF, trying another fee, or re-signing after restoring a backup — are dangerous here because two different spends leak eighteen openings instead of nine. Winnow locks down the lifecycle:
+- Threads search 65,536-locktime chunks and pick the lowest-index solution in fixed `(nSequence, nLockTime)` order with deterministic signatures, so the same inputs produce the exact same transaction bytes across devices and resumed runs.
+- The signed spend is verified, written to disk (`PqsbLockRecord.signedWith` is proved set-once, and backup merges are proved monotonic in [`Winnow/Proofs/Pqsb.lean`](https://github.com/winnowwallet/winnow-lean/blob/main/Lean/Winnow/Proofs/Pqsb.lean)), and only then broadcast.
+- If a broadcast spend gets stuck in the mempool, Winnow **never re-signs the lock**; instead, it builds a separate **CPFP child spend** (`dd4c1aa`) from the destination output to pull both transactions through without touching the lock script.
+
+**Background search on iOS 26.** When you leave the screen during a long search on iOS 26, Winnow requests a `BGContinuedProcessingTask` (`com.btcswift.app.lock-search.*`) to keep searching in the background with live progress, and saves a search checkpoint cleanly if iOS pauses or expires the task so the search resumes without losing work.
+
+Testing this flow end to end on live Signet also turned up two real-world Signet sync bugs along the way — stale peer state across networking restarts (`0.9.39`, `f77d282`) and slow initial peer dialing blocking filter sync and stack recovery (`0.9.40`, `5470746`). Fixing those is what got the wallet cleanly to block `334,017` on Signet.
+
+## What is established, and why it is still experimental
+
+In tests and proofs, Winnow's implementation is held against Espresso's mainnet vectors, an independent clean-room Python reference, Bitcoin Core 31.1 regtest mempool and mining checks (`pqsb-regtest`, `backend-test --locks`, `backend-test --locks-tall`), fuzz targets, and 15 machine-checked invariants in `Winnow/Proofs/Gate.lean`.
+
+Starting in `0.9.41`, locks are enabled experimentally on **mainnet** as well as Signet — so please treat mainnet locks as experimental and lock only small amounts you can afford to lose:
+1. **The construction and code are new.** PQSB was published days ago and its authors label the reference code experimental and unaudited. Winnow's Lean implementation has not yet been reviewed outside the repository.
+2. **Two-device hazard.** Two phones holding the same recovery phrase can each derive the same lock. Winnow marks externally funded locks as *inherited* and refuses to spend without explicit confirmation, and blocks wallet head-starts past blocks containing locks, but nothing on chain prevents two offline devices from signing different spends of the same UTXO simultaneously.
+
+All technical details, test vectors, and proof inventories are documented in [`docs/quantum-safe-locks.md`](https://github.com/winnowwallet/winnow-lean/blob/main/docs/quantum-safe-locks.md).
+
+## Try it on TestFlight
+
+If you want to test PQSB-SegWit locks on an iPhone:
+
+1. Install the latest TestFlight build (`0.9.41` or later) via [TestFlight](https://testflight.apple.com/join/83djpNE7).
+2. Use **Signet** to experiment with test coins first, or fund a small **mainnet** lock you can afford to lose.
+3. Open **Settings → Security → Quantum-safe locks** and create a level 64, 72, or 80 lock. If your wallet has a high historical median fee rate, enter a custom `sat/vB` rate before tapping **Review the move**.
+
+If anything breaks or a spend behaves unexpectedly, please open an issue at [github.com/winnowwallet/winnow-lean/issues](https://github.com/winnowwallet/winnow-lean/issues).

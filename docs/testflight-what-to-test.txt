@@ -1,21 +1,24 @@
 Winnow: the same wallet, rewritten in Lean
 
-New in 0.9.40
-1. Signet & background sync reliability: non-blocking peer dialing on resume starts syncing as soon as the first peer connects and lets stops abort immediately during slow DNS discovery; filter scan progress now updates every 100 blocks so iOS 26 continued background sync doesn't stall mid-batch; stack rebuild waiters and "Sync now" recover if networking was torn down; Copy sync diagnostics adds a `Stack:` status line.
-2. Zcash speed test (since 0.9.39): simplified scanning to Jacobian scalar multiplication (18,265 trial decryptions/s on 1 core M5 Max). Please run Settings → About → Zcash speed test (plugged in, out of Low Power Mode, Winnow open), screenshot "In short", and send via Share Beta Feedback.
-3. Quantum-safe locks (Signet): searches request iOS 26 continued background time when leaving the app and save checkpoints on pause; stuck lock spends support CPFP child fee bumps without re-signing.
+New in 0.9.41
+1. Quantum-safe locks (mainnet + Signet): PQSB-SegWit locks are now experimentally enabled on mainnet as well as Signet. The construction is days old and unreviewed outside this repo — use only small amounts you can afford to lose.
+2. Custom fee rate on Move out: Lock Move out now has an optional Custom fee rate (sat/vB) field so a high historical wallet fee median never traps a small lock, and the fee-too-low refusal now shows the exact sat/vB rate and satoshi fee.
+3. Payment guard hardening: Send's one-payment-per-lock check now also inspects saved recipients (personID).
 
-Since 0.9.34: quantum-safe locks, on Signet only
-A lock is an address whose coins are moved out by showing secrets that only hashes commit to (PQSB, Espresso Systems, 2026-12-04), found by a search this phone does. It is days old and unreviewed, so it is not offered on mainnet. Test coins only.
+Recent (0.9.39–0.9.40):
+1. Signet & background sync reliability: non-blocking peer dialing on resume, 100-block filter progress updates during iOS 26 continued background sync, stack recovery, and `Stack:` diagnostics.
+2. Zcash speed test: Settings → About → Zcash speed test (Jacobian scalar multiplication). Please screenshot "In short" via Share Beta Feedback.
+3. Quantum-safe locks: iOS 26 continued background search with pause checkpoints, plus CPFP child fee bumping without re-signing.
+
+Since 0.9.34: quantum-safe locks (experimental on mainnet and Signet)
+A lock holds coins at an address that a quantum computer cannot open by working a key out from the chain: it is opened by showing secrets that only hashes commit to (PQSB, Espresso Systems, 2026-12-04), found by a search this phone does. Use small amounts you can afford to lose.
 
 To try it:
-1. Settings → Network: switch to Signet (it has a wallet of its own: create one if asked) and let it sync. Send some signet coins to Receive; 50,000 sats is plenty.
-2. Settings → Security → Quantum-safe locks. Note "Its search, on this device" for each level: please report the three times and the phone model. Start with level 64 or 72; level 80 may take many minutes.
-3. Make a lock. Its page first looks through the chain (seconds, once the wallet is synced), then shows an address. "Pay from this wallet" opens Send: pay at least the amount the page names. A second payment to the same lock must be refused.
-4. After 6 confirmations (about an hour on Signet), Review the move, then "Search and move out". Keep Winnow on screen. The page counts the transactions tried; there is no progress bar, since every try is as likely to be the last.
-5. When it says "Moving out" the spend is signed and announced, and "Announce again" is the only button left. A block later it says "Moved out" and the coins are back in Balance, less two fees.
-6. Worth trying: stop a search and start it again; close the app mid-search, reopen, and "Review and continue".
-Mainnet is unchanged: the row is not there, and nothing else about your wallet should differ.
+1. Settings → Security → Quantum-safe locks (on Signet or mainnet). Note "Its search, on this device" for each level: please report the three times and the phone model. Start with level 64 or 72; level 80 may take many minutes.
+2. Make a lock. Its page first looks through the chain (seconds, once the wallet is synced), then shows an address. "Pay from this wallet" opens Send: pay at least the amount the page names. A second payment to the same lock is refused (and any external second deposit cannot be spent).
+3. After 6 confirmations, review the move (set a custom sat/vB fee rate if needed), then tap "Search and move out". The page counts the transactions tried; there is no progress bar, since every try is as likely to be the last.
+4. When it says "Moving out" the spend is signed and announced. A block later it says "Moved out" and the coins are back in Balance, less fees.
+5. Worth trying: stop a search and start it again; close the app mid-search, reopen, and "Review and continue".
 
 Recent (0.9.29–0.9.33): a pending send whose coin is taken elsewhere gives up its change cleanly; iCloud backup failures that will not pass say "Not backed up"; every header pass checks all peers, and Settings → Network has "Copy sync diagnostics".
 
