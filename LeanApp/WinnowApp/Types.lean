@@ -220,6 +220,9 @@ structure Status where
   activeGateways : Winnow.IO.PeerGatewayConfiguration := {}
   /-- `discoveringGateways`: Automatic is asking the tailnet for its gateways. -/
   discoveringGateways : Bool := false
+  /-- Whether a sync stack is currently built (`c.stack.isSome`) or being built (`c.buildingStack`). -/
+  hasStack : Bool := false
+  buildingStack : Bool := false
   /-- `transientSyncError` / `transientSyncFailures`: the message the last dropped or slow peer left and how
   many passes in a row ended so (`simpleSyncError`). -/
   transientSyncError : Option String := none

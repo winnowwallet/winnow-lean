@@ -218,22 +218,26 @@ def migrateSlotStacks (env : Env) (network : WinnowApp.Network) (networkDir : St
 
 /-- `buildStackIfNeeded()`. Unlike AppModel it does not require `isActive`: the Lean app creates and
 imports wallets during onboarding before networking is started (see the module doc of `Real.lean`). -/
-partial def buildStackIfNeeded (env : Env) : IO Unit := do
+partial def buildStackIfNeeded (env : Env) (retried : Bool := false) : IO Unit := do
   let claim ← env.modifyGet fun c =>
     if c.stack.isSome then (none, c)
-    else if c.buildingStack then (some none, c)
+    else if c.buildingStack then (some (Sum.inl c.generation), c)
     else match c.dir, c.network with
-      | some d, some n => (some (some (d, n, c)), { c with buildingStack := true })
+      | some d, some n => (some (.inr (d, n, c)), { c with buildingStack := true })
       | _, _ => (none, c)
   match claim with
   | none => return
-  | some none =>
-    -- `waitForStackBuild`
+  | some (.inl waitEpoch) =>
+    -- `waitForStackBuild`: if a prior generation's builder aborts after our generation moved on, rebuild
     repeat
       let c ← env.get
       if c.stack.isSome || !c.buildingStack then break
       IO.sleep 50
-  | some (some (walletDir, network, c)) =>
+    let c ← env.get
+    if !retried && c.stack.isNone && c.generation == waitEpoch && c.lastSyncError.isNone &&
+        c.dir.isSome && c.network.isSome then
+      buildStackIfNeeded env (retried := true)
+  | some (.inr (walletDir, network, c)) =>
     let epoch := c.generation
     -- the stack is the network's, in its own directory, whichever wallet is open
     let dir := networkDirOf walletDir
@@ -324,13 +328,13 @@ chain, report filter progress even if new blocks arrive mid-scan. -/
 def phaseOf (s : Stack) (connection : ConnectionStatus) (activity : SyncActivity := .idle) : IO SyncPhase := do
   if connection.connected == 0 then
     return if connection.exhausted then .peerDiscoveryFailed else .connecting 0 connection.target
-  if connection.connected < connection.target && connection.dialing then
+  if activity == .idle && connection.connected < connection.target && connection.dialing then
     return .connecting connection.connected connection.target
   let tip ← s.chain.height
   let proven ← s.chain.proven
   if proven && activity == .filters then
     if let some f := s.filters then
-      let next ← f.nextScanHeight
+      let next ← f.displayScanHeight
       if next ≤ tip then return .filters next.toNat tip.toNat
   let estimate ← bestAdvertisedTip s tip
   if !proven || estimate.toNat > tip.toNat + 1 then return .headers tip.toNat estimate.toNat
@@ -812,19 +816,34 @@ def startSyncLoop (env : Env) : IO Unit := do
     finally
       env.modify fun c => if c.syncLoop == some token then { c with syncLoop := none } else c
 
-/-- `activate()`: build the stack if needed, start the phase ticker, the pool, then the sync loop. -/
-def activate (env : Env) : IO Unit := do
+/-- `activate()`: build the stack if needed, start the phase ticker, the pool, then the sync loop.
+When `waitForInitialDial` is false (`startNetworking`), dialing runs in its own loop so slow peer
+discovery never holds `networkLock` or blocks syncing once a first peer connects. -/
+def activate (env : Env) (waitForInitialDial : Bool := true) : IO Unit := do
   let c ← env.get
   if !c.active || c.backgroundRunning || c.dir.isNone then return
   let epoch := c.generation
+  let token := c.loopToken
   buildStackIfNeeded env
   let c ← env.get
-  if c.generation != epoch || !c.active then return
+  if c.generation != epoch || c.loopToken != token || !c.active then return
   let some s := c.stack | return
   startPhasePolling env epoch
-  s.pool.start
-  let c ← env.get
-  if c.generation != epoch || !c.active then return
-  startSyncLoop env
+  if waitForInitialDial then
+    s.pool.start
+    let c ← env.get
+    if c.generation != epoch || c.loopToken != token || !c.active then return
+    startSyncLoop env
+  else
+    env.spawnLoop s.pool.start
+    let alive (c : Core) := c.generation == epoch && c.loopToken == token && c.active
+    env.spawnLoop do
+      -- begin syncing as soon as the first peer seats rather than waiting out the full dial round
+      repeat
+        let conn ← s.pool.connectionStatus
+        if conn.connected > 0 || (!conn.dialing && conn.exhausted) then break
+        if !(← env.sleepWhile 100 alive) then return
+      let c ← env.get
+      if alive c then startSyncLoop env
 
 end WinnowApp.Real

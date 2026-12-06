@@ -38,6 +38,8 @@ structure FilterSyncIO where
   path : Option System.FilePath
   persistenceState : PersistenceState
   progress : IO.Ref Progress
+  /-- Highest height scanned inside an in-flight forward batch, for live UI & background-task progress. -/
+  liveScanHeight : IO.Ref (Option UInt32)
   requesting : IO.Ref Bool
   /-- Test seam: the most filter bytes held at once. -/
   peakChunkFilterBytes : IO.Ref Nat
@@ -69,10 +71,17 @@ def new (pool : PeerPool) (chain : HeaderStore) (startHeight : UInt32) (path : O
     | .error e => throw (.filterStorage e)
   return { pool, chain, requiredCheckpointPeers, filtersPerChunk := clampFiltersPerChunk filtersPerChunk, crossCheckPolicy,
            startHeight, path,
-           persistenceState := state, progress := ← IO.mkRef progress, requesting := ← IO.mkRef false,
+           persistenceState := state, progress := ← IO.mkRef progress, liveScanHeight := ← IO.mkRef none,
+           requesting := ← IO.mkRef false,
            peakChunkFilterBytes := ← IO.mkRef 0, rangeRun := ← IO.mkRef none }
 
 def nextScanHeight (f : FilterSyncIO) : BaseIO UInt32 := do return (← f.progress.get).nextScanHeight
+/-- Live forward scan height: advances per completed chunk during a batch and stays >= committed `nextScanHeight`. -/
+def displayScanHeight (f : FilterSyncIO) : BaseIO UInt32 := do
+  let committed := (← f.progress.get).nextScanHeight
+  match ← f.liveScanHeight.get with
+  | some live => return max committed live
+  | none => return committed
 /-- Who corroborated the checkpoint answer the frontier stands on (`lastCrossCheck`). -/
 def lastCrossCheck (f : FilterSyncIO) : BaseIO (Option CrossCheckReceipt) := do return (← f.progress.get).crossCheck
 def lastScannedHeight (f : FilterSyncIO) : BaseIO (Option UInt32) := do return FilterSync.lastScannedHeight (← f.progress.get)
@@ -100,6 +109,7 @@ def rollBack (f : FilterSyncIO) (forkHeight : UInt32) : NetM Unit := do
   let some candidate := FilterSync.rollBack (← f.progress.get) forkHeight | return
   f.persist candidate
   f.progress.set candidate
+  f.liveScanHeight.set none
 
 private def beginRequest (f : FilterSyncIO) : NetM Unit := do
   let ok ← f.requesting.modifyGet fun r => (!r, true)
@@ -115,6 +125,7 @@ private def advanceFrontierTo (f : FilterSyncIO) (next : UInt32) : NetM Bool := 
                                   | none => false }
   f.persist candidate
   f.progress.set candidate
+  f.liveScanHeight.set none
   return true
 
 /-- Moves the frontier forward to `next`, as a scan begun there would start (`new` at that height): what is
@@ -461,6 +472,7 @@ private def scanFilters (f : FilterSyncIO) (batchStart batchStop : UInt32) (peer
   let rangeRun ← f.rangeRun.get
   let rangeBudget : Option Nat := rangeRun.map (·.maxBytes)
   let fetchedBytes ← IO.mkRef (rangeRun.map (fun r => r.filterBytesRead + r.blockBytesRead) |>.getD 0)
+  let fetchedBlocks ← IO.mkRef (0 : UInt32)
   let worker (peer : PeerConnection) : BaseIO Unit := do
     repeat
       if (← halted.get).isSome then break
@@ -481,6 +493,10 @@ private def scanFilters (f : FilterSyncIO) (batchStart batchStop : UInt32) (peer
       match ← (f.fetchChunk cs ce peer watchScripts filterHeaders).toBaseIO with
       | .ok (hits, chunkBytes) =>
         results.modify (·.set! i (some (peer, hits, chunkBytes)))
+        if rangeRun.isNone then
+          let count := ce - cs + 1
+          let doneBlocks ← fetchedBlocks.modifyGet fun n => (n + count, n + count)
+          f.liveScanHeight.set (some (min batchStop (batchStart + doneBlocks)))
         if let some maxBytes := rangeBudget then
           let seen ← fetchedBytes.modifyGet fun b => (b + chunkBytes, b + chunkBytes)
           if seen > maxBytes then
@@ -589,6 +605,7 @@ private def syncBatch (f : FilterSyncIO) (ceiling tip : UInt32) (reference : CFC
                                 crossCheck := some receipt }
   f.persist candidate
   f.progress.set candidate
+  f.liveScanHeight.set none
   return some peers
 
 /-- One sync run (see the module doc). `maxBlocks` bounds it; `onReorg` is awaited before any filter work.
@@ -622,6 +639,7 @@ def sync (f : FilterSyncIO) (watchScripts : Array ByteArray) (maxBlocks : Option
       peers := nextPeers
     if let .error e := finalCheckpointGuard (← f.progress.get).filterHeaders reference tip then throw (.filters e)
   finally
+    f.liveScanHeight.set none
     f.requesting.set false
 
 /-- A historical receipt, without changing progress: the block at `height` from up to three peers. -/
