@@ -334,10 +334,12 @@ Updated on `pqsb/locks` (original baseline 2026-12-04):
 - Proofs and static checks: fifteen theorems restated in `Winnow/Proofs/Gate.lean`; `scripts/check-core`,
   `scripts/check-proofs`, and `scripts/check-shell-names` pass.
 - On a physical iPhone (Signet, build `0.9.41`), a Level 80 PQSB-SegWit lock (`9ec5fd5d…`, `12,000` sats, Signet
-  block `334,017`) was searched, spent, and confirmed in Signet block `334,048` in transaction
-  `f8e4c538c661c5ba5ebeb6c6752746e860e0a49ea2ad710fd82d957ffbe10e6f` (`1,072` vB, `2,146` sats at `2.00`
-  sat/vB, try `4,042,781,569` at ~`5.1 M` tries/s calibrated on device).
-- On Bitcoin mainnet (`0.9.42`), a Level 80 PQSB-SegWit lock (`250,000` sats to
+  block `334,017`) was searched, spent, CPFP-bumped, and confirmed in Signet block `334,048` across parent
+  transaction `f8e4c538c661c5ba5ebeb6c6752746e860e0a49ea2ad710fd82d957ffbe10e6f` (`1,072` vB, `2,146` sats at
+  `2.00` sat/vB, try `4,042,781,569` at ~`5.1 M` tries/s calibrated on device) and CPFP child transaction
+  `c33867d4373268c9d4d2e50617911fa83c1f5cdfe29b272725b570989175c95b` (`111` vB, `2,586` sats fee, raising the
+  `1,183`-vB package to `4.00` sat/vB without touching the signed lock spend).
+- On Bitcoin mainnet (`0.9.41`), a Level 80 PQSB-SegWit lock (`250,000` sats to
   `bc1qek7wwwc6dasq2kq33mnzm8e5mqh30zescay3769l2qt4nag3wauqkrzzzm`) was funded and confirmed in mainnet block
   `979,064` in transaction `f8ef34223247a27ae5b8e913dd679532050d25be9490dbec93ed95e197e286ea` (`154` vB, `770`
   sats at `5.00` sat/vB).

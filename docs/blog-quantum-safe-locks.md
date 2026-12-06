@@ -2,7 +2,7 @@
 
 Draft — Alex Newman · December 6, 2026
 
-*Winnow 0.9.40 shipped Espresso Systems' PQSB-SegWit quantum-safe locks on Signet — written clean-room in Lean 4, compatible byte for byte with Espresso's mainnet spends, and running on an iPhone. On 0.9.41, an iPhone searched, signed, and confirmed a full Level 80 PQSB-SegWit spend on Signet (`f8e4c538…`, Signet block `334,048`) in pure Lean 4, and in `0.9.42` we funded our first live Level 80 PQSB-SegWit lock on Bitcoin mainnet (`f8ef3422…`, `250,000` sats, confirmed in mainnet block `979,064`).*
+*Winnow 0.9.40 shipped Espresso Systems' PQSB-SegWit quantum-safe locks on Signet — written clean-room in Lean 4, compatible byte for byte with Espresso's mainnet spends, and running on an iPhone. On 0.9.41, an iPhone searched, signed, CPFP-bumped, and confirmed a full Level 80 PQSB-SegWit spend on Signet (`f8e4c538…`, Signet block `334,048`) in pure Lean 4 and funded our first live Level 80 lock on Bitcoin mainnet (`f8ef3422…`, `250,000` sats, mainnet block `979,064`), while `0.9.42` adds the locked-screen background-search Keychain fix.*
 
 Bitcoin's signature schemes — ECDSA and Schnorr — rest on the hardness of finding a private key from a public key on `secp256k1`. A quantum computer large enough to run Shor's algorithm breaks that assumption, while changing Bitcoin's consensus rules to adopt a new post-quantum signature scheme takes years.
 
@@ -56,6 +56,7 @@ Once block `334,022` settled and we resumed **Search and move out** on `0.9.41` 
 - **Size & fee**: `4,006` bytes / `4,288` WU / `1,072` vB, fee `2,146` sats (`2.00` sat/vB)
 - **Witness**: `51` items — `1,985`-byte witnessScript, `4` pinned 32-byte `SHA256` tags, `9` × `60`-byte `(r, s_j)` openings, `T` signature lengths `[56, 59, 59, 59, 59, 59, 59, 59, 59]` (matching Espresso's Level 80 mainnet spend `3a237ee5…`), plus the trailing `72`-byte ordinary ECDSA signature
 - **Winning try & phone rate**: `nSequence = 0x80000007` (`job 7`), `nLockTime = 784,685,185` — try **`4,042,781,569`** (`2^31.91`, right on the Level 80 average of `2^31.79`), on an iPhone calibrated at ~`12` minutes average (~`5.1 M` tries/s in pure Lean 4)
+- **CPFP child fee bump**: [`c33867d4...175c95b`](https://mempool.space/signet/tx/c33867d4373268c9d4d2e50617911fa83c1f5cdfe29b272725b570989175c95b) (`111` vB / `444` WU, `2,586`-sat fee spending `f8e4c538…:0` to `7,268` sats at P2TR `tb1plt9534gavlaf76sspcu7287gzn473m7mmcd9dl8gc3a0qlp9kllq5gts80`), raising the `1,183`-vB package from `2.00` to `4.00` sat/vB and confirming alongside `f8e4c538…` in Signet block `334,048` without modifying or re-signing the lock spend
 
 ### What live Signet testing caught
 
@@ -67,7 +68,7 @@ Testing the `12,000`-sat Level 80 lock end to end surfaced two lessons that went
 
 ### First live mainnet Level 80 lock
 
-On `0.9.42`, we created and funded our first live Level 80 PQSB-SegWit lock on Bitcoin mainnet in transaction [`f8ef3422...97e286ea`](https://mempool.space/tx/f8ef34223247a27ae5b8e913dd679532050d25be9490dbec93ed95e197e286ea), confirmed in **Bitcoin mainnet block `979,064`** (`00000000000000000000fac99914527b9beda3feb9c956e49febc7e32d53edc2`, `locktime` `979,063`):
+On `0.9.41`, we created and funded our first live Level 80 PQSB-SegWit lock on Bitcoin mainnet in transaction [`f8ef3422...97e286ea`](https://mempool.space/tx/f8ef34223247a27ae5b8e913dd679532050d25be9490dbec93ed95e197e286ea), confirmed in **Bitcoin mainnet block `979,064`** (`00000000000000000000fac99914527b9beda3feb9c956e49febc7e32d53edc2`, `locktime` `979,063`):
 
 - **Output 0 (Level 80 lock)**: `250,000` sats (`0.0025` BTC) to P2WSH `bc1qek7wwwc6dasq2kq33mnzm8e5mqh30zescay3769l2qt4nag3wauqkrzzzm`
 - **Output 1 (change)**: `397,055` sats to P2TR `bc1p4msxqgjc3v9x3vs6jksjz7j5pksdvvkdzgmjdvrf8sk9npdkgh6s3uh6eg`
