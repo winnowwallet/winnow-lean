@@ -53,9 +53,17 @@ def stepLock (msg : LockMsg) (m : Model) : Model × List Cmd :=
     | some (.takeOverLock id) => ({ m with confirm := none, lockForm := { f with error := none } }, [.takeOverLock g id])
     | _ => (m, [])
   | .setPriority i => ({ m with lockForm := { f with priority := i, move := none } }, [])
+  | .setMoveRate s => ({ m with lockForm := { f with moveRateText := s, move := none, error := none } }, [])
   | .review =>
     match m.currentLock? with
-    | some id => ({ m with lockForm := { f with reviewing := true, move := none, error := none } }, [.previewLockMove g id f.priority])
+    | some id =>
+      if f.moveRateText.trimAscii.isEmpty then
+        ({ m with lockForm := { f with reviewing := true, move := none, error := none } }, [.previewLockMove g id f.priority none])
+      else match parseRateMilli f.moveRateText (trimNewlines := true) with
+        | some milli =>
+          ({ m with lockForm := { f with reviewing := true, move := none, error := none } }, [.previewLockMove g id f.priority (some milli)])
+        | none =>
+          ({ m with lockForm := { f with move := none, error := some "Enter a valid fee rate in sat/vB." } }, [])
     | none => (m, [])
   | .dropReview => ({ m with lockForm := { f with move := none } }, [])
   | .start =>
@@ -166,7 +174,7 @@ def lockRow (l : LockInfo) : H :=
          caption (lockPhaseText l) ]
 
 def locksIntroText : String :=
-  "A quantum-safe lock holds coins at an address that a quantum computer cannot open by working a key out from the chain: it is opened by showing secrets that only hashes commit to, found by a search this device does. It is new and has not been reviewed by others, so it is offered here on the test network only."
+  "A quantum-safe lock holds coins at an address that a quantum computer cannot open by working a key out from the chain: it is opened by showing secrets that only hashes commit to, found by a search this device does. This feature is experimental and has not been reviewed outside this project; use only small amounts you can afford to lose."
 
 def locksLevelText : String :=
   "A level is how many bits of work a forger is short of with what one spend shows. Each step up multiplies the search this device does to move the lock out by 256."
@@ -176,7 +184,7 @@ def locksSections (m : Model) : List H :=
   let o := m.locks
   let f := m.lockForm
   if !o.available then
-    [.section "" "" [.identified Ids.locksUnavailable (body "Quantum-safe locks are offered on Signet only, in this version.")]]
+    [.section "" "" [.identified Ids.locksUnavailable (body "Quantum-safe locks are unavailable right now.")]]
   else
   let levels := o.levels
   let chosen := (levels.find? (·.bits == f.level)).orElse fun _ => levels.getLast?
@@ -282,7 +290,8 @@ def lockSections (m : Model) (id : String) : List H :=
         else
           [.section "Move out" "The whole lock moves to this wallet in one transaction."
              ((if l.interrupted then [caption s!"A search for this lock's spend was interrupted after {groupDigits l.tried} tries."]
-               else [.identified Ids.lockPriorityPicker (.picker "Fee priority" feePriorityLabels f.priority (fun n => .lock (.setPriority n)))]) ++
+               else [.identified Ids.lockPriorityPicker (.picker "Fee priority" feePriorityLabels f.priority (fun n => .lock (.setPriority n)))
+                    , .identified Ids.lockMoveRateField (.input .decimal "" "Custom fee rate (sat/vB, optional)" f.moveRateText (fun s => .lock (.setMoveRate s)) none)]) ++
               [.identified Ids.reviewLockMoveButton
                  (.button (if f.reviewing then "Reviewing…" else if l.interrupted then "Review and continue" else "Review the move") .plain
                    (if f.reviewing then none else some (.lock .review)))] ++

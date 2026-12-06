@@ -671,10 +671,9 @@ structure MultisigPSBT where
 
 /-! ## Quantum-safe locks (Settings → Security; `Real/Pqsb.lean`, `docs/quantum-safe-locks.md`) -/
 
-/-- Whether quantum-safe locks are offered on a network: the test networks only, in this version. -/
+/-- Whether quantum-safe locks are offered on a network (experimentally enabled on mainnet, signet, and regtest). -/
 def Network.offersLocks : Network → Bool
-  | .mainnet => false
-  | .signet | .regtest => true
+  | .mainnet | .signet | .regtest => true
 
 /-- Where a lock is, as the screens tell it apart. -/
 inductive LockPhase where

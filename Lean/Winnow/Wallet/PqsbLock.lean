@@ -247,7 +247,9 @@ def template (r : PqsbLockRecord) (outputScript : ByteArray) (feeRate : Nat) : E
   let fee := feeFor r.level outputScript feeRate
   let value := coin.amount - fee
   unless value.toInt ≥ CoinSelection.dustThreshold outputScript do
-    throw s!"The lock holds {coin.amount.toInt} sats, too little to move out at this fee."
+    let tenths := feeRate / 100
+    let rateText := if tenths % 10 == 0 then s!"{tenths / 10}" else s!"{tenths / 10}.{tenths % 10}"
+    throw s!"The lock holds {coin.amount.toInt} sats, too little to move out at {rateText} sat/vB ({fee.toInt} sats fee). Enter a lower custom fee rate."
   return { outpoint := { txid := coin.txid, vout := coin.vout }, amount := coin.amount
            output := { value, scriptPubKey := outputScript } }
 

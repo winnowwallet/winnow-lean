@@ -603,7 +603,9 @@ def record : TM Unit := do
     ((funded.template output 3000).toOption.map (fun t => (t.outpoint.txid, t.amount, t.output.value)) == some ((deposit 1 0).txid, 100000, 100000 - 3219))
   check "no template for a lock not paid, a rate below the floor, or a coin that leaves dust"
     ((fresh.template output 2000).toOption.isNone && (funded.template output 999).toOption.isNone &&
-      (({ funded with deposits := #[{ deposit 1 510 with amount := 2400 }] } : PqsbLockRecord).template output 2000).toOption.isNone)
+      match ({ funded with deposits := #[{ deposit 1 510 with amount := 2400 }] } : PqsbLockRecord).template output 2000 with
+      | .error msg => msg.contains "too little to move out" && msg.contains "sat/vB"
+      | .ok _ => false)
   -- in a backup
   let bundle : ImportBundle := { network := "regtest", lastKnownHeight := 600 }
   let carrying := bundle.withLocks #[signed, other]

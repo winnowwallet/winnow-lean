@@ -102,7 +102,7 @@ def maximumUnused : Nat := 5
 lock paid the least can still be moved out when fees are higher than today's. -/
 def cushionRate : Nat := 10_000
 
-def notOfferedText : String := "Quantum-safe locks are offered on Signet and regtest only, in this version."
+def notOfferedText : String := "Quantum-safe locks are not offered on this network."
 def unknownLockText : String := "That lock is not one of this wallet's."
 
 def read (a : PqsbApp) : IO PqsbStore := a.state.atomically get
@@ -536,6 +536,11 @@ def moveAt (a : PqsbApp) (env : Env) (id : String) (feeRate : Nat) : IO LockMove
 /-- `Backend.previewLockMove`. -/
 def previewLockMove (a : PqsbApp) (env : Env) (id : String) (priority : Nat) (overrideMilli : Option Nat) : IO LockMove := do
   requireOffered env
+  if let some o := overrideMilli then
+    unless FeePolicy.acceptsRate (rateOfMilli o) do
+      failText (CoinSelectionError.invalidFeeRate (rateOfMilli o)).description
+    unless o ≥ 1000 do
+      failText "The fee rate is below what nodes relay."
   a.moveAt env id (perKvB (← resolveRate env priority overrideMilli))
 
 /-- What a spend must still pass before it is kept, beyond `Pqsb.sign`'s own check: an output nodes relay
@@ -889,7 +894,13 @@ was never paid is paid, and with no less than moving it out again will cost. -/
 def guardSend (a : PqsbApp) (env : Env) (inputs : SendInputs) : IO (Option PqsbLockRecord) := do
   unless ← a.ready do return none
   let some w := (← env.get).wallet | return none
-  let some script := (AddressDecoder.scriptPubKey inputs.destination.trimAscii.toString w.network).toOption | return none
+  let destination ← match inputs.personID with
+    | some id =>
+      match ← (env.hooks.personPayment id).toBaseIO with
+      | .ok (address, _, _) => pure address
+      | .error _ => return none
+    | none => pure inputs.destination.trimAscii.toString
+  let some script := (AddressDecoder.scriptPubKey destination w.network).toOption | return none
   let some r := (← a.read).records.find? (·.scriptPubKey == script) | return none
   unless r.phase == .fresh && r.offered && r.expectedDeposit.isNone && r.deposits.isEmpty do
     failText "That address is a quantum-safe lock of this wallet that was already paid, or is not ready to be. A lock is paid once."

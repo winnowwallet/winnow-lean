@@ -2123,6 +2123,11 @@ def pqsbFlow (dir : String) (n : Node) : IO Unit := do
   check "locks: the deposit reaches the node" (← waitUntil 20_000 (do return (← n.mempool).contains deposit))
   refusedWith "locks refused: a lock paid a second time" (ivy.previewSend (pay 200_000))
     "That address is a quantum-safe lock of this wallet that was already paid, or is not ready to be. A lock is paid once."
+  discard <| ivy.addPerson "Lock" (some fresh.address) (some .supplied) none none
+  let lockPersonID := (← personNamed ivy "Lock").id
+  refusedWith "locks refused: a lock paid a second time via saved recipient"
+    (ivy.previewSend { personID := some lockPersonID, amount := "200000", network := .regtest })
+    "That address is a quantum-safe lock of this wallet that was already paid, or is not ready to be. A lock is paid once."
   let middle ← ivy.exportBundle true
   n.mine 1 mineAddr
   n.waitFilterIndex
@@ -2318,6 +2323,10 @@ def pqsbFlow (dir : String) (n : Node) : IO Unit := do
   -- 9. CPFP child fee bump for a stuck signed lock spend (never re-signing the lock itself).
   let (sixth, _) ← fundedLock n ivy 64 200_000 mineAddr
   let move6 ← ivy.previewLockMove sixth 0 (some 1_000)
+  check "locks: custom fee rate override succeeds at 1.00 sat/vB even with higher observed wallet rates"
+    (move6.feeRateMilli == 1_000) s!"{reprStr move6}"
+  refusedWith "locks refused: custom fee rate override below relay floor" (ivy.previewLockMove sixth 0 (some 500))
+    "The fee rate is below what nodes relay."
   ivy.startLockMove move6
   let signed6 ← waitLock ivy sixth 120_000 fun l => l.phase == .signed || l.failure.isSome
   check "locks CPFP: low-fee signed spend enters mempool"
