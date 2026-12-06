@@ -843,8 +843,8 @@ def performLocks (b : Backend) (fx : Effects Host) (c : Cmd) : IO Unit := do
   | .takeOverLock g id => background fx g .locks do
       b.takeOverLock id
       return .lockChanged g id
-  | .previewLockMove g id priority => background fx g .locks do
-      return .lockMoveReviewed g (← b.previewLockMove id priority none)
+  | .previewLockMove g id priority overrideMilli => background fx g .locks do
+      return .lockMoveReviewed g (← b.previewLockMove id priority overrideMilli)
   | .startLockMove g move =>
       authenticated fx g .locks s!"Move {satsText move.receives} out of this lock to your wallet" do
         lockSearchGen.set g

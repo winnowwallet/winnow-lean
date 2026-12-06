@@ -3,13 +3,13 @@
 Written 2026-12-04, the day Espresso Systems published *Practical Quantum Safe Bitcoin* (PQSB). Not from
 upstream Winnow: this is the Lean app's own.
 
-> Status at this revision: built end to end and **offered on Signet and regtest only**. The lock's script, an
-> interpreter for it, the signer's search, the wallet's record of a lock and the app's two screens are in
-> this repository; a lock made by Winnow has been paid, searched for, signed, relayed and mined by Bitcoin
-> Core 31.1 on regtest at levels 64 and 72, and the two spends of this layout mined on mainnet (levels 80 and
-> 88) run to true through Winnow's interpreter. Nothing here has been reviewed by anyone outside this
-> repository, and the construction itself is days old: "What is established and what is not" says what
-> rests on what. Mainnet is a separate, later decision.
+> Status at this revision: built end to end and **experimentally enabled on mainnet, Signet, and regtest**.
+> The lock's script, an interpreter for it, the signer's search, the wallet's record of a lock and the
+> app's two screens are in this repository; a lock made by Winnow has been paid, searched for, signed,
+> relayed and mined by Bitcoin Core 31.1 on regtest at levels 64 and 72, a level 80 lock was funded on
+> Signet, and the two spends of this layout mined on mainnet (levels 80 and 88) run to true through Winnow's
+> interpreter. Nothing here has been reviewed by anyone outside this repository, and the construction itself
+> is days old: "What is established and what is not" says what rests on what. Use small amounts only.
 
 ## The problem
 
@@ -107,12 +107,13 @@ The levels above are what is left against someone who can forge it.
   continued-processing task (`com.btcswift.app.lock-search.*`, `Project.lean`) to keep searching in the
   background with progress updates. On expiration or refusal (or if backgrounded without a task), the search
   pauses cleanly and saves its checkpoint before completing the system task.
-- **Where**: Settings → Security → Quantum-safe locks, on Signet (and regtest in tests). The row is not
-  there on mainnet (`Network.offersLocks`). The home says what the locks hold on a line of its own: a lock's
-  coin is not in the wallet's balance until it is moved out.
+- **Where**: Settings → Security → Quantum-safe locks (experimentally enabled on mainnet, Signet, and
+  regtest via `Network.offersLocks`). Move out includes both a fee priority picker and an optional custom
+  fee rate override (sat/vB). The home says what the locks hold on a line of its own: a lock's coin is not
+  in the wallet's balance until it is moved out.
 
-Not built, each under "Open": mainnet; the paper's legacy form; paying someone else from a lock; a second
-payment to a lock; locks following the iCloud device sync; any search engine but the Lean one.
+Not built, each under "Open": the paper's legacy form; paying someone else from a lock; a second payment to
+a lock; locks following the iCloud device sync; any search engine but the Lean one.
 
 ## One spend, ever
 
@@ -328,7 +329,8 @@ Updated on the branch `release/0.9.38` (original baseline 2026-12-04 on `pqsb/lo
 
 ## Open
 
-1. **Mainnet.** Before it: an outside review of this implementation; a phone measured; and item 2.
+1. **Mainnet review.** Locks are experimentally available on mainnet for small amounts; wide use waits on an
+   outside review of this implementation, phone timing measurements, and item 2.
 2. **Two devices, one wallet.** Two phones with the same phrase can each make the same lock, and each can
    sign it. The rules above narrow this (looking before showing, inherited locks, the merge), and nothing on
    the chain or in a backup can close it: neither phone sees the other's spend before it is announced.

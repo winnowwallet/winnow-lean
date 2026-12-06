@@ -455,6 +455,8 @@ structure LockForm where
   found : Option Nat := none
   /-- The fee priority of a move (Send's: 0 low, 1 normal, 2 high). A move's fee cannot be raised later. -/
   priority : Nat := 2
+  /-- Optional custom fee rate (sat/vB) for reviewing a move. -/
+  moveRateText : String := ""
   reviewing : Bool := false
   move : Option LockMove := none
   starting : Bool := false
@@ -1160,6 +1162,7 @@ inductive LockMsg where
   | askTakeOver (id : String)
   | takeOver
   | setPriority (i : Nat)
+  | setMoveRate (s : String)
   /-- Review the move of the lock on screen at the chosen priority. -/
   | review
   | dropReview
@@ -1306,7 +1309,7 @@ inductive Cmd where
   /-- After device authentication ("Look for this wallet's quantum-safe locks"). -/
   | findLocks (gen : Nat)
   | takeOverLock (gen : Nat) (id : String)
-  | previewLockMove (gen : Nat) (id : String) (priority : Nat)
+  | previewLockMove (gen : Nat) (id : String) (priority : Nat) (overrideMilli : Option Nat := none)
   /-- After device authentication ("Move this lock's coins to your wallet"). -/
   | startLockMove (gen : Nat) (move : LockMove)
   | cancelLockMove (gen : Nat) (id : String)

@@ -3635,7 +3635,7 @@ def lockScreens : IO Unit := do
   -- Settings → Security has the row where locks are offered
   let settings := { base with routes := [.settings] }
   check "locks: Settings → Security has the row on regtest" (contains (rendered settings) "Quantum-safe locks")
-  check "locks: and not on mainnet" (!contains (rendered { settings with settings := { network := .mainnet } }) "Quantum-safe locks")
+  check "locks: and on mainnet" (contains (rendered { settings with settings := { network := .mainnet } }) "Quantum-safe locks")
   -- the list
   let (m, cs) := step (.lock .openLocks) settings
   check "locks: the row opens the list and asks for the locks" (m.routes == [.settings, .locks] && (match cs with | [.locksOverview 0] => true | _ => false))
@@ -3687,13 +3687,21 @@ def lockScreens : IO Unit := do
   let funded := page (paid "aa" .funded)
   check "locks: funded, it offers a review at High priority" (contains (rendered funded) "Review the move" && funded.lockForm.priority == 2)
   let (reviewing, cs) := step (.lock .review) funded
-  check "locks: Review asks the backend for the move at that priority" (reviewing.lockForm.reviewing && (match cs with | [.previewLockMove 0 "aa" 2] => true | _ => false))
+  check "locks: Review asks the backend for the move at that priority" (reviewing.lockForm.reviewing && (match cs with | [.previewLockMove 0 "aa" 2 none] => true | _ => false))
   let move : LockMove := { id := "aa", destination := "bcrt1pwallet", amount := 200_000, fee := 5_365, receives := 194_635,
                            feeRateMilli := 5_000, level := 64, typicalSeconds := some 1 }
   let (reviewed, _) := onHost (.lockMoveReviewed 0 move) reviewing
   check "locks: the review shows the fee, what arrives, where, and that the fee is final"
     (!reviewed.lockForm.reviewing && contains (rendered reviewed) "194,635 sats" && contains (rendered reviewed) "5,365 sats" &&
       contains (rendered reviewed) "bcrt1pwallet" && contains (rendered reviewed) "cannot be raised afterwards" && contains (rendered reviewed) "Search and move out")
+  let (withCustomRate, _) := step (.lock (.setMoveRate "1.5")) reviewed
+  check "locks: a custom fee rate drops the review and Review passes the override"
+    (withCustomRate.lockForm.move.isNone &&
+      (match (step (.lock .review) withCustomRate).2 with | [.previewLockMove 0 "aa" 2 (some 1_500)] => true | _ => false))
+  let (badCustomRate, _) := step (.lock (.setMoveRate "abc")) funded
+  let (badReviewed, badCmds) := step (.lock .review) badCustomRate
+  check "locks: an invalid custom fee rate shows an error and emits no command"
+    (badReviewed.lockForm.error.isSome && badCmds.isEmpty)
   check "locks: another priority drops the review" ((step (.lock (.setPriority 0)) reviewed).1.lockForm.move.isNone)
   check "locks: a review for another lock's page is dropped" ((onHost (.lockMoveReviewed 0 { move with id := "bb" }) reviewing).1.lockForm.move.isNone)
   let (starting, cs) := step (.lock .start) reviewed
