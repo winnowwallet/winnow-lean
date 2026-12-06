@@ -62,7 +62,14 @@ def manifest : Manifest where
   info := [("ITSAppUsesNonExemptEncryption", false), ("LNShape", "square")]
   -- the tint every button, link and symbol draws in (Assets.xcassets/AccentColor): in dark the Bitcoin
   -- orange of winnowwallet.com, in light the system's blue, as the app was before it had an accent
-  settings := [("ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME", "AccentColor")]
+  settings := [("ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME", "AccentColor"),
+    -- Lean's generated C as `lake` builds it: with NDEBUG, so `lean.h`'s assertions are compiled out. The
+    -- framework's project sets -O3 and not this, which left every build of the app, Release included, checking
+    -- an assertion at each object access (188 call sites in one file of field arithmetic); with it the app's
+    -- build measures the same as lake's (an addition 8 ns where it was 19, a point multiplication 174 µs where
+    -- it was 257). Every test executable in CI is built by lake, so this is also the configuration that is
+    -- tested.
+    ("GCC_PREPROCESSOR_DEFINITIONS", Lean.Json.arr #[Lean.Json.str "NDEBUG=1", Lean.Json.str "$(inherited)"])]
   -- the UI test target holds only LeanNative's test kit and its journey driver (LNDriver): the journeys are Lean,
   -- on the Mac (Journeys.lean), run by scripts/journeys (CI: LeanNative's ui-tests with scripts/ui-fixture)
   -- against a regtest fixture
