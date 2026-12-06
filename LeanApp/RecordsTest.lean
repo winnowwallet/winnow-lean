@@ -3856,6 +3856,100 @@ def continuedLockSearch : IO Unit := do
       | _ => false
   check "lock search perform: refused bgtask.continue posts continuedLockSearchRefused" gotRefused
 
+def networkingLifecycleAndPeers : IO Unit := do
+  -- 1. Model clears stale connected peers on background, switchNetwork, and peerCount=0 snapshots,
+  --    and refreshes peers when returning to foreground on Sync/Peers.
+  let samplePeer : PeerInfo :=
+    { endpoint := "207.180.201.159:38333", userAgent := "/Satoshi:29.2.0/", startHeight := 333935,
+      feeFilter := some 100, network := .clearnet }
+  let base : Model :=
+    { stage := .ready, active := true, walletID := some "w1",
+      settings := { network := .signet },
+      routes := [.settings, .network .sync],
+      status := { peerCount := 1, nextScanHeight := 39000, tipHeight := 333935 },
+      settingsDraft := { peers := [samplePeer], peerIssues := [("1.2.3.4:38333", "timeout")], resettingPeers := true } }
+  check "networking: diagnostics show connected peers when peerCount > 0"
+    (contains (syncDiagnosticsText base) "Connected peers:")
+  let (mZero, _) := onHost (.snapshot base.generation { base.status with peerCount := 0 } (.connecting 0 3) false) base
+  check "networking: snapshot with peerCount=0 clears stale peers from diagnostics"
+    (mZero.settingsDraft.peers.isEmpty && !contains (syncDiagnosticsText mZero) "Connected peers:")
+  let (mBg, _) := onHost (.scene false) base
+  check "networking: backgrounding clears stale peers and peer issues"
+    (mBg.settingsDraft.peers.isEmpty && mBg.settingsDraft.peerIssues.isEmpty)
+  let (mFg, csFg) := onHost (.scene true) mBg
+  check "networking: returning to foreground on Sync refreshes connectedPeers"
+    (csFg.any fun c => c matches .connectedPeers ..)
+  let (mFgPeers, csFgPeers) := onHost (.scene true) { mBg with routes := [.settings, .network .peers] }
+  check "networking: returning to foreground on Peers refreshes connectedPeers"
+    (mFgPeers.active && csFgPeers.any fun c => c matches .connectedPeers ..)
+  let (mSw, _) := base.switchNetwork .mainnet
+  check "networking: switchNetwork clears stale peers, peerIssues, and resettingPeers"
+    (mSw.settingsDraft.peers.isEmpty && mSw.settingsDraft.peerIssues.isEmpty && !mSw.settingsDraft.resettingPeers)
+  let _ := mFg
+
+  -- 2. perform serializes stopNetworking and startNetworking and drops superseded stops
+  let events ← IO.mkRef (#[] : Array String)
+  let stopEntered ← IO.mkRef (none : Option (IO.Promise Unit))
+  let stopGate ← IO.mkRef (none : Option (IO.Promise Unit))
+  let startEntered ← IO.mkRef (none : Option (IO.Promise Unit))
+  let startGate ← IO.mkRef (none : Option (IO.Promise Unit))
+  let savedBackend ← WinnowApp.backendRef.get
+  let sh ← Shell.new
+  WinnowApp.backendRef.set
+    { Backend.pending with
+      startNetworking := fun _ => do
+        if let some p ← startEntered.get then
+          startEntered.set none
+          p.resolve ()
+        if let some g ← startGate.get then
+          startGate.set none
+          discard <| IO.wait g.result?
+        events.modify (·.push "start")
+      stopNetworking := do
+        if let some p ← stopEntered.get then
+          stopEntered.set none
+          p.resolve ()
+        if let some g ← stopGate.get then
+          stopGate.set none
+          discard <| IO.wait g.result?
+        events.modify (·.push "stop") }
+  -- Case A: stopNetworking blocks while startNetworking arrives; start must run AFTER stop completes
+  let pEnterStop ← IO.Promise.new
+  let pGateStop ← IO.Promise.new
+  stopEntered.set (some pEnterStop)
+  stopGate.set (some pGateStop)
+  WinnowApp.perform .stopNetworking sh.fx
+  discard <| IO.wait pEnterStop.result?
+  WinnowApp.perform (.startNetworking 0 { network := .signet }) sh.fx
+  IO.sleep 20
+  pGateStop.resolve ()
+  let okStopStart ← waitUntil 2_000 (every := 5) do return (← events.get).size ≥ 2
+  check "networking perform: slow stopNetworking finishes before subsequent startNetworking"
+    (okStopStart && (← events.get) == #["stop", "start"])
+  -- Case B: startNetworking blocks, stopNetworking queues, then a newer startNetworking supersedes that stop
+  events.set #[]
+  let pEnterStart ← IO.Promise.new
+  let pGateStart ← IO.Promise.new
+  startEntered.set (some pEnterStart)
+  startGate.set (some pGateStart)
+  WinnowApp.perform (.startNetworking 1 { network := .signet }) sh.fx
+  discard <| IO.wait pEnterStart.result?
+  WinnowApp.perform .stopNetworking sh.fx
+  IO.sleep 10
+  WinnowApp.perform (.startNetworking 2 { network := .signet }) sh.fx
+  IO.sleep 10
+  pGateStart.resolve ()
+  let okSuperseded ← waitUntil 2_000 (every := 5) do return (← events.get).size ≥ 2
+  IO.sleep 30
+  check "networking perform: newer startNetworking supersedes queued stopNetworking"
+    (okSuperseded && (← events.get) == #["start", "start"])
+  -- Case C: startNetworking followed by stopNetworking runs in order and leaves watcher stopped
+  events.set #[]
+  WinnowApp.perform .stopNetworking sh.fx
+  let okFinalStop ← waitUntil 2_000 (every := 5) do return (← events.get) == #["stop"]
+  check "networking perform: trailing stopNetworking runs cleanly" okFinalStop
+  WinnowApp.backendRef.set savedBackend
+
 def main : IO UInt32 := runMain "records-test" do
   let root ← IO.FS.createTempDir
   IO.println s!"records-test in {root}"
@@ -3874,6 +3968,7 @@ def main : IO UInt32 := runMain "records-test" do
   homeWarnings
   lockScreens
   continuedLockSearch
+  networkingLifecycleAndPeers
   syncBookkeepingScreens
   backgroundRuns
   backgroundTaskCommands

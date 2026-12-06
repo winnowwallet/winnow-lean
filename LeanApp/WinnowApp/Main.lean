@@ -52,6 +52,10 @@ initialize supportDir : IO.Ref String ← IO.mkRef ""
 still the last one asked for (`performWallet`'s `saveSettings`). -/
 initialize settingsAsked : IO.Ref Nat ← IO.mkRef 0
 initialize settingsWrite : Std.Mutex Unit ← Std.Mutex.new ()
+/-- Networking start/stop requests asked for so far, and the lock serializing start, stop, reconnect,
+retryPeers, and resetPeers so an older `stopNetworking` can never tear down a newer `startNetworking`. -/
+initialize networkAsked : IO.Ref Nat ← IO.mkRef 0
+initialize networkLock : Std.Mutex Unit ← Std.Mutex.new ()
 /-- A Debug build, as the shell's `build` capability answers at boot. Test mode, sample data and tracing
 are Debug-only: a Release build ignores their environment variables. -/
 initialize debugBuild : IO.Ref Bool ← IO.mkRef false
@@ -420,14 +424,18 @@ def performSync (b : Backend) (fx : Effects Host) (c : Cmd) : IO Unit := do
   -- runs now and not at the loop's next turn, and either way this snapshot is the retry's own (`settled`), so
   -- a continued sync asked for with it ends when there is nothing to go on with
   | .retryPeers g => background fx g (.wallet .sync) do
-      b.retryPeers
+      networkLock.atomically b.retryPeers
       if (← b.snapshot).1.peerCount > 0 then b.syncNow
       snapshotMsg g (settled := true)
   | .reconnect g s => background fx g (.wallet .sync) do
-      b.reconnect s
+      networkLock.atomically (b.reconnect s)
       snapshotMsg g (settled := true)
   | .startNetworking g s => do
-      discard <| IO.asTask (b.startNetworking s)
+      let n ← networkAsked.modifyGet fun k => (k + 1, k + 1)
+      discard <| IO.asTask (prio := .dedicated) do
+        networkLock.atomically do
+          if (← networkAsked.get) != n then return
+          b.startNetworking s
       -- AppModel's 1 s `phaseTask`: what the sync loop changed reaches the model as a snapshot.
       -- It runs while the scene is active, so it gets its own thread: on Lean's shared pool a task
       -- queued right behind it can wait forever (LeanNative's `Native.App.perform` says why)
@@ -470,7 +478,11 @@ def performSync (b : Backend) (fx : Effects Host) (c : Cmd) : IO Unit := do
       continuedSyncActive.set false
       lastPostedSnapshot.set ""
       watcherToken.modify (· + 1)
-      discard <| IO.asTask b.stopNetworking
+      let n ← networkAsked.modifyGet fun k => (k + 1, k + 1)
+      discard <| IO.asTask (prio := .dedicated) do
+        networkLock.atomically do
+          if (← networkAsked.get) != n then return
+          b.stopNetworking
   | _ => pure ()
 
 /-- Receiving, sending, a payment's details and a fee bump. -/
@@ -511,7 +523,7 @@ def performSettings (b : Backend) (fx : Effects Host) (c : Cmd) : IO Unit := do
   | .catalogStatus g => background fx g (.settings .catalog) do return .catalogStored g (← b.catalogStatus)
   | .connectedPeers g => background fx g (.settings .peers) do return .peers g (← b.connectedPeers) (← b.peerIssues)
   | .resetPeers g => background fx g (.settings .peers) do
-      b.resetPeers
+      networkLock.atomically b.resetPeers
       return .peersReset g
   | .exportBundle g e withPhrase name =>
       let act : IO Host := do
