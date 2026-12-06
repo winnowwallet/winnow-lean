@@ -248,7 +248,7 @@ def moveRows (m : Model) (move : LockMove) : List H :=
   , .col [caption "To this wallet's address", literal move.destination]
   , .labeled "The search" (typicalText move.typicalSeconds)
   , warningRow (if move.resumes then "This goes on with the search that was interrupted, for the fee chosen then."
-      else "The lock spend's fee cannot be raised afterwards (only sped up later with a CPFP child transaction): there is no second spend of a lock.")
+      else "The fee cannot be raised afterwards (you can only speed up a stuck spend later with a CPFP child transaction): there is no second spend of a lock.")
   , .identified Ids.startLockMoveButton
       (.button (if f.starting then "Starting…" else if move.resumes then "Continue the search" else "Search and move out") .primary
         (if f.starting then none else some (.lock .start))) ]

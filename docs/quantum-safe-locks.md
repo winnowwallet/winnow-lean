@@ -6,10 +6,12 @@ upstream Winnow: this is the Lean app's own.
 > Status at this revision: built end to end and **experimentally enabled on mainnet, Signet, and regtest**.
 > The lock's script, an interpreter for it, the signer's search, the wallet's record of a lock and the
 > app's two screens are in this repository; a lock made by Winnow has been paid, searched for, signed,
-> relayed and mined by Bitcoin Core 31.1 on regtest at levels 64 and 72, a level 80 lock was funded on
-> Signet, and the two spends of this layout mined on mainnet (levels 80 and 88) run to true through Winnow's
-> interpreter. Nothing here has been reviewed by anyone outside this repository, and the construction itself
-> is days old: "What is established and what is not" says what rests on what. Use small amounts only.
+> relayed and mined by Bitcoin Core 31.1 on regtest at levels 64 and 72, a Level 80 lock was funded,
+> searched, spent, and confirmed on Signet (`f8e4c538…`, Signet block `334,048`), a Level 80 lock
+> (`250,000` sats) is now funded on Bitcoin mainnet (`f8ef3422…`, mainnet block `979,064`), and the two
+> reference mainnet spends of this layout (levels 80 and 88) run to true through Winnow's interpreter.
+> Nothing here has been reviewed by anyone outside this repository, and the construction itself is days old:
+> "What is established and what is not" says what rests on what. Use small amounts only.
 
 ## The problem
 
@@ -222,13 +224,16 @@ A whole level 80 search, signed and checked, on the 18 threads: the spend was tr
 in 16.3 s. The search is a run of independent tries, so the times are averages: half the searches end within
 seven tenths of the average, and one in twenty takes three times as long.
 
-**No phone has been measured.** No iPhone was connected when this was written. From the per-thread rates
-above, a recent iPhone should make something like 4 to 7 million tries a second, which would put level 80 at
-roughly 10 to 15 minutes with the app on screen. That is an estimate, and the app does not rely on it: the
-list of levels shows what this device measures, a third of a second of the real search on first opening.
-When the app leaves the screen during a search, Winnow asks iOS 26 for a `BGContinuedProcessingTask`
-(`com.btcswift.app.lock-search.*`) to keep searching in the background with progress updates; when iOS
-expires or refuses the task, the search pauses cleanly and saves its checkpoint before completing it.
+**Measured on an iPhone.** On a recent iPhone running Winnow `0.9.41`, the device calibration measures
+roughly **5.1 million tries a second** in pure Lean 4, putting level 80 at roughly **12 minutes on average**
+(the list of levels shows what the current device measures from a third of a second of the real search on first
+opening). Confirmed on Signet in live level 80 spend
+`f8e4c538c661c5ba5ebeb6c6752746e860e0a49ea2ad710fd82d957ffbe10e6f` (Signet block `334,048`, try
+`4,042,781,569`). When the app leaves the screen during a search, Winnow asks iOS 26 for a
+`BGContinuedProcessingTask` (`com.btcswift.app.lock-search.*`) to keep searching in the background with
+progress updates; `0.9.42` caches `PqsbStore`'s 32-byte seal key in memory for the open unlocked session so
+checkpoints and completed spends save even when the screen locks, and when iOS expires or refuses the task,
+the search pauses cleanly and saves its checkpoint before completing it.
 
 ## Backup and recovery
 
@@ -291,7 +296,7 @@ Not established:
 
 ## Results
 
-Updated on the branch `swarm-locks-enhancer-b9cbc3e9` (original baseline 2026-12-04 on `pqsb/locks`):
+Updated on `pqsb/locks` (original baseline 2026-12-04):
 
 - `pqsb-test`: 332 checks. The lock's numbers; script numbers; the interpreter on small scripts and its
   refusals; the two mainnet spends; the count of arrangements against all 362,880 orders tried one by one;
@@ -318,18 +323,24 @@ Updated on the branch `swarm-locks-enhancer-b9cbc3e9` (original baseline 2026-12
 - `io-test`: where a range scan begins and ends (`RangeScan.anchoredFrom`, `RangeScan.run`), on fixed cases,
   each held to the rule it is there to satisfy, and a range that is refused as asked scanned to its end from
   the checkpoint below, against the node (baseline).
-- `records-test`: 2,222 checks total, including `lockScreens` (what each phase shows and offers, the CPFP fee
-  bump review/send UI, the command each tap asks for, what the answers do, failure routing) and
+- `records-test`: 2,234 checks total, including `lockScreens` (what each phase shows and offers, the CPFP fee
+  bump review/send UI, the command each tap asks for, what the answers do, failure routing),
   `continuedLockSearch` (12 checks covering `Model` transitions and `perform` shell ordering for pausing and
-  saving checkpoints before `bgtask.complete` on expiration).
+  saving checkpoints before `bgtask.complete` on expiration), and `pqsbStoreLockedKeychain` (verifying that
+  `PqsbStore` seals checkpoints and signed spends while Keychain returns `-25308`).
 - The journey `quantumSafeLock`: a level 64 lock made, a payment too small refused, the lock paid, its spend's
   save failed once, the search resumed, the spend announced and mined (`scripts/journeys --wire quantumSafeLock`
   passed headless against the app; the baseline also ran once in an XCTest simulator, iPhone 17 Pro, iOS 27.2, 58 s).
 - Proofs and static checks: fifteen theorems restated in `Winnow/Proofs/Gate.lean`; `scripts/check-core`,
   `scripts/check-proofs`, and `scripts/check-shell-names` pass.
-- On a physical iPhone (Signet, build `0.9.41`), a Level 80 PQSB-SegWit lock (`9ec5fd5d…`, `12,000` sats) was
-  searched and spent cleanly in transaction `f8e4c538c661c5ba5ebeb6c6752746e860e0a49ea2ad710fd82d957ffbe10e6f`
-  (`1,072` vB, `2,146` sats at `2.00` sat/vB, try `4,042,781,569` at ~`5.1 M` tries/s calibrated on device).
+- On a physical iPhone (Signet, build `0.9.41`), a Level 80 PQSB-SegWit lock (`9ec5fd5d…`, `12,000` sats, Signet
+  block `334,017`) was searched, spent, and confirmed in Signet block `334,048` in transaction
+  `f8e4c538c661c5ba5ebeb6c6752746e860e0a49ea2ad710fd82d957ffbe10e6f` (`1,072` vB, `2,146` sats at `2.00`
+  sat/vB, try `4,042,781,569` at ~`5.1 M` tries/s calibrated on device).
+- On Bitcoin mainnet (`0.9.42`), a Level 80 PQSB-SegWit lock (`250,000` sats to
+  `bc1qek7wwwc6dasq2kq33mnzm8e5mqh30zescay3769l2qt4nag3wauqkrzzzm`) was funded and confirmed in mainnet block
+  `979,064` in transaction `f8ef34223247a27ae5b8e913dd679532050d25be9490dbec93ed95e197e286ea` (`154` vB, `770`
+  sats at `5.00` sat/vB).
 - Prior to `0.9.42`, finishing a background search while the screen was locked failed to save with Keychain
   `-25308`; `PqsbStore` now caches the seal key in memory for the active session (`records-test`'s
   `pqsbStoreLockedKeychain`).
