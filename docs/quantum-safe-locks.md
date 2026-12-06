@@ -328,7 +328,7 @@ Updated on the branch `release/0.9.38` (original baseline 2026-12-04 on `pqsb/lo
 - Proofs and static checks: fifteen theorems restated in `Winnow/Proofs/Gate.lean`; `scripts/check-core`,
   `scripts/check-proofs`, and `scripts/check-shell-names` pass.
 - On a physical iPhone (Signet, build `0.9.41`), a Level 80 PQSB-SegWit lock (`9ec5fd5d…`, `12,000` sats) was
-  searched and spent cleanly in transaction `f8e4c538c661c5ba5ebeb6c6752746e860e0a49ea2ad710fd82d957ffbe10e6f`
+  searched, spent, and confirmed in Signet block `334,048` in transaction `f8e4c538c661c5ba5ebeb6c6752746e860e0a49ea2ad710fd82d957ffbe10e6f`
   (`1,072` vB, `2,146` sats at `2.00` sat/vB, try `4,042,781,569` at ~`5.1 M` tries/s calibrated on device).
 - Prior to `0.9.42`, finishing a background search while the screen was locked failed to save with Keychain
   `-25308`; `PqsbStore` now caches the seal key in memory for the active session (`records-test`'s

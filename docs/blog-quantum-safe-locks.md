@@ -2,7 +2,7 @@
 
 Draft — Alex Newman · December 6, 2026
 
-*Winnow 0.9.40 shipped Espresso Systems' PQSB-SegWit quantum-safe locks on Signet — written clean-room in Lean 4, compatible byte for byte with Espresso's mainnet spends, and running on an iPhone. On 0.9.41, we searched, signed, and relayed a full Level 80 PQSB-SegWit spend on Signet from an iPhone running pure Lean 4, and enabled locks experimentally on mainnet too (for small amounts you can afford to lose).*
+*Winnow 0.9.40 shipped Espresso Systems' PQSB-SegWit quantum-safe locks on Signet — written clean-room in Lean 4, compatible byte for byte with Espresso's mainnet spends, and running on an iPhone. On 0.9.41, an iPhone searched, signed, and confirmed a full Level 80 PQSB-SegWit spend on Signet in pure Lean 4, and we enabled locks experimentally on mainnet too (for small amounts you can afford to lose).*
 
 Bitcoin's signature schemes — ECDSA and Schnorr — rest on the hardness of finding a private key from a public key on `secp256k1`. A quantum computer large enough to run Shor's algorithm breaks that assumption, while changing Bitcoin's consensus rules to adopt a new post-quantum signature scheme takes years.
 
@@ -48,9 +48,9 @@ On chain, that funding output looks identical to any standard P2WSH script hash 
 
 Winnow enforces **6 confirmations** on Signet before allowing the spend search to start (block `334,022` for this deposit). Because a lock may only ever be spent once, signing a spend for a deposit that a chain reorganization later removes would expose nine openings for nothing.
 
-Once block `334,022` settled and we resumed **Search and move out** on `0.9.41` using the custom `2.00` sat/vB fee rate override, the iPhone found a valid Level 80 spend, verified it through Winnow's Lean script interpreter, and relayed it into the Signet mempool:
+Once block `334,022` settled and we resumed **Search and move out** on `0.9.41` using the custom `2.00` sat/vB fee rate override, the iPhone found a valid Level 80 spend, verified it through Winnow's Lean script interpreter, and it mined and confirmed in Signet block `334,048`:
 
-- **Spend tx**: [`f8e4c538...fbe10e6f`](https://mempool.space/signet/tx/f8e4c538c661c5ba5ebeb6c6752746e860e0a49ea2ad710fd82d957ffbe10e6f) (relayed in the Signet mempool, awaiting confirmation)
+- **Spend tx**: [`f8e4c538...fbe10e6f`](https://mempool.space/signet/tx/f8e4c538c661c5ba5ebeb6c6752746e860e0a49ea2ad710fd82d957ffbe10e6f) (confirmed in Signet block `334,048`)
 - **Input**: `9ec5fd5d…:0` (`12,000` sats from `tb1q0lxhqvyrq9z4fplr736qgrrrlc0r7x84dsh2pacqkl9fzymakrcs08qayp`)
 - **Output**: `9,854` sats to P2TR `tb1phza0al2eemlshr2ds8rhrz5p58qykda5zxhj55g0z4zfc8qcckcquq7hnp`
 - **Size & fee**: `4,006` bytes / `4,288` WU / `1,072` vB, fee `2,146` sats (`2.00` sat/vB)
