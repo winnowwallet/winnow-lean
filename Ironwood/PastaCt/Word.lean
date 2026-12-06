@@ -1,17 +1,12 @@
-/-! # Words: arithmetic that does the same thing whatever the numbers are
+/-! # Words: 64-bit limb and little-endian helpers
 
-This is winnow-lean's `SecpCt/Word.lean`, copied so this package depends on nothing, with little-endian
-reads and writes added because Zcash encodes field elements least significant byte first.
+Originated from winnow-lean's `SecpCt/Word.lean`, copied so this package depends on nothing, with
+little-endian reads and writes added because Zcash encodes field elements least significant byte first.
 
-A secret is only ever held in `UInt64`s, which compile to machine words, and only ever meets `+ - * &&& |||
-^^^ ~~~` and shifts by amounts that are not secret. A carry is computed from the top bits of the operands,
-not by comparing. A choice between two values is made by masking both and combining them, not by `if`.
-
-A secret never becomes a `Nat`: Lean stores small and large naturals differently and its arithmetic takes a
-different road for each.
-
-Whether compiled code keeps to this can only be checked on the compiled code, for each compiler and target it
-is built for; the source can only make it possible. -/
+`Ironwood` uses `mask` and `select` for branchless modular reduction (`canon` / `subCore`), which avoids
+branch mispredictions on ARM64 rather than attempting to enforce constant-time machine code in a sandboxed
+iOS GUI wallet (see `PastaBench/Curve.lean` and `Ironwood/README.md`). Compiled code is not audited for
+secret-dependent branches here. -/
 
 namespace PastaCt
 

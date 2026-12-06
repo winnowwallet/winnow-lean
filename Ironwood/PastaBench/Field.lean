@@ -36,14 +36,13 @@ def toNat (a : Fe) : Nat := a.a0.toNat + (a.a1.toNat <<< 64) + (a.a2.toNat <<< 1
 
 def ofNat (n : Nat) : Fe := ⟨n.toUInt64, (n >>> 64).toUInt64, (n >>> 128).toUInt64, (n >>> 192).toUInt64⟩
 
-@[inline] def choose (m : UInt64) (a b : Fe) : Fe :=
-  ⟨select m a.a0 b.a0, select m a.a1 b.a1, select m a.a2 b.a2, select m a.a3 b.a3⟩
-
 @[inline] def isZero (a : Fe) : Bool := (a.a0 ||| a.a1 ||| a.a2 ||| a.a3) == 0
 
 end Fe
 
-/-- `x − m` when `x ≥ m`, else `x`, for `x < 2m`, given bitwise-negated modulus limbs `np = ~~~p`. -/
+/-- `x − m` when `x ≥ m`, else `x`, for `x < 2m`, given bitwise-negated modulus limbs `np = ~~~p`.
+Branchless selection is kept for ARM64 performance (avoiding ~50%-mispredicted branches on uniform
+field elements), not for constant-time guarantees. -/
 @[inline] def canon (np0 np1 np2 np3 u0 u1 u2 u3 : UInt64) : Fe :=
   let (v0, k) := adc u0 np0 1
   let (v1, k) := adc u1 np1 k

@@ -257,59 +257,6 @@ LEAN_EXPORT lean_obj_res pasta_vesta_mul_var(b_lean_obj_arg k, b_lean_obj_arg p)
   return jac_out(r);
 }
 
-/* The complete formulas of Renes, Costello and Batina for a = 0: Proj.add' and Proj.double. */
-static jac proj_add(jac p, jac q, fe b3) {
-  fe xx = M(p.x, q.x), yy = M(p.y, q.y), zz = M(p.z, q.z);
-  fe xy = S(M(A(p.x, p.y), A(q.x, q.y)), A(xx, yy));
-  fe yz = S(M(A(p.y, p.z), A(q.y, q.z)), A(yy, zz));
-  fe xz = S(M(A(p.x, p.z), A(q.x, q.z)), A(xx, zz));
-  fe xx3 = A(A(xx, xx), xx);
-  fe bzz = M(b3, zz);
-  fe plus = A(yy, bzz), minus = S(yy, bzz);
-  fe bxz = M(b3, xz);
-  return (jac){S(M(xy, minus), M(yz, bxz)), A(M(plus, minus), M(bxz, xx3)), A(M(yz, plus), M(xx3, xy))};
-}
-
-static jac proj_double(jac p, fe b3) {
-  fe yy = M(p.y, p.y);
-  fe bzz = M(b3, M(p.z, p.z));
-  fe bzz3 = A(A(bzz, bzz), bzz);
-  fe minus = S(yy, bzz3), plus = A(yy, bzz);
-  fe xy = M(p.x, p.y);
-  fe t = M(yy, bzz);
-  fe t8 = A(t, t);
-  t8 = A(t8, t8);
-  t8 = A(t8, t8);
-  fe yz = M(p.y, p.z);
-  fe yyyz = M(yy, yz);
-  fe z8 = A(yyyz, yyyz);
-  z8 = A(z8, z8);
-  z8 = A(z8, z8);
-  fe x3 = M(xy, minus);
-  return (jac){A(x3, x3), A(M(minus, plus), t8), z8};
-}
-
-INLINE fe fe_choose(uint64_t m, fe a, fe b) {
-  return (fe){{(a.v[0] & m) | (b.v[0] & ~m), (a.v[1] & m) | (b.v[1] & ~m), (a.v[2] & m) | (b.v[2] & ~m), (a.v[3] & m) | (b.v[3] & ~m)}};
-}
-
-/* A doubling and an addition for every one of 256 bits, one of the two results kept by a mask: Proj.mulCt.
-   Whether the compiler keeps it free of branches on `k` has not been looked at: this is timed, not shipped. */
-LEAN_EXPORT lean_obj_res pasta_vesta_ladder(b_lean_obj_arg k, b_lean_obj_arg p, b_lean_obj_arg b3) {
-  if (lean_sarray_size(k) != 32 || lean_sarray_size(p) != 64 || lean_sarray_size(b3) != 32) return lean_alloc_sarray(1, 0, 0);
-  fe kk = load(lean_sarray_cptr(k)), b = load(lean_sarray_cptr(b3));
-  jac q = {load(lean_sarray_cptr(p)), load(lean_sarray_cptr(p) + 32), FQ_ONE};
-  jac r = {FE_ZERO, FQ_ONE, FE_ZERO};
-  for (int w = 3; w >= 0; w--)
-    for (int i = 0; i < 64; i++) {
-      r = proj_double(r, b);
-      uint64_t m = 0 - ((kk.v[w] >> (63 - i)) & 1);
-      jac s = proj_add(r, q, b);
-      r = (jac){fe_choose(m, s.x, r.x), fe_choose(m, s.y, r.y), fe_choose(m, s.z, r.z)};
-    }
-  return jac_out(r);
-}
-
 /* The `c` bits of a scalar starting at bit `pos`: PastaBench.digit. */
 INLINE unsigned digit(fe s, unsigned pos, unsigned c) {
   unsigned w = pos / 64, off = pos % 64;

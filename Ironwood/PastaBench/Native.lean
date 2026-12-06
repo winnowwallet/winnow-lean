@@ -2,7 +2,7 @@ import PastaBench.Run
 
 /-! # The same routines in C, timed beside the Lean ones
 
-`native/pasta_native.c` holds the field multiplication, the FFT, the two scalar multiplications and the bucket
+`native/pasta_native.c` holds the field multiplication, the FFT, Jacobian scalar multiplication and the bucket
 method again, formula for formula, on flat memory with the compiler's 128-bit integers. This file calls them,
 holds each to its Lean counterpart, and then times it: what is left of the difference once Lean has the
 processor's widening multiply (`PastaCt.mulHi`) is what Lean's allocation, loops and arrays cost.
@@ -19,7 +19,6 @@ open PastaBench PastaCt
 @[extern "pasta_fp_add_loop"] opaque fpAddLoop (x y : @& ByteArray) (n : UInt64) : UInt64
 @[extern "pasta_fp_fft"] opaque fpFft (a w : @& ByteArray) (logN : UInt32) : ByteArray
 @[extern "pasta_vesta_mul_var"] opaque vestaMulVar (k p : @& ByteArray) : ByteArray
-@[extern "pasta_vesta_ladder"] opaque vestaLadder (k p b3 : @& ByteArray) : ByteArray
 @[extern "pasta_vesta_msm"] opaque vestaMsm (bases scalars : @& ByteArray) (c : UInt32) : ByteArray
 
 /-- `out` with the four words of `a` appended, least significant first: how an element crosses to C. -/
@@ -36,7 +35,6 @@ def feAt (b : ByteArray) (offset : Nat) : Fe :=
 
 def fesOf (b : ByteArray) : Array Fe := (Array.range (b.size / 32)).map fun i => feAt b (i * 32)
 def jacOf (b : ByteArray) : Jac := ⟨feAt b 0, feAt b 32, feAt b 64⟩
-def projOf (b : ByteArray) : Proj := ⟨feAt b 0, feAt b 32, feAt b 64⟩
 
 def check (say : String → IO Unit) : IO Bool := do
   let mut ok := true
@@ -65,11 +63,6 @@ def check (say : String → IO Unit) : IO Bool := do
     let got := (jacOf (vestaMulVar (feBytes (Fe.ofNat k)) (affBytes g2))).toAff?
     if got != (Jac.mulNat k g2).toAff? then same := false
   ok := (← expect say "double-and-add in C equals Lean's on 15 scalars" same) && ok
-  let mut sameLadder := true
-  for k in ks do
-    let got := (projOf (vestaLadder (feBytes (Fe.ofNat k)) (affBytes g2) (feBytes Proj.b3))).toAff?
-    if got != (Proj.mulCt (Fe.ofNat k) (Proj.ofAff g2)).toAff? then sameLadder := false
-  ok := (← expect say "the ladder in C equals Lean's on 15 scalars" sameLadder) && ok
   let bases := someBases 2048
   let scalars := (draws 0xC0FFEE Fp.modulus 2048).map Fe.ofNat
   let want := (msm bases scalars 8).toAff?
@@ -105,13 +98,8 @@ def run (quick : Bool) (say : String → IO Unit) : IO Bool := do
   let addNs10 := addNs * 10 / n
   say s!"     Fp add, in a row in C: {addNs10 / 10}.{addNs10 % 10} ns  (end {addEnd % 1000})"
 
-  say "\nScanning, in C:"
   let some g2 := (Jac.mulNat 0xDEADBEEF12345 generator).toAff? | return false
   let gb := affBytes g2
-  let b3 := feBytes Proj.b3
-  let kb := feBytes (Fe.ofNat (draw 0xFEED Fp.modulus).2)
-  let (ladderNs, _) ← best (if quick then 5 else 40) (do let p ← opaqueIO gb; pure (vestaLadder kb p b3))
-  say s!"     constant-time ladder, 256 bits: {fmt ladderNs}"
 
   say "\nMulti-scalar multiplication on Vesta, 2,048 points, full-size scalars, in C:"
   let bb := affsBytes (someBases 2048)

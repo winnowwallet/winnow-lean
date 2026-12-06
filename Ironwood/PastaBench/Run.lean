@@ -99,20 +99,16 @@ def checkCurve (say : String → IO Unit) : IO Bool := do
   ok := (← expect say "p times the generator is the point at infinity" (Jac.mulNat Fp.modulus generator).isIdentity) && ok
   ok := (← expect say "(p − 1) times the generator is its negative"
     ((Jac.mulNat (Fp.modulus - 1) generator).toAff? == some ⟨generator.x, Fq.neg generator.y⟩)) && ok
-  -- the ladder with complete formulas against double-and-add in Jacobian coordinates
+  -- limb-based Jacobian double-and-add against Nat double-and-add
   let ks := draws 0x99 Fp.modulus 12
-  let mut same := true
   let mut sameVar := true
   for k in ks.push 0 |>.push 1 |>.push (Fp.modulus - 1) do
-    let a := (Proj.mulCt (Fe.ofNat k) (Proj.ofAff generator)).toAff?
     let b := (Jac.mulNat k generator).toAff?
     let c := (Jac.mul (Fe.ofNat k) generator).toAff?
-    if a != b then same := false
     if c != b then sameVar := false
-    if let some p := a then
-      if !onCurve p then same := false
-  ok := (← expect say "the constant-time ladder equals double-and-add on 15 scalars" same) && ok
-  ok := (← expect say "variable-time Jac.mul equals Jac.mulNat on 15 scalars" sameVar) && ok
+    if let some p := c then
+      if !onCurve p then sameVar := false
+  ok := (← expect say "Jac.mul equals Jac.mulNat on 15 scalars" sameVar) && ok
   -- square roots and decompression
   let mut roots := true
   for a in draws 0x77 Fq.modulus 50 do
@@ -264,25 +260,19 @@ def run (quick : Bool) (say : String → IO Unit) : IO Bool := do
     for _ in [0:reps] do p := p.addMixed g
     pure p)
   say s!"     Jacobian + affine: {fmt (maddNs / reps)}"
-  let (caddNs, _) ← best 3 (do
-    let mut p := Proj.ofAff (← opaqueIO g2)
-    let q := Proj.ofAff g
-    for _ in [0:reps] do p := q.add' p
-    pure p)
-  say s!"     complete addition: {fmt (caddNs / reps)}"
 
   say "\nScanning (what one Ironwood action costs to try, less the two hashes and 52 bytes of ChaCha20):"
   let k := Fe.ofNat (draw 0xFEED Fp.modulus).2
-  let (ladderNs, _) ← best (if quick then 5 else 40) (do
+  let (scanMulNs, _) ← best (if quick then 5 else 40) (do
     let p ← opaqueIO g2
-    pure (Proj.mulCt k (Proj.ofAff p)))
-  say s!"     constant-time ladder, 256 bits: {fmt ladderNs}"
+    pure (Jac.mul k p))
+  say s!"     scalar multiplication, 256 bits: {fmt scanMulNs}"
   let odd := Fq.toNatM g2.y % 2 == 1
   let (decNs, _) ← best 200 (do let v ← opaqueIO g2.x; pure (decompress? v odd))
   say s!"     decompressing the point: {fmt decNs}"
-  let (affNs, _) ← best 200 (do let v ← opaqueIO (Proj.ofAff g2); pure v.toAff?)
+  let (affNs, _) ← best 200 (do let v ← opaqueIO (Jac.ofAff g2); pure v.toAff?)
   say s!"     back to affine: {fmt affNs}"
-  let trialNs := ladderNs + decNs + affNs
+  let trialNs := scanMulNs + decNs + affNs
   say s!"     => about {1000000000 / trialNs} trial decryptions a second on one core"
   -- every core at once, since a phone's cores are not alike and scanning will use them all
   let each := if quick then 4 else 30
@@ -293,7 +283,7 @@ def run (quick : Bool) (say : String → IO Unit) : IO Bool := do
       let mut last : UInt64 := i.toUInt64
       for _ in [0:each] do
         match decompress? p.x odd with
-        | some q => match (Proj.mulCt k (Proj.ofAff q)).toAff? with
+        | some q => match (Jac.mul k q).toAff? with
           | some r => last := last ^^^ r.x.a0
           | none => pure ()
         | none => pure ()
@@ -355,7 +345,7 @@ def run (quick : Bool) (say : String → IO Unit) : IO Bool := do
   say "\nIn short:"
   say s!"     multiply {t m32} ns on 32-bit limbs, {t m64} on 64-bit, {t mW} wide, {t mX} wide with the add"
   say s!"     add {t addNs} ns, {t addIn} in place; {cores} cores"
-  say s!"     ladder {fmt ladderNs}; MSM of 2,048 {fmt msmNs}; FFT of 2^14 {fmt fft14Ns}; double-and-add {fmt varNs}"
+  say s!"     scalar mul {fmt varNs}; MSM of 2,048 {fmt msmNs}; FFT of 2^14 {fmt fft14Ns}"
   say s!"     {1000000000 / trialNs} trial decryptions a second on one core, {allCores} on all"
   say s!"     a two-action proof projected at {proofNs / 1000000000}.{proofNs % 1000000000 / 100000000} s on one core"
   return true

@@ -3,21 +3,25 @@ import PastaBench.Field
 /-! # Vesta for the benchmark: y² = x³ + 5 over Fq, of order p
 
 Halo 2 commits on Vesta, so the multi-scalar multiplication is timed here. Pallas has the same equation over a
-field of the same shape (the two multiplications cost the same to within a percent), so the ladder timed on
-Vesta stands for the one that scanning runs on Pallas.
+field of the same shape (the two multiplications cost the same to within a percent), so scalar multiplication
+timed on Vesta stands for what scanning runs on Pallas.
 
-Two sets of formulas, as the real code will have:
+One representation (`Jac`): Jacobian coordinates with the usual special cases, used for MSM, generator folding,
+and trial-decryption scanning alike.
 
-* `Jac`: Jacobian coordinates with the usual special cases, for work on numbers that are not secret (MSM).
-* `Proj`: the complete formulas of Renes, Costello and Batina for a = 0 (the ones SecpCt/Point.lean proves for
-  secp256k1, with 3b = 15), with no cases, for the ladder that carries a secret scalar.
+Why there is no constant-time projective ladder: Winnow is a sandboxed iOS GUI wallet—spends and scans are
+triggered by a person and broadcast over noisy networks, with no remote signing oracle and with iOS isolating
+co-resident apps. Lean compiled through C and Clang/LLVM cannot guarantee branchless ARM64 machine code
+without inspecting generated assembly on every compiler/target change anyway, and dropping the complete
+projective ladder (`Proj.mulCt`) removes a second curve implementation while nearly halving scalar-multiplication
+cost during scanning. If Ironwood is ever extracted for a server/library threat model or prepared for an
+external side-channel audit, a constant-time ladder with assembly verification can be added then.
 
 Where a result is kept. Compiled, an operation writes its result into the cells of one of its arguments when
 nothing else holds them, and allocates new ones otherwise. Which argument is fixed here by marking the other
 `@&`: the point that is only read. So the running value of a loop goes where the cells are taken from (the
-first argument of `double` and `addMixed`, the second of `add'` and `addIf`), and a loop written the other way
-round allocates four cells a step. lean-unique's checker, given `@*` on that argument, names each call that
-does. -/
+first argument of `double` and `addMixed`, the second of `add'`), and a loop written the other way round
+allocates four cells a step. lean-unique's checker, given `@*` on that argument, names each call that does. -/
 
 namespace PastaBench
 open PastaCt
@@ -163,88 +167,6 @@ def mul (k : Fe) (p : @& Aff) : Jac :=
 
 end Jac
 
-structure Proj where
-  x : Fe
-  y : Fe
-  z : Fe
-  deriving Inhabited
-
-namespace Proj
-
-def identity : Proj := ⟨Fq.zero, Fq.one, Fq.zero⟩
-def ofAff (p : Aff) : Proj := ⟨p.x, p.y, Fq.one⟩
-def b3 : Fe := Fq.ofNatM 15
-
-/-- The three coordinates of the complete sum (a = 0): fourteen multiplications, no cases. -/
-@[inline] def sum (p q : Proj) : Fe × Fe × Fe :=
-  let xx := mul p.x q.x
-  let yy := mul p.y q.y
-  let zz := mul p.z q.z
-  let xy := sub (mul (add p.x p.y) (add q.x q.y)) (add xx yy)
-  let yz := sub (mul (add p.y p.z) (add q.y q.z)) (add yy zz)
-  let xz := sub (mul (add p.x p.z) (add q.x q.z)) (add xx zz)
-  let xx3 := add (add xx xx) xx
-  let bzz := mul b3 zz
-  let plus := add yy bzz
-  let minus := sub yy bzz
-  let bxz := mul b3 xz
-  (sub (mul xy minus) (mul yz bxz), add (mul plus minus) (mul bxz xx3), add (mul yz plus) (mul xx3 xy))
-
-/-- Complete addition, kept in `q`'s cells. -/
-def add' (p : @& Proj) (q : Proj) : Proj :=
-  let (x, y, z) := sum p q
-  ⟨x, y, z⟩
-
-/-- `p + q` where the mask is all ones and `q` where it is all zeros, kept in `q`'s cells: the sum is always
-worked out, and the mask keeps one of the two. What a step of the ladder does after its doubling, without a
-second point to hold the sum. -/
-def addIf (m : UInt64) (p : @& Proj) (q : Proj) : Proj :=
-  let (x, y, z) := sum p q
-  ⟨Fe.choose m x q.x, Fe.choose m y q.y, Fe.choose m z q.z⟩
-
-/-- Complete doubling: X₃ = 2XY(Y² − 9bZ²), Y₃ = (Y² − 9bZ²)(Y² + 3bZ²) + 24bY²Z², Z₃ = 8Y³Z. -/
-def double (p : Proj) : Proj :=
-  let yy := mul p.y p.y
-  let bzz := mul b3 (mul p.z p.z)
-  let bzz3 := add (add bzz bzz) bzz
-  let minus := sub yy bzz3
-  let plus := add yy bzz
-  let xy := mul p.x p.y
-  let t := mul yy bzz
-  let t8 := add t t; let t8 := add t8 t8; let t8 := add t8 t8
-  let yz := mul p.y p.z
-  let yyyz := mul yy yz
-  let z8 := add yyyz yyyz; let z8 := add z8 z8; let z8 := add z8 z8
-  let x3 := mul xy minus
-  ⟨add x3 x3, add (mul minus plus) t8, z8⟩
-
-def choose (m : UInt64) (p q : Proj) : Proj := ⟨Fe.choose m p.x q.x, Fe.choose m p.y q.y, Fe.choose m p.z q.z⟩
-
-private def mulCtWord (w : UInt64) (i : UInt32) (p : @& Proj) (r : Proj) : Proj :=
-  if h : i = 0 then r
-  else
-    let i' := i - 1
-    let r := double r
-    let bit := (w >>> i'.toUInt64) &&& 1
-    mulCtWord w i' p (addIf (mask bit) p r)
-termination_by i.toNat
-decreasing_by exact ui32_pred_lt h
-
-/-- The ladder for a secret scalar (four words, least significant first): every bit does a doubling and an
-addition, and a mask keeps one of the two results. -/
-def mulCt (k : Fe) (p : @& Proj) : Proj :=
-  let r := mulCtWord k.a3 64 p identity
-  let r := mulCtWord k.a2 64 p r
-  let r := mulCtWord k.a1 64 p r
-  mulCtWord k.a0 64 p r
-
-def toAff? (p : Proj) : Option Aff :=
-  if p.z.isZero then none else
-  let zi := Fq.inv p.z
-  some ⟨mul p.x zi, mul p.y zi⟩
-
-end Proj
-
 /-- (−1, 2). -/
 def generator : Aff := ⟨Fq.neg Fq.one, Fq.ofNatM 2⟩
 
@@ -252,7 +174,7 @@ def onCurve (p : Aff) : Bool :=
   mul p.y p.y == add (mul (mul p.x p.x) p.x) (Fq.ofNatM 5)
 
 /-- A point from its x coordinate and the parity of y, as the 32-byte encoding gives them: what scanning does
-to every `epk` before the ladder. -/
+to every `epk` before scalar multiplication. -/
 def decompress? (x : Fe) (odd : Bool) : Option Aff :=
   match Fq.sqrt? (add (mul (mul x x) x) (Fq.ofNatM 5)) with
   | none => none
