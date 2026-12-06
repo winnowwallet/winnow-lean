@@ -25,6 +25,7 @@ def Model.background (m : Model) : Model × List Cmd :=
     onboarding := { m.onboarding with importText := "", busy := false, restoring := false }
     reveal := {}
     exportState := {}
+    settingsDraft := { m.settingsDraft with peers := [], peerIssues := [] }
     -- the collection step's answers in flight no longer count
     collect := m.collect.cleared }
   let (m2, cs) := match m1.sheets.findIdx? Sheet.isSensitive with
@@ -139,7 +140,9 @@ def Model.onSyncHost (m : Model) (h : Host) : Model × List Cmd :=
     let arrived := s.history.any fun e => e.net > 0 && !(m.status.history.any (·.txid == e.txid))
     let named : List Cmd :=
       if (arrived || (wasSyncing && !s.syncing)) && m.records.people.any (·.hasCard) then [.records g] else []
-    let m := { m with status := s, phase := p }
+    let draft := if s.peerCount == 0 && !m.settingsDraft.peers.isEmpty
+      then { m.settingsDraft with peers := [] } else m.settingsDraft
+    let m := { m with status := s, phase := p, settingsDraft := draft }
     -- the mempool window owns only the temporary rows: a payment seen in a block drops its row
     let m := { m with receive := { m.receive with unconfirmed := m.receive.unconfirmed.filter fun (t, _) =>
                  !(s.history.any fun e => e.txid == t && e.height > 0) } }
@@ -318,7 +321,9 @@ def Model.onSystemHost (m : Model) (h : Host) : Model × List Cmd :=
       -- the Send sheet's rate in flight was dropped with the old generation
       let rate := if m.hasSheet .send then [.resolveRate m.generation m.sendInputs m.status.feeFloorMilli] else []
       let (m, scan) := if m.stage == .ready then m.startLedgerScan else (m, [])
-      let resume := if m.stage == .ready then [.startNetworking m.generation m.settings, .refresh m.generation] ++ rate ++ scan ++
+      let peers := if m.routes.any fun r => r == .network .sync || r == .network .peers
+        then [.connectedPeers m.generation] else []
+      let resume := if m.stage == .ready then [.startNetworking m.generation m.settings, .refresh m.generation] ++ peers ++ rate ++ scan ++
           m.resumeLedgerSetup
         else if m.stage == .onboarding && m.walletID.isNone then [.startNetworking m.generation m.settings, .discoverCloud]
         else if m.stage == .onboarding then [.startNetworking m.generation m.settings] else []
@@ -408,6 +413,7 @@ def Model.switchNetwork (m : Model) (net : Network) : Model × List Cmd :=
   let m0 := m.nextWallet
   let m' := { m0 with settings := s, stage := Stage.loading, status := ({} : Status), records := ({} : Records),
                       multisig := ({} : MultisigOverview), locks := ({} : LocksOverview), lockForm := ({} : LockForm),
+                      settingsDraft := { m0.settingsDraft with peers := [], peerIssues := [], resettingPeers := false },
                       collect := m0.collect.cleared,
                       phase := SyncPhase.idle, walletID := none, routes := [], sheets := [], confirm := none,
                       send := ({} : SendState), nearbyLedger := none, ledgerSetup := none }
