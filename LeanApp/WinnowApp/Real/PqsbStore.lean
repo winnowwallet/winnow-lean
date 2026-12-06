@@ -30,6 +30,9 @@ structure PqsbStore where
   isDamaged : Bool := false
   /-- The file's key could not be read (a locked phone): the store is empty only for want of it. -/
   unavailable : Bool := false
+  /-- In-memory copy of the store's HMAC key for the open unlocked session so background lock searches can
+  save checkpoints and completed spends even when the screen locks (`-25308`). -/
+  sealKey : Option ByteArray := none
   deriving Inhabited
 
 namespace PqsbStore
@@ -66,13 +69,14 @@ def configure (keys : StoreKeyVault) (path : Option System.FilePath) (network : 
   let empty : PqsbStore := { path, network }
   let some p := path | return empty
   unless ← fileExists p do return empty
-  let attempt : RM (Array PqsbLockRecord) := do
+  let attempt : RM (Array PqsbLockRecord × Option ByteArray) := do
     let data ← boundedRead p maximumFileBytes (.named "tooLarge" "The lock file is too large.")
-    let (payload, predates) ← (storeSeal keys).read data network
+    let (payload, predates, sealKey) ← (storeSeal keys).readWithKey data network
     if predates then throw (.seal .unsealed)
-    decode payload
+    let records ← decode payload
+    return (records, sealKey)
   match ← attempt.run with
-  | .ok records => return { empty with records }
+  | .ok (records, sealKey) => return { empty with records, sealKey }
   | .error (.keyVault (.keychain _)) => return { empty with unavailable := true }
   | .error _ => return { empty with isDamaged := true }
 
@@ -81,8 +85,11 @@ def mutate (s : PqsbStore) (keys : StoreKeyVault) (writeData : WriteData) (candi
     RM PqsbStore := do
   if s.unavailable then throw (.named "unavailable" unavailableMessage)
   if s.isDamaged then throw (.named "damaged" damagedMessage)
-  if let some p := s.path then (storeSeal keys).write (encode candidate) s.network p writeData
-  return { s with records := candidate }
+  match s.path with
+  | some p =>
+    let sealKey ← (storeSeal keys).writeWithKey (encode candidate) s.network p writeData s.sealKey
+    return { s with records := candidate, sealKey := some sealKey }
+  | none => return { s with records := candidate }
 
 def record? (s : PqsbStore) (id : String) : Option PqsbLockRecord := s.records.find? (·.id == id)
 

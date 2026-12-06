@@ -245,7 +245,9 @@ def announcePending (a : PqsbApp) (env : Env) : IO Unit := do
       env.journal "locks.announced" [("id", r.id), ("txid", Winnow.displayHex txid)]
       if let some (childTx, childRate) ← pendingChildFor stack.broadcaster txid then
         discard <| (runNet (stack.broadcaster.broadcast (childTx.serialized true) childRate)).toBaseIO
-    | .error e => env.journal "locks.announceFailed" [("id", r.id), ("error", toString e)]
+    | .error e =>
+      a.announced.set false
+      env.journal "locks.announceFailed" [("id", r.id), ("error", toString e)]
 
 /-- Range scans one look for the locks behind may make before the pass goes on; each is a minute at most. -/
 def catchUpRuns : Nat := 3
@@ -595,7 +597,11 @@ def run (a : PqsbApp) (env : Env) (job : LockJob) (secrets : Pqsb.Secrets) (lock
       discard <| (a.change job.id fun r => pure (r.progressed p.cursor (job.triedBefore + p.tried))).toBaseIO
   try
     match ← Pqsb.Search.searchWith (Pqsb.Search.Task.make secrets lock template) job.shared (← a.threadCount) job.stop with
-    | .found sequence locktime => a.finish env job secrets template sequence locktime
+    | .found sequence locktime =>
+      a.finish env job secrets template sequence locktime
+      if (← job.ended.get).isSome then
+        let p := (← job.shared.get).progress
+        discard <| (a.change job.id fun r => pure (r.progressed p.cursor (job.triedBefore + p.tried))).toBaseIO
     | .stopped cursor =>
       let p := (← job.shared.get).progress
       discard <| (a.change job.id fun r => pure (r.progressed cursor (job.triedBefore + p.tried))).toBaseIO

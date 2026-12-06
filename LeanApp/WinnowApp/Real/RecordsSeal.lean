@@ -400,27 +400,47 @@ namespace StoreSeal
 
 def account (s : StoreSeal) (network : Tx.BitcoinNetwork) : String := s.store ++ "." ++ networkRaw network
 
-/-- The payload of `data`, and whether it predates sealing (no key yet, unsealed: adopted as it is). -/
-def read (s : StoreSeal) (data : ByteArray) (network : Tx.BitcoinNetwork) : RM (ByteArray × Bool) := do
+/-- The payload of `data`, whether it predates sealing (no key yet, unsealed: adopted as it is), and any key
+loaded from the vault so callers can reuse it for background writes while the Keychain is locked. -/
+def readWithKey (s : StoreSeal) (data : ByteArray) (network : Tx.BitcoinNetwork) :
+    RM (ByteArray × Bool × Option ByteArray) := do
   match ← s.keys.key (s.account network) with
   | none =>
     if SealedStoreFile.isSealed data then throw (.seal .keyMissing)
-    return (data, true)
+    return (data, true, none)
   | some key =>
     let payload ← RM.lift RecordsError.seal (SealedStoreFile.open data s.store network key)
-    return (payload, false)
+    return (payload, false, some key)
+
+/-- The payload of `data`, and whether it predates sealing (no key yet, unsealed: adopted as it is). -/
+def read (s : StoreSeal) (data : ByteArray) (network : Tx.BitcoinNetwork) : RM (ByteArray × Bool) := do
+  let (payload, predates, _) ← s.readWithKey data network
+  return (payload, predates)
+
+/-- Writes `payload` sealed using `cachedKey` when provided, avoiding repeated Keychain reads (which fail with
+`errSecInteractionNotAllowed` while the screen is locked). When `cachedKey` is `none`, the first write
+establishes the key, and discards it again if it fails. Returns the sealing key used. -/
+def writeWithKey (s : StoreSeal) (payload : ByteArray) (network : Tx.BitcoinNetwork) (path : System.FilePath)
+    (writeData : ByteArray → System.FilePath → IO Unit) (cachedKey : Option ByteArray := none) : RM ByteArray := do
+  match cachedKey with
+  | some key =>
+    RM.io (writeData (SealedStoreFile.sealed payload s.store network key) path)
+    return key
+  | none =>
+    let account := s.account network
+    let existing ← s.keys.key account
+    let key ← match existing with | some k => pure k | none => s.keys.establishKey account
+    try
+      RM.io (writeData (SealedStoreFile.sealed payload s.store network key) path)
+      return key
+    catch e =>
+      if existing.isNone then discard <| RM.io (s.keys.discardKey account).run
+      throw e
 
 /-- Writes `payload` sealed; the first write establishes the key, and discards it again if it fails. -/
 def write (s : StoreSeal) (payload : ByteArray) (network : Tx.BitcoinNetwork) (path : System.FilePath)
-    (writeData : ByteArray → System.FilePath → IO Unit) : RM Unit := do
-  let account := s.account network
-  let existing ← s.keys.key account
-  let key ← match existing with | some k => pure k | none => s.keys.establishKey account
-  try
-    RM.io (writeData (SealedStoreFile.sealed payload s.store network key) path)
-  catch e =>
-    if existing.isNone then discard <| RM.io (s.keys.discardKey account).run
-    throw e
+    (writeData : ByteArray → System.FilePath → IO Unit) : RM Unit :=
+  discard <| s.writeWithKey payload network path writeData none
 
 end StoreSeal
 
