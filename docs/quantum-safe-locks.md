@@ -105,8 +105,10 @@ The levels above are what is left against someone who can forge it.
   re-signing the lock's spend. Paying another wallet straight from a lock is not built.
 - **Background search**: when a search is running and the app leaves the screen, Winnow asks iOS 26 for a
   continued-processing task (`com.btcswift.app.lock-search.*`, `Project.lean`) to keep searching in the
-  background with progress updates. On expiration or refusal (or if backgrounded without a task), the search
-  pauses cleanly and saves its checkpoint before completing the system task.
+  background with progress updates. `PqsbStore` caches its 32-byte store-seal MAC key in memory for the open
+  unlocked session (while Keychain items remain `WhenUnlockedThisDeviceOnly` at rest) so checkpoints and completed
+  spends save cleanly even if the screen locks (`-25308`). On expiration or refusal (or if backgrounded
+  without a task), the search pauses cleanly and saves its checkpoint before completing the system task.
 - **Where**: Settings → Security → Quantum-safe locks (experimentally enabled on mainnet, Signet, and
   regtest via `Network.offersLocks`). Move out includes both a fee priority picker and an optional custom
   fee rate override (sat/vB). The home says what the locks hold on a line of its own: a lock's coin is not
@@ -325,12 +327,17 @@ Updated on the branch `release/0.9.38` (original baseline 2026-12-04 on `pqsb/lo
   passed headless against the app; the baseline also ran once in an XCTest simulator, iPhone 17 Pro, iOS 27.2, 58 s).
 - Proofs and static checks: fifteen theorems restated in `Winnow/Proofs/Gate.lean`; `scripts/check-core`,
   `scripts/check-proofs`, and `scripts/check-shell-names` pass.
-- No physical iPhone has run `BGContinuedProcessingTask` (`com.btcswift.app.lock-search.*`) or paid/moved a lock on device yet (0.9.34 TestFlight baseline hit the earlier range-scan issue before the scanner fix).
+- On a physical iPhone (Signet, build `0.9.41`), a Level 80 PQSB-SegWit lock (`9ec5fd5d…`, `12,000` sats) was
+  searched and spent cleanly in transaction `f8e4c538c661c5ba5ebeb6c6752746e860e0a49ea2ad710fd82d957ffbe10e6f`
+  (`1,072` vB, `2,146` sats at `2.00` sat/vB, try `4,042,781,569` at ~`5.1 M` tries/s calibrated on device).
+- Prior to `0.9.42`, finishing a background search while the screen was locked failed to save with Keychain
+  `-25308`; `PqsbStore` now caches the seal key in memory for the active session (`records-test`'s
+  `pqsbStoreLockedKeychain`).
 
 ## Open
 
 1. **Mainnet review.** Locks are experimentally available on mainnet for small amounts; wide use waits on an
-   outside review of this implementation, phone timing measurements, and item 2.
+   outside review of this implementation and item 2.
 2. **Two devices, one wallet.** Two phones with the same phrase can each make the same lock, and each can
    sign it. The rules above narrow this (looking before showing, inherited locks, the merge), and nothing on
    the chain or in a backup can close it: neither phone sees the other's spend before it is announced.

@@ -3887,6 +3887,63 @@ def continuedLockSearch : IO Unit := do
       | _ => false
   check "lock search perform: refused bgtask.continue posts continuedLockSearchRefused" gotRefused
 
+def pqsbStoreLockedKeychain : IO Unit := do
+  let dir ← IO.FS.createTempDir
+  try
+    let path := dir / Real.PqsbStore.fileName "wallet-lock-test"
+    let locked ← IO.mkRef false
+    let mem ← IO.mkRef (Std.HashMap.emptyWithCapacity : Std.HashMap String ByteArray)
+    let backing := StoreKeyVault.inMemory mem
+    let vault : StoreKeyVault :=
+      { key := fun a => do
+          if ← RM.io locked.get then throw (.keyVault (.keychain (-25308)))
+          backing.key a
+        establishKey := fun a => do
+          if ← RM.io locked.get then throw (.keyVault (.keychain (-25308)))
+          backing.establishKey a
+        discardKey := fun a => do
+          if ← RM.io locked.get then throw (.keyVault (.keychain (-25308)))
+          backing.discardKey a }
+    let some secrets := Pqsb.generate (sha256 "locked-keychain-seed".toUTF8) .l64 | throw (IO.userError "pqsbStoreLockedKeychain: secrets")
+    let some lock := secrets.lock | throw (IO.userError "pqsbStoreLockedKeychain: lock")
+    let outScript := ByteArray.mk #[0x51, 0x20] ++ sha256 "out".toUTF8
+    let base : PqsbLockRecord :=
+      { index := 0, level := .l64, script := lock.script, phase := .funded, offered := true, mine := true,
+        deposits := #[{ txid := sha256 "dep".toUTF8, vout := 0, amount := 12_000, height := 100 }],
+        search := some { outputScript := outScript, outputValue := 9_854, cursor := 1, tried := 65_536 } }
+    let s0 ← Real.PqsbStore.configure vault (some path) .signet
+    let s1 ← RM.toIO (s0.mutate vault writeAtomically #[base])
+    check "locks store: first unlocked write caches sealKey" (s1.sealKey.isSome)
+    -- Screen locks: Keychain reads would fail with -25308, yet progress checkpoints & signed spends succeed.
+    locked.set true
+    let progressed := base.progressed 10 655_360
+    let s2 ← RM.toIO (s1.mutate vault writeAtomically #[progressed])
+    let dummyTx : Transaction :=
+      { version := 2
+        inputs := #[{ previousOutput := { txid := sha256 "dep".toUTF8, vout := 0 },
+                      scriptSig := .empty, sequence := 0x80000000, witness := #[sha256 "sig".toUTF8] }]
+        outputs := #[{ value := 9_854, scriptPubKey := outScript }]
+        locktime := 500_000_000 }
+    let rawTx := dummyTx.serialized true
+    let some signedRec := progressed.signedWith rawTx | throw (IO.userError "pqsbStoreLockedKeychain: signedWith")
+    let s3 ← RM.toIO (s2.mutate vault writeAtomically #[signedRec])
+    check "locks store: locked writes keep sealKey and signed record"
+      (s3.sealKey == s1.sealKey && s3.records == #[signedRec])
+    -- Reopen while unlocked, then immediately lock before mutating: configure's cached sealKey allows writes.
+    locked.set false
+    let reopened ← Real.PqsbStore.configure vault (some path) .signet
+    check "locks store: reopened store verifies seal and caches key"
+      (!reopened.isDamaged && !reopened.unavailable && reopened.sealKey.isSome && reopened.records == #[signedRec])
+    locked.set true
+    let spentRec := signedRec.spentBy dummyTx.txid 101
+    let s4 ← RM.toIO (reopened.mutate vault writeAtomically #[spentRec])
+    locked.set false
+    let reopened2 ← Real.PqsbStore.configure vault (some path) .signet
+    check "locks store: mutate right after configure succeeds while locked"
+      (!reopened2.isDamaged && s4.records == #[spentRec] && reopened2.records == #[spentRec])
+  finally
+    try IO.FS.removeDirAll dir catch _ => pure ()
+
 def networkingLifecycleAndPeers : IO Unit := do
   -- 1. Model clears stale connected peers on background, switchNetwork, and peerCount=0 snapshots,
   --    and refreshes peers when returning to foreground on Sync/Peers.
@@ -4070,6 +4127,7 @@ def main : IO UInt32 := runMain "records-test" do
   homeWarnings
   lockScreens
   continuedLockSearch
+  pqsbStoreLockedKeychain
   networkingLifecycleAndPeers
   syncBookkeepingScreens
   backgroundRuns
