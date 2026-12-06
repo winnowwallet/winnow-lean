@@ -35,7 +35,7 @@ def startNetworking (env : Env) (s : Settings) : IO Unit := do
     | some st, some n => (st.key != keyFor (some s) n, c)
     | _, _ => (false, c)
   if restart then suspendAndStop env true
-  activate env
+  activate env (waitForInitialDial := false)
 
 /-- The scene went to the background: suspend, then stop (nothing of this generation keeps running). -/
 def stopNetworking (env : Env) : IO Unit := do
@@ -66,8 +66,24 @@ def retryPeers (env : Env) : IO Unit := do
   | some s => s.pool.retry
   | none => activate env
 
-/-- `syncNow()`. -/
-def syncNow (env : Env) : IO Unit := discard <| syncOnce env
+/-- `syncNow()`: if foreground networking dropped the stack without an error, rebuilds it first and
+briefly waits for a peer to connect before running a sync pass. -/
+def syncNow (env : Env) : IO Unit := do
+  let c ← env.get
+  if c.active && !c.backgroundRunning then
+    if c.stack.isNone then
+      activate env (waitForInitialDial := false)
+    let c ← env.get
+    if let some s := c.stack then
+      let epoch := c.generation
+      let alive (c' : Core) := c'.generation == epoch && c'.active
+      let mut waited := 0
+      while waited < 5_000 do
+        let conn ← s.pool.connectionStatus
+        if conn.connected > 0 || (!conn.dialing && conn.exhausted) then break
+        if !(← env.sleepWhile 100 alive) then return
+        waited := waited + 100
+  discard <| syncOnce env
 
 /-- "977 candidates": the entries on the networks the current routing may dial. -/
 def candidateCount (c : CensusCatalog) (networks : List PeerNetwork := [.clearnet]) : String :=

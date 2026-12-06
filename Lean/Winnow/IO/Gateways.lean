@@ -232,8 +232,8 @@ def discoverGateways (resolve : String → IO (List String) := resolveMagicDNS) 
     let some address := (← resolve host).find? isTailnetIPv4 | return none
     let e : PeerEndpoint := { host := address, port }
     return if ← probe e then some e else none
-  let tor ← IO.asTask (find "winnow-tor-gateway" 9050)
-  let i2p ← IO.asTask (find "winnow-i2p-gateway" 4447)
+  let tor ← IO.asTask (prio := .dedicated) (find "winnow-tor-gateway" 9050)
+  let i2p ← IO.asTask (prio := .dedicated) (find "winnow-i2p-gateway" 4447)
   let tor := (← IO.wait tor).toOption.join
   let i2p := (← IO.wait i2p).toOption.join
   let networks := (if tor.isSome then [PeerNetwork.tor] else []) ++ (if i2p.isSome then [.i2p] else [])

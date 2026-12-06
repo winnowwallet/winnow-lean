@@ -319,6 +319,13 @@ def headerTipText (m : Model) : String :=
     else if synced > 0 then groupDigits synced else "—"
   | _ => if m.status.tipHeight > 0 then groupDigits m.status.tipHeight else "—"
 
+/-- One-line sync-stack state for diagnostics: `discovering gateways`, `building`, `ready`, or `none`. -/
+def stackStatusText (s : Status) : String :=
+  if s.discoveringGateways then "discovering gateways"
+  else if s.buildingStack then "building"
+  else if s.hasStack then "ready"
+  else "none"
+
 /-- Privacy-safe plain-text sync and peer telemetry for copying from Settings → Network → Sync
 (no wallet names, balances, addresses, or transactions). -/
 def syncDiagnosticsText (m : Model) : String :=
@@ -338,6 +345,7 @@ def syncDiagnosticsText (m : Model) : String :=
     [ s!"Winnow {ver} ({net})"
     , s!"Routing: {mode} [{nets}]"
     , s!"Phase: {phase} (syncing={m.status.syncing})"
+    , s!"Stack: {stackStatusText m.status}"
     , s!"Header tip: {headerTipText m}"
     , s!"Filter scan: {filt} (next={m.status.nextScanHeight}, tip={m.status.tipHeight})"
     , s!"Peers: {m.status.peerCount}"
@@ -366,7 +374,11 @@ def syncSection (m : Model) : H :=
     | none => if m.status.syncing then .progress "Scanning filters…" else
       match m.status.lastSyncError with
       | some e => warn e
-      | none => .labeled "Status" (if m.phase == .synced then "Up to date" else "Waiting to sync")
+      | none =>
+        if m.phase == .idle && (m.status.buildingStack || m.status.discoveringGateways) then
+          .progress "Starting sync…"
+        else
+          .labeled "Status" (if m.phase == .synced then "Up to date" else "Waiting to sync")
   .section "Sync" ""
     ([ .identified Ids.syncStatus status
      , .identified Ids.syncHeaderTip (.labeled "Header tip" (headerTipText m))

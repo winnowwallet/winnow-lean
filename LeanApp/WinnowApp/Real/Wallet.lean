@@ -290,6 +290,7 @@ def snapshot (env : Env) : IO (Status × SyncPhase) := do
   s := { s with recordsLocked := !(← RecordsReal.refusedStoreKeys.get).isEmpty }
   s := { s with syncing := c.syncing, lastSyncError := c.lastSyncError, relayStoreQuarantined := c.relayStoreQuarantined,
                 activeGateways := c.activeGateways, discoveringGateways := c.discoveringGateways,
+                hasStack := c.stack.isSome, buildingStack := c.buildingStack,
                 transientSyncError := c.transientSyncError, transientSyncFailures := c.transientSyncFailures }
   if let some at_ := c.lastCompleteCheck then
     let now ← unixNow

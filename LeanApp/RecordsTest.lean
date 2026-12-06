@@ -3950,6 +3950,77 @@ def networkingLifecycleAndPeers : IO Unit := do
   check "networking perform: trailing stopNetworking runs cleanly" okFinalStop
   WinnowApp.backendRef.set savedBackend
 
+  -- 3. Diagnostics show Stack status (none, building, discovering gateways, ready) and Sync shows "Starting sync…"
+  let stNone : Model := { stage := .ready, status := { hasStack := false } }
+  let stBuilding : Model := { stage := .ready, status := { buildingStack := true } }
+  let stDiscover : Model := { stage := .ready, status := { discoveringGateways := true, buildingStack := true } }
+  let stReady : Model := { stage := .ready, status := { hasStack := true } }
+  check "networking: diagnostics report Stack line across all lifecycle states"
+    (contains (syncDiagnosticsText stNone) "Stack: none" &&
+     contains (syncDiagnosticsText stBuilding) "Stack: building" &&
+     contains (syncDiagnosticsText stDiscover) "Stack: discovering gateways" &&
+     contains (syncDiagnosticsText stReady) "Stack: ready")
+  let wireBuilding := (LeanNative.Html.toWire (.list (syncSections stBuilding) : H)).toJson.compress
+  let wireDiscover := (LeanNative.Html.toWire (.list (syncSections stDiscover) : H)).toJson.compress
+  check "networking: Sync shows Starting sync… while buildingStack or discoveringGateways"
+    (contains wireBuilding "Starting sync…" && contains wireDiscover "Starting sync…")
+
+  -- 4. buildStackIfNeeded waiter rebuilds when an in-flight older build exits with stack == none
+  let ks4 := Winnow.inMemoryKeyStore (← IO.mkRef {})
+  let tmp4 ← IO.FS.createTempDir
+  let env4 ← Real.Env.new { keyStore := ks4, fetch := fun _ => throw (.other "offline") }
+  env4.modify fun c => { c with dir := some tmp4.toString, network := some .regtest,
+                                buildingStack := true, generation := 1 }
+  let buildWaiter ← IO.asTask (prio := .dedicated) (Real.buildStackIfNeeded env4)
+  IO.sleep 60
+  env4.modify fun c => { c with buildingStack := false }
+  discard <| IO.wait buildWaiter
+  let rebuilt := (← env4.get).stack.isSome && !(← env4.get).buildingStack
+  if let some s := (← env4.get).stack then s.shutdown
+  env4.modify fun c => { c with stack := none }
+  try IO.FS.removeDirAll tmp4 catch _ => pure ()
+  check "networking: buildStackIfNeeded waiter recovers when prior builder exits with stack=none" rebuilt
+
+  -- 5. syncNow restores stack when active && stack == none, and is a no-op when inactive
+  let ks5 := Winnow.inMemoryKeyStore (← IO.mkRef {})
+  let tmp5 ← IO.FS.createTempDir
+  let env5 ← Real.Env.new { keyStore := ks5, fetch := fun _ => throw (.other "offline") }
+  env5.modify fun c => { c with dir := some tmp5.toString, network := some .regtest,
+                                gatewaySettings := { mode := "direct" }, active := false }
+  Real.syncNow env5
+  check "networking: syncNow leaves stack=none when inactive" ((← env5.get).stack.isNone)
+  env5.modify fun c => { c with active := true }
+  Real.syncNow env5
+  let restoredStack := (← env5.get).stack.isSome
+  Real.stopNetworking env5
+  let drained5 ← waitUntil 2_000 (every := 5) do return (← env5.get).liveLoops == 0
+  try IO.FS.removeDirAll tmp5 catch _ => pure ()
+  check "networking: syncNow rebuilds stack when active and stack=none" (restoredStack && drained5)
+
+  -- 6. startNetworking returns promptly without blocking stopNetworking while dialing stalls on slow DNS seeds
+  let seedGate ← IO.Promise.new (α := Unit)
+  let ks6 := Winnow.inMemoryKeyStore (← IO.mkRef {})
+  let tmp6 ← IO.FS.createTempDir
+  let slowParams : Net.NetworkParams := { Net.NetworkParams.regtest with dnsSeeds := #["seed.slow.test"] }
+  let env6 ← Real.Env.new
+    { keyStore := ks6,
+      fetch := fun _ => do discard <| IO.wait seedGate.result?; throw (.other "offline"),
+      networkParams := some slowParams }
+  env6.modify fun c => { c with dir := some tmp6.toString, network := some .regtest }
+  let tStart0 ← IO.monoMsNow
+  Real.startNetworking env6 { network := .regtest, peerGatewaySettings := { mode := "direct" } }
+  let startElapsed := (← IO.monoMsNow) - tStart0
+  let hasStack6 := (← env6.get).stack.isSome
+  let tStop0 ← IO.monoMsNow
+  Real.stopNetworking env6
+  let stopElapsed := (← IO.monoMsNow) - tStop0
+  let drained6 ← waitUntil 2_000 (every := 5) do return (← env6.get).liveLoops == 0
+  seedGate.resolve ()
+  try IO.FS.removeDirAll tmp6 catch _ => pure ()
+  check "networking: startNetworking and stopNetworking do not block on slow peer discovery"
+    (hasStack6 && startElapsed < 500 && stopElapsed < 500 && (← env6.get).stack.isNone && !(← env6.get).active && drained6)
+    s!"start={startElapsed}ms stop={stopElapsed}ms stack={hasStack6} drained={drained6}"
+
 def main : IO UInt32 := runMain "records-test" do
   let root ← IO.FS.createTempDir
   IO.println s!"records-test in {root}"

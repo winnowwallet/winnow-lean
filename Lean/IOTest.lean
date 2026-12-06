@@ -1592,6 +1592,59 @@ def sharedScanChecks : IO Unit := do
     (r matches .ok () && a ≥ 3 && !restedA && restedB && next == (blocks + 1).toUInt32)
     s!"{match r with | .ok () => "synced" | .error e => e.description}; honest asked {a}; next {next}"
 
+/-- `FilterSyncIO.displayScanHeight` advances per completed chunk inside an in-flight batch while `nextScanHeight`
+stays at the committed batch frontier until the batch commits (and resets cleanly on rollback). -/
+def displayScanChecks : IO Unit := do
+  let blocks := 250
+  let headers := minedHeaders blocks
+  let hashes := #[(HeaderChain.genesisHeader regtest).hash] ++ headers.map (·.hash)
+  let heightOf : Std.HashMap ByteArray Nat := (List.range hashes.size).foldl (fun m i => m.insert hashes[i]! i) {}
+  let filter := filled 40 9
+  let releaseLast ← IO.Promise.new (α := Unit)
+  let chunk2Reached ← IO.Promise.new (α := Unit)
+  let node ← fakeNode regtest (startHeight := blocks.toInt32) (answer := fun send m => do
+    match m with
+    | .getheaders _ => send (.headers #[])
+    | .getcfcheckpt r => send (.cfcheckpt { stopHash := r.stopHash, filterHeaders := #[] })
+    | .getcfheaders r =>
+      let stop := heightOf[r.stopHash]?.getD 0
+      send (.cfheaders { stopHash := r.stopHash, previousFilterHeader := filled 32 0,
+                         filterHashes := Array.replicate (stop + 1 - r.startHeight.toNat) (GCSFilter.filterHash filter) })
+    | .getcfilters r =>
+      let stop := heightOf[r.stopHash]?.getD 0
+      if r.startHeight ≥ 200 then
+        chunk2Reached.resolve ()
+        discard <| IO.wait releaseLast.result?
+      for h in [r.startHeight.toNat:stop + 1] do
+        send (.cfilter { blockHash := hashes[h]!, filter })
+    | _ => pure ())
+  let pool ← PeerPool.new regtest (peerCount := 1) (manualPeers := #[node]) (seedResolver := some noSeeds)
+  pool.start
+  discard <| waitUntil 5_000 (do return (← pool.connectedPeers).size == 1)
+  let store ← runNet "display headers" (HeaderStore.open regtest none)
+  discard <| runNet "display chain" (store.connect headers)
+  let filters ← runNet "display filters" (FilterSyncIO.new pool store 0)
+  let syncTask ← IO.asTask (prio := .dedicated) (filters.sync #[] (onMatch := fun _ => pure ())).toBaseIO
+  discard <| IO.wait chunk2Reached.result?
+  let liveMid ← waitUntil 2_000 (every := 10) do
+    return (← filters.displayScanHeight) > 0 && (← filters.nextScanHeight) == 0
+  let midDisplay ← filters.displayScanHeight
+  let midCommitted ← filters.nextScanHeight
+  releaseLast.resolve ()
+  let res ← IO.wait syncTask
+  let okRes := match res with | .ok (.ok ()) => true | _ => false
+  let doneDisplay ← filters.displayScanHeight
+  let doneCommitted ← filters.nextScanHeight
+  runNet "display rollBack" (filters.rollBack 100)
+  let rolledDisplay ← filters.displayScanHeight
+  let rolledCommitted ← filters.nextScanHeight
+  pool.stop
+  check "displayScanHeight: advances mid-batch while nextScanHeight waits for batch commit, then resets on rollback"
+    (liveMid && midDisplay ≥ 100 && midCommitted == 0 && okRes &&
+     doneDisplay == (blocks + 1).toUInt32 && doneCommitted == (blocks + 1).toUInt32 &&
+     rolledDisplay == 101 && rolledCommitted == 101)
+    s!"liveMid={liveMid} mid=({midDisplay},{midCommitted}) done=({doneDisplay},{doneCommitted}) roll=({rolledDisplay},{rolledCommitted})"
+
 /-- A range scan cut by its byte or time cap keeps the contiguous prefix of verified chunks it finished:
 with `stopAtCaps := true` it returns cleanly incomplete at the chunk end, a second run resumes from `h + 1`
 without re-fetching earlier heights, and with `stopAtCaps := false` it still throws while persisting the
@@ -2060,6 +2113,7 @@ def hardeningChecks (dir : String) : IO Unit := do
   catchUpChecks dir
   restedScanPeerChecks
   sharedScanChecks
+  displayScanChecks
   cappedRangeKeepsChunks dir
   timeCappedHitChecks
   blockFallbackChecks
@@ -2177,6 +2231,20 @@ def discoveryChecks (dir : String) : IO Unit := do
     return s.connected == 1 && !s.dialing)
   check "a full pool closes silent surplus dials immediately" settled
   pool4.stop
+  -- stop aborts an active replenish waiting on slow DNS seeds immediately
+  let slowGate ← IO.Promise.new (α := Unit)
+  let slowSeed : SeedResolver := { lookup := fun _ _ _ => do discard <| IO.wait slowGate.result?; pure #[] }
+  let pool5 ← PeerPool.new seeded (peerCount := 1) (seedResolver := some slowSeed)
+  let replenishTask ← IO.asTask (prio := .dedicated) pool5.start
+  discard <| waitUntil 2_000 (every := 5) do return (← pool5.connectionStatus).dialing
+  let t0 ← monoMs
+  pool5.stop
+  discard <| IO.wait replenishTask
+  let elapsed := (← monoMs) - t0
+  slowGate.resolve ()
+  let st5 ← pool5.connectionStatus
+  check "stop aborts an active replenish waiting on DNS seeds immediately"
+    (elapsed < 500 && !st5.dialing && !(← pool5.isRunning)) s!"elapsed {elapsed} ms, {repr st5}"
 
 def fakeChecks (dir : String) : IO Unit := do
   say "transport and pool failure paths (fake peers)"

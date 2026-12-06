@@ -47,6 +47,12 @@ inductive PoolMode where
   | relayOnly
   deriving Repr, BEq, Inhabited
 
+/-- What a discovery round waits on: a dial's outcome, or one DNS seed's answer (`DiscoveryResult`). Both
+share one completion stream, so a slow seed cannot hide a ready connection or another seed's results. -/
+inductive DiscoveryResult where
+  | dial (endpoint : PeerEndpoint) (peer : Option PeerConnection)
+  | seeds (endpoints : Array PeerEndpoint)
+
 structure PoolState where
   peers : Array PeerConnection := #[]
   /-- Insertion-ordered set (Swift's `Set`, whose order is unspecified). -/
@@ -56,6 +62,8 @@ structure PoolState where
   inFlight : Array (PeerEndpoint × PeerConnection) := #[]
   started : Bool := false
   replenishing : Bool := false
+  replenishToken : Nat := 0
+  replenishStream : Option (EventStream DiscoveryResult Unit) := none
   attemptsThisRound : Nat := 0
   exhausted : Bool := false
   rejectedForSession : Std.HashSet PeerEndpoint := {}
@@ -246,12 +254,6 @@ def localCandidates (p : PeerPool) (excluded : Std.HashSet PeerEndpoint) : IO (A
       out := out.push c
   return out
 
-/-- What a discovery round waits on: a dial's outcome, or one DNS seed's answer (`DiscoveryResult`). Both
-share one completion stream, so a slow seed cannot hide a ready connection or another seed's results. -/
-inductive DiscoveryResult where
-  | dial (endpoint : PeerEndpoint) (peer : Option PeerConnection)
-  | seeds (endpoints : Array PeerEndpoint)
-
 /-- Seed lookups start once the local queue is used up, and — while manual peers are configured — only
 when no dial is still running: explicitly configured peers get a chance to fill the pool without DNS. -/
 def shouldResolveSeeds (manualPeers : Bool) (next queued : Nat) (resolved : Bool) (running : Nat) : Bool :=
@@ -327,84 +329,104 @@ mutual
 
 /-- Dials until the pool is full or the round's candidates are used up. -/
 partial def replenish (p : PeerPool) : IO Unit := do
-  let go ← p.state.modifyGet fun s =>
+  let (go, token) ← p.state.modifyGet fun s =>
     if s.started && s.mode == .full && !s.replenishing && s.peers.size < p.peerCount then
-      (true, { s with replenishing := true, attemptsThisRound := 0, relaxOverlayMix := s.exhausted, exhausted := false })
-    else (false, s)
+      let tok := s.replenishToken + 1
+      ((true, tok), { s with replenishing := true, replenishToken := tok, attemptsThisRound := 0,
+                             relaxOverlayMix := s.exhausted, exhausted := false })
+    else ((false, 0), s)
   if !go then return
-  let s ← p.state.get
-  let cooling ← p.coolingEndpoints
-  let excluded : Std.HashSet PeerEndpoint :=
-    (s.peers.map (·.endpoint) ++ cooling).foldl (·.insert ·) s.rejectedForSession
-  let mut queue ← p.localCandidates excluded
-  let mut seen := queue.foldl (fun acc c => acc.insert c.endpoint) excluded
-  let mut resolvedSeeds := false
-  let mut next := 0
-  let mut running := 0
-  let mut seedLookups := 0
   let done : EventStream DiscoveryResult Unit ← EventStream.new 0 1_000_000
-  let hasRoom : IO Bool := do
-    let st ← p.state.get
-    return st.started && st.mode == .full && st.peers.size < p.peerCount
-  while (← hasRoom) do
-    -- launchEligibleDials: candidates the diversity policy would refuse are skipped before the dial
-    while next < queue.size && running < p.maxParallelDials && (← p.state.get).attemptsThisRound < p.maxDialAttempts &&
-        (← p.state.get).mode == .full do
-      let candidate := queue[next]!
-      next := next + 1
-      let st ← p.state.get
-      if !(p.gateways.permits candidate.endpoint && (p.policy st).admits candidate (seatedCandidates st)) then continue
-      running := running + 1
-      let endpoint := candidate.endpoint
-      let peer ← PeerConnection.new endpoint p.params (relayPreference := p.relayPreference)
-        (socksProxy := p.gateways.proxy endpoint)
-      p.state.modify fun st => { st with attemptsThisRound := st.attemptsThisRound + 1,
-                                         inFlight := st.inFlight.push (endpoint, peer) }
-      spawn do
-        match ← (peer.connect p.dialTimeoutMs).attempt with
-        | .ok () => done.yield (.dial endpoint (some peer))
-        | .error _ => done.yield (.dial endpoint none)
-    if shouldResolveSeeds (!p.manualPeers.isEmpty) next queue.size resolvedSeeds running then
-      resolvedSeeds := true
-      seedLookups ← p.launchSeedLookups done
-    if !(running > 0 || seedLookups > 0) then break
-    let .value result ← done.next | break
-    match result with
-    | .seeds endpoints =>
-      seedLookups := seedLookups - 1
-      for e in endpoints do
-        if p.gateways.permits e && !seen.contains e then
-          seen := seen.insert e
-          queue := queue.push { endpoint := e, source := .dnsSeed }
-    | .dial endpoint dialed =>
-      running := running - 1
-      p.state.modify fun st => { st with inFlight := st.inFlight.filter (·.1 != endpoint) }
-      let some peer := dialed | continue
-      let src := (queue.find? (·.endpoint == endpoint)).map (·.source) |>.getD .persisted
-      p.seatArrival peer endpoint src
-  -- cancelSurplusDiscovery: the pool filled or stopped with dials in flight. Disconnecting resolves a
-  -- pending handshake at once, so a silent surplus dial does not hold the round for its timeout; then
-  -- only the running dials are drained (outstanding seed lookups are abandoned, their answers unread).
-  let surplus ← p.state.modifyGet fun st => (st.inFlight, st)
-  for (_, c) in surplus do c.disconnect
-  while running > 0 do
-    let .value result ← done.next | break
-    match result with
-    | .dial endpoint peer =>
-      running := running - 1
-      p.state.modify fun st => { st with inFlight := st.inFlight.filter (·.1 != endpoint) }
-      if let some c := peer then c.disconnect
-    | .seeds _ => pure ()
-  -- a round that ended because the pool narrowed is not one that came up short: a relay-only session
-  -- neither evicts nor refills
-  if (← p.state.get).mode != .full then
-    p.state.modify fun st => { st with replenishing := false }
+  let keepGoing ← p.state.modifyGet fun s =>
+    if s.started && s.mode == .full && s.replenishToken == token then
+      (true, { s with replenishStream := some done })
+    else (false, s)
+  unless keepGoing do
+    done.finish none
+    p.state.modify fun st => if st.replenishToken == token then { st with replenishing := false, replenishStream := none } else st
     return
-  let evicted ← p.evictStaleTips
-  let st ← p.state.modifyGet fun st =>
-    let st := { st with exhausted := st.peers.size < p.peerCount, replenishing := false }
-    (st, st)
-  if !evicted.isEmpty && st.started then spawn p.pruneAndReplenish
+  try
+    let s ← p.state.get
+    let cooling ← p.coolingEndpoints
+    let excluded : Std.HashSet PeerEndpoint :=
+      (s.peers.map (·.endpoint) ++ cooling).foldl (·.insert ·) s.rejectedForSession
+    let mut queue ← p.localCandidates excluded
+    let mut seen := queue.foldl (fun acc c => acc.insert c.endpoint) excluded
+    let mut resolvedSeeds := false
+    let mut next := 0
+    let mut running := 0
+    let mut seedLookups := 0
+    let hasRoom : IO Bool := do
+      let st ← p.state.get
+      return st.started && st.mode == .full && st.peers.size < p.peerCount
+    while (← hasRoom) do
+      -- launchEligibleDials: candidates the diversity policy would refuse are skipped before the dial
+      while next < queue.size && running < p.maxParallelDials && (← p.state.get).attemptsThisRound < p.maxDialAttempts &&
+          (← p.state.get).mode == .full do
+        let candidate := queue[next]!
+        next := next + 1
+        let st ← p.state.get
+        if !(p.gateways.permits candidate.endpoint && (p.policy st).admits candidate (seatedCandidates st)) then continue
+        running := running + 1
+        let endpoint := candidate.endpoint
+        let peer ← PeerConnection.new endpoint p.params (relayPreference := p.relayPreference)
+          (socksProxy := p.gateways.proxy endpoint)
+        p.state.modify fun st => { st with attemptsThisRound := st.attemptsThisRound + 1,
+                                           inFlight := st.inFlight.push (endpoint, peer) }
+        spawn do
+          match ← (peer.connect p.dialTimeoutMs).attempt with
+          | .ok () =>
+            if (← p.state.get).started then done.yield (.dial endpoint (some peer))
+            else
+              peer.disconnect
+              done.yield (.dial endpoint none)
+          | .error _ => done.yield (.dial endpoint none)
+      if shouldResolveSeeds (!p.manualPeers.isEmpty) next queue.size resolvedSeeds running then
+        resolvedSeeds := true
+        seedLookups ← p.launchSeedLookups done
+      if !(running > 0 || seedLookups > 0) then break
+      let .value result ← done.next | break
+      match result with
+      | .seeds endpoints =>
+        seedLookups := seedLookups - 1
+        for e in endpoints do
+          if p.gateways.permits e && !seen.contains e then
+            seen := seen.insert e
+            queue := queue.push { endpoint := e, source := .dnsSeed }
+      | .dial endpoint dialed =>
+        running := running - 1
+        p.state.modify fun st => { st with inFlight := st.inFlight.filter (·.1 != endpoint) }
+        let some peer := dialed | continue
+        let src := (queue.find? (·.endpoint == endpoint)).map (·.source) |>.getD .persisted
+        p.seatArrival peer endpoint src
+    -- cancelSurplusDiscovery: the pool filled or stopped with dials in flight. Disconnecting resolves a
+    -- pending handshake at once, so a silent surplus dial does not hold the round for its timeout; then
+    -- only the running dials are drained (outstanding seed lookups are abandoned, their answers unread).
+    let surplus ← p.state.modifyGet fun st => (st.inFlight, st)
+    for (_, c) in surplus do c.disconnect
+    while running > 0 do
+      let .value result ← done.next | break
+      match result with
+      | .dial endpoint peer =>
+        running := running - 1
+        p.state.modify fun st => { st with inFlight := st.inFlight.filter (·.1 != endpoint) }
+        if let some c := peer then c.disconnect
+      | .seeds _ => pure ()
+    -- a round that ended because the pool stopped or narrowed is not one that came up short
+    let stNow ← p.state.get
+    if !stNow.started || stNow.mode != .full then
+      return
+    let evicted ← p.evictStaleTips
+    let st ← p.state.modifyGet fun st =>
+      let st := if st.replenishToken == token
+        then { st with exhausted := st.peers.size < p.peerCount, replenishing := false, replenishStream := none }
+        else st
+      (st, st)
+    if !evicted.isEmpty && st.started then spawn p.pruneAndReplenish
+  finally
+    done.finish none
+    p.state.modify fun st =>
+      if st.replenishToken == token then { st with replenishing := false, replenishStream := none } else st
 
 /-- Drops connections that have died and fills their seats (io-test's `replenishChecks`). -/
 partial def pruneAndReplenish (p : PeerPool) : IO Unit := do
@@ -443,9 +465,11 @@ def start (p : PeerPool) : IO Unit := do
 
 /-- Disconnects everything and persists the good-peers list. -/
 def stop (p : PeerPool) : IO Unit := do
-  let (inFlight, peers) ← p.state.modifyGet fun s =>
-    ((s.inFlight, s.peers), { s with started := false, monitorGeneration := s.monitorGeneration + 1, inFlight := #[],
-                                     mode := .full, relaySeats := 0 })
+  let (inFlight, peers, stream) ← p.state.modifyGet fun s =>
+    ((s.inFlight, s.peers, s.replenishStream),
+     { s with started := false, monitorGeneration := s.monitorGeneration + 1, inFlight := #[],
+              replenishStream := none, mode := .full, relaySeats := 0 })
+  if let some done := stream then done.finish none
   for (_, c) in inFlight do c.disconnect
   for c in peers do c.disconnect
   p.state.modify fun s => { s with peers := #[], rejectedForSession := {}, emptyHeaderTip := {}, unfulfilledClaimStrikes := {} }
