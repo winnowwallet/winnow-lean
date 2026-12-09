@@ -11,7 +11,8 @@ states, as theorems the kernel checks, that the lifted code computes what the so
   [machine-checked](https://github.com/Verified-zkEVM/machine-checked). This is `X64/`, a Lake project of
   its own (machine-checked pins Lean 4.36.0-rc2), and the first part of [Silo](#silo).
 
-Nothing here ships, and neither `Lean/` nor `LeanApp/` requires it.
+Nothing here ships, and neither `Lean/` nor `LeanApp/` requires it. To continue the work, start with
+[`HANDOFF.md`](HANDOFF.md): what is decided, how to set up a machine, what cost time, and what is next.
 
 ## Running it
 
