@@ -1,0 +1,23 @@
+# The x86-64 half of LeanAsm: Silo's attested image, lifted by Verified-zkEVM's machine-checked, and Silo's
+# pinned SecpCt source beside it. A project of its own because machine-checked pins Lean 4.36.0-rc2 and
+# winnow, with the arm64 lifter, is on 4.35.0.
+name = "siloasm"
+defaultTargets = ["SiloAsm"]
+# machine-checked's own dependencies, where its checkout already has them (and their built files).
+packagesDir = "../../../machine-checked/.lake/packages"
+# The lifted functions are deep literals; machine-checked builds its own with the same setting.
+moreLeanArgs = ["--tstack=400000"]
+
+[[require]]
+name = "machine-checked"
+path = "../../../machine-checked"
+
+# The field code Silo runs: winnow at the commit Silo pins, read from Silo's own checkout of it and built
+# here (under this project's Lean), so that nothing is written into Silo's or winnow's build directories.
+[[lean_lib]]
+name = "SecpCt"
+srcDir = "../../../silo/.lake/packages/winnow/Lean"
+roots = ["SecpCt.Word", "SecpCt.Field"]
+
+[[lean_lib]]
+name = "SiloAsm"

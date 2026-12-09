@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# Lifts the curve code of Silo's attested image (x86-64) with Verified-zkEVM's machine-checked, and writes
+# the Lean that X64/ proves against.
+#
+#   scripts/silo-image --check    first: builds obj/silo-x64/ and checks the kernel image against CI's
+#   scripts/lift-silo-x64         then this
+#   (cd X64 && lake build)        then the theorems
+#
+# Needs a checkout of https://github.com/Verified-zkEVM/machine-checked with `lake build decompile` done
+# (MACHINE_CHECKED, by default ../../machine-checked from this repository's root). What comes out:
+#
+#   census/silo-x64.md                  what the curve code of the image is made of, and how much the lifter reads
+#   obj/silo-x64/lift/image.lprog       the whole image as Lprog text (6,873 functions)
+#   obj/silo-x64/fe{add,sub}.elf        each function's bytes cut out of the image, at its own address
+#   X64/SiloAsm/Fe{Add,Sub}{.lean,/}    each as Lean modules, with the kernel's check that the term is the lift's
+set -euo pipefail
+
+HERE="$(cd "$(dirname "$0")/.." && pwd)"
+MC="${MACHINE_CHECKED:-$HERE/../../machine-checked}"
+D="$MC/.lake/build/bin/decompile"
+[ -x "$D" ] || { echo "lift-silo-x64: no $D (clone machine-checked and run: lake exe cache get && lake build decompile)" >&2; exit 2; }
+W="$HERE/obj/silo-x64"
+IMAGE="$W/sym/.lake/build/bare/silo-signer.elf"
+[ -f "$IMAGE" ] || { echo "lift-silo-x64: no $IMAGE (run scripts/silo-image)" >&2; exit 2; }
+mkdir -p "$W/lift" "$HERE/census"
+
+# The whole image, and its curve functions alone (the same bytes, with only their symbols kept).
+"$D" --to lprog "$IMAGE" "$W/lift/image.lprog"
+python3 -I "$HERE/scripts/elf-keep-symbols.py" "$IMAGE" "$W/secpct.elf" '^pvh_entry$|SecpCt' > /dev/null
+"$D" --listing "$W/secpct.elf" > "$W/lift/secpct.listing"
+"$D" --listing "$W/int/.lake/build/bare/silo-signer.elf" > "$W/lift/int.listing"
+
+{
+  echo "# Silo's attested image (x86-64): its curve code"
+  echo
+  echo "Written by scripts/lift-silo-x64. The image is obj/silo-x64/sym (scripts/silo-image); \`int\` is the variant"
+  echo "whose SecpCt modules are compiled without vector instructions, which is not the attested code."
+  for v in sym int; do
+    echo
+    echo "## $v: what objdump finds in the functions named SecpCt"
+    echo
+    echo '```'
+    python3 -I "$HERE/scripts/x64census.py" "$W/$v/.lake/build/bare/silo-signer.elf" SecpCt
+    echo '```'
+    echo
+    echo "## $v: what machine-checked's decoder reads of them"
+    echo
+    echo '```'
+    listing="$W/lift/secpct.listing"; [ "$v" = int ] && listing="$W/lift/int.listing"
+    python3 -I "$HERE/scripts/x64coverage.py" "$W/$v/.lake/build/bare/silo-signer.elf" "$listing"
+    echo '```'
+  done
+} > "$HERE/census/silo-x64.md"
+
+# The functions proved about, each cut out and written as Lean. The paths in the modules are relative to X64/.
+cd "$HERE/X64"
+for f in add sub; do
+  name="Fe$(echo "$f" | awk '{print toupper(substr($0,1,1)) substr($0,2)}')"
+  python3 -I "$HERE/scripts/elf-extract-functions.py" "$IMAGE" "$W/fe$f.elf" "lp_winnow_SecpCt_Fe_$f"
+  rm -rf "SiloAsm/$name" "SiloAsm/$name.lean"
+  "$D" --to lean "../obj/silo-x64/fe$f.elf" . "SiloAsm.$name"
+done
+echo "lift-silo-x64: done; see census/silo-x64.md, then (cd X64 && lake build)"

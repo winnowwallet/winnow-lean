@@ -1,0 +1,60 @@
+#!/bin/bash
+# From the objects of scripts/objects to Lean, with DeepMind's tools (rust-obj2lean, arm64-decompile):
+#
+#   WinnowAsm/Generated/FieldAtoms.lean       the machine code of SecpCt.Field (obj/ndebug) as Lean data
+#   WinnowAsm/Generated/Fe{add,sub,choose,mul}Decomp.lean
+#                                             each function lifted: its blocks as Lean functions on BitVec 64,
+#                                             and the certificate, checked by the kernel, that they are the bytes
+#   WinnowAsm/Generated/SiloFieldAtoms.lean, SiloFe{add,sub,choose,mul}Decomp.lean
+#                                             the same from obj/silo: silo-os's off-Linux flags, aimed at arm64
+#   census/{ndebug,ship,silo}.md              how much of all of SecpCt lifts in each build
+#
+# CODE_VERIFICATION is the checkout of github.com/google-deepmind/code-verification (default: beside this
+# repository), with its tools built:
+#   cargo build --release --locked --manifest-path arm64-semantics/tools/Cargo.toml \
+#     --bin rust-obj2lean --bin arm64-decompile --bin bv-smt
+# Then `lake build` in LeanAsm/ checks the certificates and WinnowAsm/FieldMatch.lean.
+set -euo pipefail
+HERE="$(cd "$(dirname "$0")/.." && pwd)"
+CV="${CODE_VERIFICATION:-$HERE/../../code-verification}"
+TOOLS="$CV/arm64-semantics/tools/target/release"
+[ -x "$TOOLS/arm64-decompile" ] || { echo "no $TOOLS/arm64-decompile: build the tools (see the head of this script)" >&2; exit 2; }
+[ -f "$HERE/obj/ndebug/SecpCt_Field.o" ] || { echo "no objects: run scripts/objects" >&2; exit 2; }
+cd "$HERE"
+mkdir -p WinnowAsm/Generated census
+"$TOOLS/rust-obj2lean" --config translation.toml --out-dir "$HERE"
+for f in add sub choose mul; do
+  # mul's blocks are cut at 24 instructions: at the default 64 the generated proof of a block's readable form
+  # runs out of heartbeats. The others keep the default, so that the arithmetic of add and of sub is one block
+  # (the one WinnowAsm/FieldMatch.lean is about).
+  cut=64; [ "$f" = mul ] && cut=24
+  "$TOOLS/arm64-decompile" -q --atoms WinnowAsm/Generated/FieldAtoms.lean --atom "lp_winnow_SecpCt_Fe_$f" \
+    --fn-name "fe$f" --emit-high --max-block-insns "$cut" --atom-import WinnowAsm.Generated.FieldAtoms \
+    --namespace "WinnowAsm.Generated.Fe${f}Decomp" --out "WinnowAsm/Generated/Fe${f}Decomp.lean"
+done
+"$TOOLS/rust-obj2lean" --config translation-silo.toml --out-dir "$HERE"
+for f in add sub choose mul; do
+  cut=64; [ "$f" = mul ] && cut=24
+  "$TOOLS/arm64-decompile" -q --atoms WinnowAsm/Generated/SiloFieldAtoms.lean --atom "lp_winnow_SecpCt_Fe_$f" \
+    --fn-name "fe$f" --emit-high --max-block-insns "$cut" --atom-import WinnowAsm.Generated.SiloFieldAtoms \
+    --namespace "WinnowAsm.Generated.SiloFe${f}Decomp" --out "WinnowAsm/Generated/SiloFe${f}Decomp.lean"
+done
+for cfg in ndebug ship silo; do
+  cat > "census/$cfg.toml" <<EOF
+obj_name = "secp_$cfg"
+title = "winnow SecpCt, Apple clang -O3, $cfg, arm64 ELF"
+target = "aarch64-unknown-linux-gnu"
+namespace_prefix = "WinnowAsm.Census"
+c_objects = ["../obj/$cfg/SecpCt_Word.o", "../obj/$cfg/SecpCt_Field.o", "../obj/$cfg/SecpCt_Scalar.o", "../obj/$cfg/SecpCt_Point.o", "../obj/$cfg/SecpCt_Keys.o", "../obj/$cfg/SecpCt_Schnorr.o", "../obj/$cfg/SecpCt_Ecdsa.o"]
+
+[atoms]
+atoms_file = "Secp_${cfg}Atoms.lean"
+prefix = "secp$cfg"
+exports = []
+bind_strong_exports = false
+cone_only = false
+EOF
+  "$TOOLS/rust-obj2lean" --config "census/$cfg.toml" --out-dir "$HERE/census" > /dev/null
+  "$TOOLS/arm64-decompile" --census --census-detail --census-atoms "census/Secp_${cfg}Atoms.lean" > "census/$cfg.md"
+  grep -m1 '^| `Secp_' "census/$cfg.md"
+done

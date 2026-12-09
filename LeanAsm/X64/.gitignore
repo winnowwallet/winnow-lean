@@ -1,0 +1,7 @@
+.lake/
+lake-manifest.json
+# written by scripts/lift-silo-x64 from the image
+SiloAsm/FeAdd/
+SiloAsm/FeAdd.lean
+SiloAsm/FeSub/
+SiloAsm/FeSub.lean

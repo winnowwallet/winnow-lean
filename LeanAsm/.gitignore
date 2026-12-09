@@ -1,0 +1,5 @@
+# Compiled objects, and what the lifter generates from them (scripts/objects, scripts/lift)
+obj/
+census/
+WinnowAsm/Generated/
+lake-manifest.json

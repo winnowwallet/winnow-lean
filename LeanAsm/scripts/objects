@@ -1,0 +1,56 @@
+#!/bin/bash
+# The curve code (SecpCt) as arm64 objects, from the C the iOS build stages (LeanApp/ios/build/lean-c, written
+# by scripts/build-ios), five ways, into LeanAsm/obj/:
+#
+#   xcode-sim/  as Xcode's Debug simulator build compiles it. Its text is compared with Xcode's own objects in
+#               DerivedData, when they are there: equal bytes say this script compiles as Xcode does.
+#   ios/        as Xcode's Release device build compiles it (arm64-apple-ios17.0, -O3, no NDEBUG): what ships.
+#   ship/       the same compiler and flags for arm64 Linux, as ELF, which is what the lifter reads.
+#   ndebug/     as ship/, with -DNDEBUG: Lean's runtime assertions compiled out, as Lake compiles the tests.
+#   silo/       as silo-os's build-bare compiles Lean's C on a host that is not x86-64 Linux (Lean's own clang,
+#               -O2 -DNDEBUG, not position-independent), from Lake's C (Lean/.lake/build/ir), aimed at arm64.
+#               This is not the code an enclave attests to: that is x86-64 and built by another route
+#               (scripts/silo-image, and X64/).
+#
+# Needs Xcode. Run from anywhere.
+set -uo pipefail
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+OUT="$ROOT/LeanAsm/obj"
+SRC="$ROOT/LeanApp/ios/build/lean-c"
+LEAN="$(cd "$ROOT/Lean" && elan which lean | xargs dirname | xargs dirname)"
+XCODE="$ROOT/LeanApp/ios/build/DerivedData/Build/Intermediates.noindex/WinnowLean.build/Debug-iphonesimulator/WinnowLean.build/Objects-normal/arm64"
+SIM="$(xcrun --sdk iphonesimulator --show-sdk-path)"
+IOS="$(xcrun --sdk iphoneos --show-sdk-path)"
+RES="$(xcrun clang -print-resource-dir)"
+MODS=(Word Field Scalar Point Keys Schnorr Ecdsa)
+[ -f "$SRC/SecpCt_Field.c" ] || { echo "no $SRC: run PREPARE_ONLY=1 scripts/build-ios Debug first" >&2; exit 2; }
+# -g is Xcode's, and it moves a few cold blocks: without it the text is not Xcode's
+COMMON=(-x c -std=gnu11 -fpascal-strings -O3 -fno-common -fstrict-aliasing -g
+        -I "$LEAN/include" -I "$ROOT/LeanApp/.lake/packages/leannative/framework/native/c" -w)
+ELF=(-target aarch64-unknown-linux-gnu -ffreestanding -nostdinc -isystem "$RES/include"
+     -fvisibility=hidden -ffunction-sections -fdata-sections)
+SILO=(--target=aarch64-unknown-none-elf -ffreestanding -nostdinc -isystem "$LEAN/include/clang" -I "$LEAN/include"
+      -O2 -DNDEBUG -fno-stack-protector -fno-pic -fdata-sections -ffunction-sections -w)
+mkdir -p "$OUT/xcode-sim" "$OUT/ios" "$OUT/ship" "$OUT/ndebug" "$OUT/silo"
+same=0; other=0; fail=0
+for m in "${MODS[@]}"; do
+  c="$SRC/SecpCt_$m.c"
+  xcrun --sdk iphonesimulator clang -target arm64-apple-ios17.0-simulator -isysroot "$SIM" "${COMMON[@]}" \
+    -DDEBUG=1 -c "$c" -o "$OUT/xcode-sim/SecpCt_$m.o" || fail=1
+  xcrun --sdk iphoneos clang -target arm64-apple-ios17.0 -isysroot "$IOS" "${COMMON[@]}" \
+    -fvisibility=hidden -c "$c" -o "$OUT/ios/SecpCt_$m.o" || fail=1
+  xcrun clang "${ELF[@]}" "${COMMON[@]}" -c "$c" -o "$OUT/ship/SecpCt_$m.o" || fail=1
+  xcrun clang "${ELF[@]}" "${COMMON[@]}" -DNDEBUG -c "$c" -o "$OUT/ndebug/SecpCt_$m.o" || fail=1
+  "$LEAN/bin/clang" -c "${SILO[@]}" -o "$OUT/silo/SecpCt_$m.o" "$ROOT/Lean/.lake/build/ir/SecpCt/$m.c" || fail=1
+  if [ -f "$XCODE/SecpCt_$m.o" ]; then
+    if cmp -s <(otool -t "$XCODE/SecpCt_$m.o" | tail -n +2) <(otool -t "$OUT/xcode-sim/SecpCt_$m.o" | tail -n +2)
+    then same=$((same + 1)); else other=$((other + 1)); echo "SecpCt_$m: text differs from Xcode's object"; fi
+  fi
+done
+[ "$fail" = 0 ] || { echo "a compile failed" >&2; exit 1; }
+if [ $((same + other)) -gt 0 ]; then echo "text equal to Xcode's simulator objects: $same of $((same + other))"
+else echo "no Xcode objects in DerivedData to compare with"; fi
+for m in "${MODS[@]}"; do
+  echo "SecpCt_$m: assertion call sites as shipped: $(otool -rv "$OUT/ios/SecpCt_$m.o" | grep -c lean_notify_assert)"
+done
+[ "$other" = 0 ]

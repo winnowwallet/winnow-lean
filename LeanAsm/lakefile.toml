@@ -1,0 +1,17 @@
+# The curve code as compiled, lifted back into Lean and held to the source (README.md).
+# Never required by Lean/ or LeanApp/: nothing here ships.
+name = "winnowasm"
+defaultTargets = ["WinnowAsm"]
+
+# DeepMind's arm64 model, proof library and verified decompiler, from a checkout beside this repository
+# (github.com/google-deepmind/code-verification, arm64-semantics/). It pins the same Lean as Lean/.
+[[require]]
+name = "prooflib"
+path = "../../code-verification/arm64-semantics/ProofLib"
+
+[[require]]
+name = "winnow"
+path = "../Lean"
+
+[[lean_lib]]
+name = "WinnowAsm"

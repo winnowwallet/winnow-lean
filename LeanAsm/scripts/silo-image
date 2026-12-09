@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+# Builds Silo's signer image on this machine by the route Silo's CI takes on x86-64 Linux, so that what is
+# lifted is the image an enclave attests to and not a different compile of the same source.
+#
+#   scripts/silo-image            build obj/silo-x64/{ci,sym,int}
+#   scripts/silo-image --check    also compare the kernel image's hash with EXPECT_BZIMAGE_SHA256
+#
+# Silo's image is made by silo-os's scripts/build-bare. On x86-64 Linux it links the objects Lake built
+# (Lean's clang, -O3, position independent, for x86_64-unknown-linux-gnu). On any other host build-bare
+# compiles the same C again with other flags (-O2, not position independent, for x86_64-unknown-none-elf),
+# and silo-os's build-eif says of that: "the bytes need not agree". The measurements that count are CI's.
+#
+# So this runs build-bare with one change: where it compiles a module's C on a host that is not Linux, it
+# uses the command Lake runs on Linux instead (read from Lake's own record of the compile on this host, and
+# from the flags built into the Linux toolchain's libleanshared.so). Three images come out:
+#
+#   ci/    as CI links it (stripped). Its kernel image should have CI's SHA-256.
+#   sym/   the same link without --strip-all: the same bytes in memory, with the symbol table the lifter needs.
+#   int/   as sym/, with the SecpCt modules compiled so that the compiler uses no vector instruction for
+#          integer code (-mno-implicit-float, no vectorizers), for a lifter that reads integer instructions
+#          only. This is NOT the attested code: it is the nearest code such a lifter can read whole.
+#          (-mgeneral-regs-only and -mno-sse are refused by lean.h, which wants FLT_EVAL_METHOD = 0.)
+set -euo pipefail
+
+HERE="$(cd "$(dirname "$0")/.." && pwd)"
+SILO="${SILO:-$HOME/code/silo}"
+OS="$SILO/.lake/packages/silo-os"
+WORK="$HERE/obj/silo-x64"
+name=silo-signer
+
+[ -f "$SILO/.lake/build/bin/$name.rsp" ] || { echo "silo-image: build Silo first (lake build in $SILO)" >&2; exit 2; }
+
+mkdir -p "$WORK"
+# build-bare with its compile of a module's C replaced by Lake's Linux command. Each change must match
+# exactly once, so a build-bare that has changed fails here instead of building something else.
+python3 -I - "$OS/scripts/build-bare" "$WORK" "$OS" <<'EOF'
+import sys
+src, work, os_dir = sys.argv[1:4]
+text = open(src).read()
+
+def once(text, old, new):
+    assert text.count(old) == 1, "build-bare has changed: %r" % old
+    return text.replace(old, new)
+
+text = once(text, 'os="$(cd "$(dirname "$0")/.." && pwd)"', 'os="%s"' % os_dir)
+# The runtime's C is compiled without NDEBUG, so lean.h's assertions are in it, and each names lean.h by
+# the path it was read from: the builder's home directory is in the image, and in its measurements. CI's
+# builder reads it from CI_HOME; say so here, or the image differs from CI's by that string.
+text = once(text, 'cflags=(--target=x86_64-unknown-none-elf -ffreestanding',
+            'cflags=(-fmacro-prefix-map="$HOME"="${CI_HOME:-/home/runner}" --target=x86_64-unknown-none-elf -ffreestanding')
+old_compile = '''        "$cc" -c --target=x86_64-unknown-none-elf -ffreestanding -nostdinc -isystem "$toolchain/include/clang" \\
+          -I "$toolchain/include" -O2 -DNDEBUG -fno-stack-protector -fno-pic -fdata-sections -ffunction-sections \\
+          -w -o "$object" "$source"
+'''
+# Lake on Linux: clang -c -o OBJ SRC -I ROOT/include <flags built into the toolchain> -O3 -DNDEBUG -DLEAN_EXPORTING
+new_compile = '''        extra=()
+        case "$source" in */SecpCt/*) extra=(${SECPCT_EXTRA:-}) ;; esac
+        "$cc" -c --target=x86_64-unknown-linux-gnu -o "$object" "$source" -I "$cross/include" \\
+          -fstack-clash-protection -ffp-contract=off -fdata-sections -ffunction-sections -fPIC -fvisibility=hidden \\
+          -Wno-unused-command-line-argument --sysroot "$cross" -nostdinc -isystem "$cross/include/clang" \\
+          -O3 -DNDEBUG -DLEAN_EXPORTING ${extra[@]+"${extra[@]}"}
+'''
+ci = once(text, old_compile, new_compile)
+open(work + "/build-bare.ci", "w").write(ci)
+open(work + "/build-bare.sym", "w").write(once(ci, " --gc-sections --strip-all ", " --gc-sections "))
+EOF
+chmod +x "$WORK/build-bare.ci" "$WORK/build-bare.sym"
+
+build() {  # build <directory> <script> [SECPCT_EXTRA]
+  local dir="$WORK/$1" script="$WORK/$2"
+  # Only Lake's link line is taken from Silo's build directory. mkimage and mini-print are then silo-os's
+  # own, as in CI's fresh checkout, and not an older copy that Silo's build directory may still hold.
+  mkdir -p "$dir/.lake/build/bin"
+  cp "$SILO/lean-toolchain" "$dir/lean-toolchain"
+  ln -sfn "$SILO/.lake/build/bin/$name.rsp" "$dir/.lake/build/bin/$name.rsp"
+  (cd "$dir" && SECPCT_EXTRA="${3:-}" "$script" "$name" > /dev/null)
+}
+
+build ci build-bare.ci
+build sym build-bare.sym
+build int build-bare.sym "-mno-implicit-float -fno-vectorize -fno-slp-vectorize"
+
+shasum -a 256 "$WORK"/ci/.lake/build/bare/$name.bzImage "$WORK"/sym/.lake/build/bare/$name.bzImage | sed "s|$WORK/||"
+if [ "${1:-}" = "--check" ]; then
+  got="$(shasum -a 256 "$WORK/ci/.lake/build/bare/$name.bzImage" | cut -d' ' -f1)"
+  [ "$got" = "${EXPECT_BZIMAGE_SHA256:?set EXPECT_BZIMAGE_SHA256 to the hash CI printed}" ] \
+    || { echo "silo-image: the kernel image differs from CI's ($got)" >&2; exit 1; }
+  echo "silo-image: the kernel image is CI's, byte for byte"
+fi

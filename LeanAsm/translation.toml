@@ -1,0 +1,13 @@
+# What scripts/lift hands to rust-obj2lean: SecpCt.Field as compiled without Lean's runtime assertions.
+obj_name = "field"
+title = "winnow SecpCt.Field, Apple clang -O3 -DNDEBUG, arm64 ELF"
+target = "aarch64-unknown-linux-gnu"
+namespace_prefix = "WinnowAsm"
+c_objects = ["obj/ndebug/SecpCt_Field.o"]
+
+[atoms]
+atoms_file = "WinnowAsm/Generated/FieldAtoms.lean"
+prefix = "field"
+exports = ["lp_winnow_SecpCt_Fe_add", "lp_winnow_SecpCt_Fe_sub", "lp_winnow_SecpCt_Fe_mul", "lp_winnow_SecpCt_Fe_choose"]
+bind_strong_exports = false
+cone_only = false

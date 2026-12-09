@@ -1,0 +1,16 @@
+# What scripts/lift hands to rust-obj2lean for Silo: SecpCt.Field as silo-os's build-bare compiles Lean's C
+# on a host that is not x86-64 Linux (Lean's own clang, -O2 -DNDEBUG, not position-independent), aimed at
+# arm64. The attested image is x86-64 and built by another route: see scripts/silo-image and X64/.
+obj_name = "silofield"
+title = "winnow SecpCt.Field, Lean's clang -O2 -DNDEBUG as silo-os builds it off Linux, arm64 ELF"
+# the extractor only knows the Linux names; the object is prebuilt for aarch64-unknown-none-elf
+target = "aarch64-unknown-linux-gnu"
+namespace_prefix = "WinnowAsm.Silo"
+c_objects = ["obj/silo/SecpCt_Field.o"]
+
+[atoms]
+atoms_file = "WinnowAsm/Generated/SiloFieldAtoms.lean"
+prefix = "silofield"
+exports = ["lp_winnow_SecpCt_Fe_add", "lp_winnow_SecpCt_Fe_sub", "lp_winnow_SecpCt_Fe_mul", "lp_winnow_SecpCt_Fe_choose"]
+bind_strong_exports = false
+cone_only = false
