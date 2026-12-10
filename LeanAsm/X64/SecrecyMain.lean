@@ -65,12 +65,26 @@ def leakStr : Leak → String
   | .secretAddr pc => s!"secretAddr(pc={pc})"
   | .secretVarTime pc op => s!"secretVarTime(pc={pc},op={reprStr op})"
 
+def unknownStr : Unknown → String
+  | .untrackedSecretStore pc => s!"untrackedSecretStore(pc={pc})"
+  | .headerSecretStore pc => s!"headerSecretStore(pc={pc})"
+  | .shapeChangingStore pc => s!"shapeChangingStore(pc={pc})"
+  | .unresolvedCall pc => s!"unresolvedCall(pc={pc})"
+
+/-- Does the report match what the role demands? `ct` functions must be clean; `control`
+    functions must have a leak found in them. -/
+def roleSatisfied (role : String) (r : FnReport) : Bool :=
+  if role == "control" then !r.leaks.isEmpty else r.isTimingClean
+
 def formatReport (role : String) (r : FnReport) : String :=
   let verdict :=
-    if r.incomplete then "INCOMPLETE(SSE/abort)"
-    else if r.leaks.isEmpty then "CLEAN"
-    else s!"LEAK({r.leaks.length})"
-  let lks := if r.leaks.isEmpty then "-" else ", ".intercalate (r.leaks.map leakStr)
+    if !r.leaks.isEmpty then s!"LEAK({r.leaks.length})"
+    else if r.incomplete then "INCOMPLETE(SSE/abort)"
+    else if !r.unknowns.isEmpty then s!"UNKNOWN({r.unknowns.length})"
+    else "CLEAN"
+  let lks0 := if r.leaks.isEmpty then "-" else ", ".intercalate (r.leaks.map leakStr)
+  let lks := if r.unknowns.isEmpty then lks0
+    else lks0 ++ " | unknowns: " ++ ", ".intercalate (r.unknowns.map unknownStr)
   let callSlots := if r.liveSecretSlotsAtCall.isEmpty then "-"
     else ",".intercalate (r.liveSecretSlotsAtCall.map toString)
   let retSlots := if r.unwipedSecretSlotsAtRet.isEmpty then "-"
@@ -83,7 +97,8 @@ def findFnIdx (prog : Lprog (Op Reg) Reg) (query : String) : Option Nat :=
 def main (args : List String) : IO UInt32 := do
   match args with
   | [] =>
-    IO.eprintln "usage: secrecy-audit <file.lprog> [--fn <symbol> <arg1,arg2,...>] [--depth <n>]"
+    IO.eprintln "usage: secrecy-audit <file.lprog> [--fn <symbol> <arg1,arg2,...>] [--depth <n>] [--trust-unresolved-calls]"
+    IO.eprintln "exit status: 0 if every [ct] function is CLEAN and every [control] function has a leak; 1 otherwise; 2 on usage or parse errors"
     return 2
   | path :: rest =>
     let text ← IO.FS.readFile path
@@ -97,20 +112,32 @@ def main (args : List String) : IO UInt32 := do
       | _ :: tail => parseFlags tail custom depth
       | [] => (custom, depth)
     let (custom, depth) := parseFlags rest [] 8
+    let trust := rest.contains "--trust-unresolved-calls"
+    let mkSpec (spStr : String) : FnSecretSpec :=
+      { parseSpecStr spStr with trustUnresolvedCalls := trust }
+    let mut failed := 0
     if !custom.isEmpty then
       for (sym, spStr) in custom do
         match findFnIdx prog sym with
-        | none => IO.println s!"{sym} [custom] => MISSING"
+        | none =>
+          IO.println s!"{sym} [custom] => MISSING"
+          failed := failed + 1
         | some idx =>
-          let rep := checkProgFn prog idx (parseSpecStr spStr) depth
+          let rep := checkProgFn prog idx (mkSpec spStr) depth
           IO.println (formatReport "custom" rep)
-      return 0
+          if !roleSatisfied "custom" rep then failed := failed + 1
     else
-      IO.println s!"# Secrecy & stack-residue audit of {path} ({prog.length} lifted functions, call-depth={depth})"
+      IO.println s!"# Secrecy & stack-residue audit of {path} ({prog.length} lifted functions, call-depth={depth}, trust-unresolved-calls={trust})"
       for (suf, role, spStr) in defaultAuditSuite do
         match prog.findIdx? (fun fd => fd.name == "lp_winnow_" ++ suf || fd.name == suf) with
-        | none => IO.println s!"{suf} [{role}] => MISSING"
+        | none =>
+          IO.println s!"{suf} [{role}] => MISSING"
+          failed := failed + 1
         | some idx =>
-          let rep := checkProgFn prog idx (parseSpecStr spStr) depth
+          let rep := checkProgFn prog idx (mkSpec spStr) depth
           IO.println (formatReport role rep)
-      return 0
+          if !roleSatisfied role rep then failed := failed + 1
+    if failed > 0 then
+      IO.eprintln s!"secrecy-audit: {failed} function(s) did not meet their role"
+      return 1
+    return 0
