@@ -1,0 +1,67 @@
+name: LeanAsm
+# The part of LeanAsm/X64 that needs nothing outside public repositories: the secrecy checker, the
+# secrecy-audit tool, and the checker's negative controls (SiloAsm/SecrecyControls.lean), each a
+# kernel-checked theorem that the checker does not call a leaking function clean. A change to the
+# checker that starts accepting one of them fails here.
+#
+# The lifted functions and their theorems are not built: their lift certificates read ELF files that
+# are not in the repository, and some need Silo's source.
+on:
+  pull_request:
+    paths:
+      - 'LeanAsm/X64/**'
+      - '.github/workflows/leanasm.yml'
+  push:
+    branches: [main, asm-lift-secpct]
+    paths:
+      - 'LeanAsm/X64/**'
+      - '.github/workflows/leanasm.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: leanasm-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+jobs:
+  secrecy-checker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: winnow-lean
+      # LeanAsm/X64/lakefile.toml expects machine-checked beside this repository. The commit is the
+      # x86-lock-prefix branch the lifts were made with.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: posix4e/machine-checked
+          ref: 172735f6fe4b5ad5d5f8f6df1cd7a9ae8d14ead8
+          path: machine-checked
+      - name: elan
+        run: |
+          curl -sSfL --retry 5 --retry-all-errors https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - name: Build the checker, the audit tool and the negative controls
+        working-directory: winnow-lean/LeanAsm/X64
+        run: lake build secrecy-audit SiloAsm.SecrecyControls
+      - name: The audit tool fails on a leak
+        working-directory: winnow-lean/LeanAsm/X64
+        run: |
+          cat > "$RUNNER_TEMP/Emit.lean" <<'LEAN'
+          import Lprog.Text
+          import SiloAsm.SecrecyControls
+          open Lprog Lprog.X86 SiloAsm.SecrecyControls
+          def cleanXor : Lfundef (Op Reg) Reg := mk "cleanXor"
+            [ .Lopn (.load .rax .b8 false (.bin .add (.reg .rdi) (.imm 8))),
+              .Lopn (.set .rax (.bin .xor (.reg .rax) (.reg .rax))), .Lret ]
+          def main (args : List String) : IO Unit :=
+            IO.FS.writeFile args[0]! (Lprog.toText [direct, untrackedStore, cleanXor])
+          LEAN
+          lake env lean --run "$RUNNER_TEMP/Emit.lean" "$RUNNER_TEMP/controls.lprog"
+          audit=.lake/build/bin/secrecy-audit
+          "$audit" "$RUNNER_TEMP/controls.lprog" --fn cleanXor fe
+          for fn in direct untrackedStore nosuch; do
+            if "$audit" "$RUNNER_TEMP/controls.lprog" --fn "$fn" fe,pub; then
+              echo "secrecy-audit exited 0 on $fn" >&2; exit 1
+            fi
+          done
