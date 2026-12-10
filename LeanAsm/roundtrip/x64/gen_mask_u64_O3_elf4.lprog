@@ -1,0 +1,5274 @@
+# decompile --to lprog: 20 functions, 3375 instructions, 37 of them `abort` (not covered by the lift), 0 symbols left out
+lprog 20
+
+fn _rt_entry 0x1010000 0 4
+  label 0
+    load %ra b8 u %rsp
+    ret
+    abort
+
+fn l_rtUlt64 0x1010010 0 34
+  label 0
+    set %rax %rdi
+  label 1
+    set %t0 not %rax
+    set %rax %t0
+  label 2
+    set %rcx %rsi
+  label 3
+    set %t0 and %rcx %rax
+    set %rcx %t0
+  label 4
+    set %t0 or %rax %rsi
+    set %rax %t0
+  label 5
+    set %t0 sub %rdi %rsi
+    set %rdi %t0
+  label 6
+    set %t0 and %rax %rdi
+    set %rax %t0
+  label 7
+    set %t0 or %rax %rcx
+    set %rax %t0
+  label 8
+    set %t0 lshr %rax 63
+    set %cf and lshr %rax 62 1
+    set %ovf and lshr %rax 63 1
+    set %zf ult %t0 1
+    set %sf and lshr %t0 63 1
+    set %pf %t0
+    set %rax %t0
+  label 9
+    load %ra b8 u %rsp
+    ret
+    abort
+
+fn l_rtUlt64___boxed 0x1010030 0 130
+  label 0
+    set %t0 %r14
+    set %rsp sub %rsp 8
+    store b8 %rsp %t0
+  label 1
+    set %t0 %rbx
+    set %rsp sub %rsp 8
+    store b8 %rsp %t0
+  label 2
+    set %t0 %rax
+    set %rsp sub %rsp 8
+    store b8 %rsp %t0
+  label 3
+    load %t5 b8 u add %rdi 8
+    set %rbx %t5
+  label 4
+    load %t5 b4 u %rdi
+    set %rax %t5
+  label 5
+    set %t0 zext32 sub zext32 %rax 2
+    set %ovf and lshr and xor zext32 %rax 2 xor zext32 %rax %t0 31 1
+    set %sf and lshr %t0 31 1
+  label 6
+    set %t0 xor %sf %ovf
+    if cmp ne %t0 0 34
+  label 7
+    set %t0 zext32 sub zext32 %rax 1
+    set %rax %t0
+  label 8
+    store b4 %rdi zext32 %rax
+  label 9
+    load %t5 b8 u add %rsi 8
+    set %r14 %t5
+  label 10
+    load %t5 b4 u %rsi
+    set %rax %t5
+  label 11
+    set %t0 zext32 sub zext32 %rax 2
+    set %ovf and lshr and xor zext32 %rax 2 xor zext32 %rax %t0 31 1
+    set %sf and lshr %t0 31 1
+  label 12
+    set %t0 xor %sf %ovf
+    if cmp ne %t0 0 40
+  label 13
+    set %t0 zext32 sub zext32 %rax 1
+    set %rax %t0
+  label 14
+    store b4 %rsi zext32 %rax
+  label 15
+    set %rax %rbx
+  label 16
+    set %t0 not %rax
+    set %rax %t0
+  label 17
+    set %rcx %r14
+  label 18
+    set %t0 and %rcx %rax
+    set %rcx %t0
+  label 19
+    set %t0 or %rax %r14
+    set %rax %t0
+  label 20
+    set %t0 sub %rbx %r14
+    set %rbx %t0
+  label 21
+    set %t0 and %rbx %rax
+    set %rbx %t0
+  label 22
+    set %t0 or %rbx %rcx
+    set %rbx %t0
+  label 23
+    set %t0 lshr %rbx 63
+    set %rbx %t0
+  label 24
+    set %rdi 16
+  label 25
+    abort
+  label 26
+    store b4 %rax 1
+  label 27
+    load %t5 b2 u add %rax 4
+    set %rcx %t5
+  label 28
+    store b4 add %rax 4 zext32 %rcx
+  label 29
+    store b8 add %rax 8 %rbx
+  label 30
+    set %t0 add %rsp 8
+    set %cf ult %t0 %rsp
+    set %ovf and lshr and xor %rsp %t0 xor 8 %t0 63 1
+    set %zf ult %t0 1
+    set %sf and lshr %t0 63 1
+    set %pf %t0
+    set %rsp %t0
+  label 31
+    load %t0 b8 u %rsp
+    set %rsp add %rsp 8
+    set %rbx %t0
+  label 32
+    load %t0 b8 u %rsp
+    set %rsp add %rsp 8
+    set %r14 %t0
+  label 33
+    load %ra b8 u %rsp
+    ret
+  label 34
+    set %t0 and zext32 %rax zext32 %rax
+    set %zf ult %t0 1
+  label 35
+    if cmp ne %zf 0 9
+  label 36
+    set %r14 %rsi
+  label 37
+    abort
+  label 38
+    set %rsi %r14
+  label 39
+    goto 9
+  label 40
+    set %t0 and zext32 %rax zext32 %rax
+    set %zf ult %t0 1
+  label 41
+    if cmp ne %zf 0 15
+  label 42
+    set %rdi %rsi
+  label 43
+    abort
+  label 44
+    goto 15
+    abort
+
+fn l_rtSlt64 0x10100b0 0 39
+  label 0
+    set %rcx 0x8000000000000000
+  label 1
+    set %rax %rdi
+  label 2
+    set %t0 xor %rax %rcx
+    set %rax %t0
+  label 3
+    set %t0 xor %rsi %rcx
+    set %rsi %t0
+  label 4
+    set %rcx %rsi
+  label 5
+    set %t0 and %rcx %rdi
+    set %rcx %t0
+  label 6
+    set %t0 or %rdi %rsi
+    set %rdi %t0
+  label 7
+    set %t0 sub %rax %rsi
+    set %rax %t0
+  label 8
+    set %t0 and %rax %rdi
+    set %rax %t0
+  label 9
+    set %t0 or %rax %rcx
+    set %rax %t0
+  label 10
+    set %t0 lshr %rax 63
+    set %cf and lshr %rax 62 1
+    set %ovf and lshr %rax 63 1
+    set %zf ult %t0 1
+    set %sf and lshr %t0 63 1
+    set %pf %t0
+    set %rax %t0
+  label 11
+    load %ra b8 u %rsp
+    ret
+    abort
+
+fn l_rtSlt64___boxed 0x10100e0 0 131
+  label 0
+    set %t0 %r15
+    set %rsp sub %rsp 8
+    store b8 %rsp %t0
+  label 1
+    set %t0 %r14
+    set %rsp sub %rsp 8
+    store b8 %rsp %t0
+  label 2
+    set %t0 %rbx
+    set %rsp sub %rsp 8
+    store b8 %rsp %t0
+  label 3
+    load %t5 b8 u add %rdi 8
+    set %rbx %t5
+  label 4
+    load %t5 b4 u %rdi
+    set %rax %t5
+  label 5
+    set %t0 zext32 sub zext32 %rax 2
+    set %ovf and lshr and xor zext32 %rax 2 xor zext32 %rax %t0 31 1
+    set %sf and lshr %t0 31 1
+  label 6
+    set %t0 xor %sf %ovf
+    if cmp ne %t0 0 36
+  label 7
+    set %t0 zext32 sub zext32 %rax 1
+    set %rax %t0
+  label 8
+    store b4 %rdi zext32 %rax
+  label 9
+    load %t5 b8 u add %rsi 8
+    set %r14 %t5
+  label 10
+    load %t5 b4 u %rsi
+    set %rax %t5
+  label 11
+    set %t0 zext32 sub zext32 %rax 2
+    set %ovf and lshr and xor zext32 %rax 2 xor zext32 %rax %t0 31 1
+    set %sf and lshr %t0 31 1
+  label 12
+    set %t0 xor %sf %ovf
+    if cmp ne %t0 0 42
+  label 13
+    set %t0 zext32 sub zext32 %rax 1
+    set %rax %t0
+  label 14
+    store b4 %rsi zext32 %rax
+  label 15
+    set %rax 0x8000000000000000
+  label 16
+    set %r15 %rbx
+  label 17
+    set %t0 xor %r15 %rax
+    set %r15 %t0
+  label 18
+    set %t0 xor %r14 %rax
+    set %r14 %t0
+  label 19
+    set %rax %r14
+  label 20
+    set %t0 and %rax %rbx
+    set %rax %t0
+  label 21
+    set %t0 or %rbx %r14
+    set %rbx %t0
+  label 22
+    set %t0 sub %r15 %r14
+    set %r15 %t0
+  label 23
+    set %t0 and %r15 %rbx
+    set %r15 %t0
+  label 24
+    set %t0 or %r15 %rax
+    set %r15 %t0
+  label 25
+    set %t0 lshr %r15 63
+    set %r15 %t0
+  label 26
+    set %rdi 16
+  label 27
+    abort
+  label 28
+    store b4 %rax 1
+  label 29
+    load %t5 b2 u add %rax 4
+    set %rcx %t5
+  label 30
+    store b4 add %rax 4 zext32 %rcx
+  label 31
+    store b8 add %rax 8 %r15
+  label 32
+    load %t0 b8 u %rsp
+    set %rsp add %rsp 8
+    set %rbx %t0
+  label 33
+    load %t0 b8 u %rsp
+    set %rsp add %rsp 8
+    set %r14 %t0
+  label 34
+    load %t0 b8 u %rsp
+    set %rsp add %rsp 8
+    set %r15 %t0
+  label 35
+    load %ra b8 u %rsp
+    ret
+  label 36
+    set %t0 and zext32 %rax zext32 %rax
+    set %zf ult %t0 1
+  label 37
+    if cmp ne %zf 0 9
+  label 38
+    set %r14 %rsi
+  label 39
+    abort
+  label 40
+    set %rsi %r14
+  label 41
+    goto 9
+  label 42
+    set %t0 and zext32 %rax zext32 %rax
+    set %zf ult %t0 1
+  label 43
+    if cmp ne %zf 0 15
+  label 44
+    set %rdi %rsi
+  label 45
+    abort
+  label 46
+    goto 15
+    abort
+
+fn l_rtMulh64 0x1010170 0 38
+  label 0
+    set %rax %rsi
+  label 1
+    set %t5 %rdi
+    set %t0 mulhu %rax %t5
+    set %rax mul %rax %t5
+    set %rdx %t0
+  label 2
+    set %rax %rdx
+  label 3
+    set %rcx %rdi
+  label 4
+    set %t0 ashr %rcx 63
+    set %rcx %t0
+  label 5
+    set %t0 and %rcx %rsi
+    set %rcx %t0
+  label 6
+    set %t0 ashr %rsi 63
+    set %rsi %t0
+  label 7
+    set %t0 and %rsi %rdi
+    set %rsi %t0
+  label 8
+    set %t0 add %rsi %rcx
+    set %rsi %t0
+  label 9
+    set %t0 sub %rax %rsi
+    set %cf ult %rax %rsi
+    set %ovf and lshr and xor %rax %rsi xor %rax %t0 63 1
+    set %zf ult %t0 1
+    set %sf and lshr %t0 63 1
+    set %pf %t0
+    set %rax %t0
+  label 10
+    load %ra b8 u %rsp
+    ret
+    abort
+
+fn l_rtMulh64___boxed 0x10101a0 0 130
+  label 0
+    set %t0 %r15
+    set %rsp sub %rsp 8
+    store b8 %rsp %t0
+  label 1
+    set %t0 %r14
+    set %rsp sub %rsp 8
+    store b8 %rsp %t0
+  label 2
+    set %t0 %rbx
+    set %rsp sub %rsp 8
+    store b8 %rsp %t0
+  label 3
+    load %t5 b8 u add %rdi 8
+    set %r15 %t5
+  label 4
+    load %t5 b4 u %rdi
+    set %rax %t5
+  label 5
+    set %t0 zext32 sub zext32 %rax 2
+    set %ovf and lshr and xor zext32 %rax 2 xor zext32 %rax %t0 31 1
+    set %sf and lshr %t0 31 1
+  label 6
+    set %t0 xor %sf %ovf
+    if cmp ne %t0 0 35
+  label 7
+    set %t0 zext32 sub zext32 %rax 1
+    set %rax %t0
+  label 8
+    store b4 %rdi zext32 %rax
+  label 9
+    load %t5 b8 u add %rsi 8
+    set %rbx %t5
+  label 10
+    load %t5 b4 u %rsi
+    set %rax %t5
+  label 11
+    set %t0 zext32 sub zext32 %rax 2
+    set %ovf and lshr and xor zext32 %rax 2 xor zext32 %rax %t0 31 1
+    set %sf and lshr %t0 31 1
+  label 12
+    set %t0 xor %sf %ovf
+    if cmp ne %t0 0 41
+  label 13
+    set %t0 zext32 sub zext32 %rax 1
+    set %rax %t0
+  label 14
+    store b4 %rsi zext32 %rax
+  label 15
+    set %rax %rbx
+  label 16
+    set %t5 %r15
+    set %t0 mulhu %rax %t5
+    set %rax mul %rax %t5
+    set %rdx %t0
+  label 17
+    set %r14 %rdx
+  label 18
+    set %rax %r15
+  label 19
+    set %t0 ashr %rax 63
+    set %rax %t0
+  label 20
+    set %t0 and %rax %rbx
+    set %rax %t0
+  label 21
+    set %t0 ashr %rbx 63
+    set %rbx %t0
+  label 22
+    set %t0 and %rbx %r15
+    set %rbx %t0
+  label 23
+    set %t0 add %rbx %rax
+    set %rbx %t0
+  label 24
+    set %t0 sub %r14 %rbx
+    set %r14 %t0
+  label 25
+    set %rdi 16
+  label 26
+    abort
+  label 27
+    store b4 %rax 1
+  label 28
+    load %t5 b2 u add %rax 4
+    set %rcx %t5
+  label 29
+    store b4 add %rax 4 zext32 %rcx
+  label 30
+    store b8 add %rax 8 %r14
+  label 31
+    load %t0 b8 u %rsp
+    set %rsp add %rsp 8
+    set %rbx %t0
+  label 32
+    load %t0 b8 u %rsp
+    set %rsp add %rsp 8
+    set %r14 %t0
+  label 33
+    load %t0 b8 u %rsp
+    set %rsp add %rsp 8
+    set %r15 %t0
+  label 34
+    load %ra b8 u %rsp
+    ret
+  label 35
+    set %t0 and zext32 %rax zext32 %rax
+    set %zf ult %t0 1
+  label 36
+    if cmp ne %zf 0 9
+  label 37
+    set %rbx %rsi
+  label 38
+    abort
+  label 39
+    set %rsi %rbx
+  label 40
+    goto 9
+  label 41
+    set %t0 and zext32 %rax zext32 %rax
+    set %zf ult %t0 1
+  label 42
+    if cmp ne %zf 0 15
+  label 43
+    set %rdi %rsi
+  label 44
+    abort
+  label 45
+    goto 15
+    abort
+
+fn l_rtAshr64 0x1010230 0 36
+  label 0
+    set %rcx %rsi
+  label 1
+    set %rax %rdi
+  label 2
+    set %t1 and %rcx 63
+    set %t0 lshr %rdi %t1
+    set %rdi %t0
+  label 3
+    set %t0 ashr %rax 63
+    set %rax %t0
+  label 4
+    set %t0 and zext8 %rcx 63
+    set %rcx or and %rcx not 255 %t0
+  label 5
+    set %t0 zext8 not zext8 %rcx
+    set %rcx or and %rcx not 255 %t0
+  label 6
+    set %t1 and %rcx 63
+    set %t0 shl %rax %t1
+    set %rax %t0
+  label 7
+    set %t0 add %rax %rax
+    set %rax %t0
+  label 8
+    set %t0 or %rax %rdi
+    set %cf 0
+    set %ovf 0
+    set %zf ult %t0 1
+    set %sf and lshr %t0 63 1
+    set %pf %t0
+    set %rax %t0
+  label 9
+    load %ra b8 u %rsp
+    ret
+    abort
+
+fn l_rtAshr64___boxed 0x1010250 0 134
+  label 0
+    set %t0 %r14
+    set %rsp sub %rsp 8
+    store b8 %rsp %t0
+  label 1
+    set %t0 %rbx
+    set %rsp sub %rsp 8
+    store b8 %rsp %t0
+  label 2
+    set %t0 %rax
+    set %rsp sub %rsp 8
+    store b8 %rsp %t0
+  label 3
+    load %t5 b8 u add %rdi 8
+    set %rbx %t5
+  label 4
+    load %t5 b4 u %rdi
+    set %rax %t5
+  label 5
+    set %t0 zext32 sub zext32 %rax 2
+    set %ovf and lshr and xor zext32 %rax 2 xor zext32 %rax %t0 31 1
+    set %sf and lshr %t0 31 1
+  label 6
+    set %t0 xor %sf %ovf
+    if cmp ne %t0 0 33
+  label 7
+    set %t0 zext32 sub zext32 %rax 1
+    set %rax %t0
+  label 8
+    store b4 %rdi zext32 %rax
+  label 9
+    load %t5 b8 u add %rsi 8
+    set %rcx %t5
+  label 10
+    load %t5 b4 u %rsi
+    set %rax %t5
+  label 11
+    set %t0 zext32 sub zext32 %rax 2
+    set %ovf and lshr and xor zext32 %rax 2 xor zext32 %rax %t0 31 1
+    set %sf and lshr %t0 31 1
+  label 12
+    set %t0 xor %sf %ovf
+    if cmp ne %t0 0 39
+  label 13
+    set %t0 zext32 sub zext32 %rax 1
+    set %rax %t0
+  label 14
+    store b4 %rsi zext32 %rax
+  label 15
+    set %r14 %rbx
+  label 16
+    set %t1 and %rcx 63
+    set %t0 lshr %rbx %t1
+    set %rbx %t0
+  label 17
+    set %t0 ashr %r14 63
+    set %r14 %t0
+  label 18
+    set %t0 and zext8 %rcx 63
+    set %rcx or and %rcx not 255 %t0
+  label 19
+    set %t0 zext8 not zext8 %rcx
+    set %rcx or and %rcx not 255 %t0
+  label 20
+    set %t1 and %rcx 63
+    set %t0 shl %r14 %t1
+    set %r14 %t0
+  label 21
+    set %t0 add %r14 %r14
+    set %r14 %t0
+  label 22
+    set %t0 or %r14 %rbx
+    set %r14 %t0
+  label 23
+    set %rdi 16
+  label 24
+    abort
+  label 25
+    store b4 %rax 1
+  label 26
+    load %t5 b2 u add %rax 4
+    set %rcx %t5
+  label 27
+    store b4 add %rax 4 zext32 %rcx
+  label 28
+    store b8 add %rax 8 %r14
+  label 29
+    set %t0 add %rsp 8
+    set %cf ult %t0 %rsp
+    set %ovf and lshr and xor %rsp %t0 xor 8 %t0 63 1
+    set %zf ult %t0 1
+    set %sf and lshr %t0 63 1
+    set %pf %t0
+    set %rsp %t0
+  label 30
+    load %t0 b8 u %rsp
+    set %rsp add %rsp 8
+    set %rbx %t0
+  label 31
+    load %t0 b8 u %rsp
+    set %rsp add %rsp 8
+    set %r14 %t0
+  label 32
+    load %ra b8 u %rsp
+    ret
+  label 33
+    set %t0 and zext32 %rax zext32 %rax
+    set %zf ult %t0 1
+  label 34
+    if cmp ne %zf 0 9
+  label 35
+    set %r14 %rsi
+  label 36
+    abort
+  label 37
+    set %rsi %r14
+  label 38
+    goto 9
+  label 39
+    set %t0 and zext32 %rax zext32 %rax
+    set %zf ult %t0 1
+  label 40
+    if cmp ne %zf 0 15
+  label 41
+    set %rdi %rsi
+  label 42
+    set %r14 %rcx
+  label 43
+    abort
+  label 44
+    set %rcx %r14
+  label 45
+    goto 15
+    abort
+
+fn l_RoundTripX64_mask__u64__O3__p3_feAddMaskO3P3 0x10102e0 0 397
+  label 0
+    set %t0 %rbp
+    set %rsp sub %rsp 8
+    store b8 %rsp %t0
+  label 1
+    set %t0 %r15
+    set %rsp sub %rsp 8
+    store b8 %rsp %t0
+  label 2
+    set %t0 %r14
+    set %rsp sub %rsp 8
+    store b8 %rsp %t0
+  label 3
+    set %t0 %r13
+    set %rsp sub %rsp 8
+    store b8 %rsp %t0
+  label 4
+    set %t0 %r12
+    set %rsp sub %rsp 8
+    store b8 %rsp %t0
+  label 5
+    set %t0 %rbx
+    set %rsp sub %rsp 8
+    store b8 %rsp %t0
+  label 6
+    set %t0 sub %rsp 24
+    set %rsp %t0
+  label 7
+    set %rax %rsi
+  label 8
+    load %t5 b8 u add %rdi 8
+    set %rbp %t5
+  label 9
+    load %t5 b8 u add %rdi 16
+    set %r13 %t5
+  label 10
+    load %t5 b8 u add %rdi 24
+    set %r11 %t5
+  label 11
+    load %t5 b8 u add %rdi 32
+    set %r10 %t5
+  label 12
+    load %t5 b8 u add %rsi 8
+    set %r12 %t5
+  label 13
+    load %t5 b8 u add %rsi 16
+    set %r15 %t5
+  label 14
+    load %t5 b8 u add %rsi 24
+    set %r14 %t5
+  label 15
+    load %t5 b8 u add %rsi 32
+    set %rbx %t5
+  label 16
+    load %t5 b4 u %rsi
+    set %rcx %t5
+  label 17
+    set %t0 zext32 sub zext32 %rcx 1
+    set %ovf and lshr and xor zext32 %rcx 1 xor zext32 %rcx %t0 31 1
+    set %zf ult %t0 1
+    set %sf and lshr %t0 31 1
+  label 18
+    if cmp ne %zf 0 31
+  label 19
+    store b8 add %rsp 16 %r10
+  label 20
+    store b8 add %rsp 8 %r11
+  label 21
+    set %t0 or %zf xor %sf %ovf
+    if cmp ne %t0 0 132
+  label 22
+    set %t0 zext32 sub zext32 %rcx 1
+    set %rcx %t0
+  label 23
+    store b4 %rax zext32 %rcx
+  label 24
+    set %rdi 40
+  label 25
+    abort
+  label 26
+    store b4 %rax 1
+  label 27
+    load %t5 b2 u add %rax 4
+    set %rcx %t5
+  label 28
+    store b4 add %rax 4 zext32 %rcx
+  label 29
+    load %t5 b8 u add %rsp 16
+    set %r10 %t5
+  label 30
+    load %t5 b8 u add %rsp 8
+    set %r11 %t5
+  label 31
+    set %rdx add %r12 %rbp
+  label 32
+    set %rcx %rbx
+  label 33
+    set %t0 or %rcx %r10
+    set %rcx %t0
+  label 34
+    set %rsi %r14
+  label 35
+    set %t0 or %rsi %r11
+    set %rsi %t0
+  label 36
+    set %rdi %r15
+  label 37
+    set %t0 or %rdi %r13
+    set %rdi %t0
+  label 38
+    set %r8 %r12
+  label 39
+    set %t0 or %r8 %rbp
+    set %r8 %t0
+  label 40
+    set %r9 %rdx
+  label 41
+    set %t0 not %r9
+    set %r9 %t0
+  label 42
+    set %t0 and %r9 %r8
+    set %r9 %t0
+  label 43
+    set %t0 and %r12 %rbp
+    set %r12 %t0
+  label 44
+    set %t0 or %r12 %r9
+    set %r12 %t0
+  label 45
+    set %t0 lshr %r12 63
+    set %r12 %t0
+  label 46
+    set %t0 add %r12 %r15
+    set %r12 %t0
+  label 47
+    set %t0 add %r12 %r13
+    set %r12 %t0
+  label 48
+    set %r8 %r12
+  label 49
+    set %t0 not %r8
+    set %r8 %t0
+  label 50
+    set %t0 and %r8 %rdi
+    set %r8 %t0
+  label 51
+    set %t0 and %r15 %r13
+    set %r15 %t0
+  label 52
+    set %t0 or %r15 %r8
+    set %r15 %t0
+  label 53
+    set %t0 lshr %r15 63
+    set %r15 %t0
+  label 54
+    set %t0 add %r15 %r14
+    set %r15 %t0
+  label 55
+    set %t0 add %r15 %r11
+    set %r15 %t0
+  label 56
+    set %rdi %r15
+  label 57
+    set %t0 not %rdi
+    set %rdi %t0
+  label 58
+    set %t0 and %rdi %rsi
+    set %rdi %t0
+  label 59
+    set %t0 and %r14 %r11
+    set %r14 %t0
+  label 60
+    set %t0 or %r14 %rdi
+    set %r14 %t0
+  label 61
+    set %t0 lshr %r14 63
+    set %r14 %t0
+  label 62
+    set %t0 add %r14 %rbx
+    set %r14 %t0
+  label 63
+    set %t0 add %r14 %r10
+    set %r14 %t0
+  label 64
+    set %rsi %r14
+  label 65
+    set %t0 not %rsi
+    set %rsi %t0
+  label 66
+    set %t0 and %rsi %rcx
+    set %rsi %t0
+  label 67
+    set %t0 and %rbx %r10
+    set %rbx %t0
+  label 68
+    set %t0 or %rbx %rsi
+    set %rbx %t0
+  label 69
+    set %t0 ashr %rbx 63
+    set %rbx %t0
+  label 70
+    set %rsi 0x1000003d1
+  label 71
+    set %t0 and %rbx %rsi
+    set %rbx %t0
+  label 72
+    set %t0 add %rbx %rdx
+    set %rbx %t0
+  label 73
+    set %t0 add %rsi %rbx
+    set %rsi %t0
+  label 74
+    set %rcx %rbx
+  label 75
+    set %t0 not %rcx
+    set %rcx %t0
+  label 76
+    set %t0 and %rcx %rdx
+    set %rcx %t0
+  label 77
+    set %t0 lshr %rcx 63
+    set %rcx %t0
+  label 78
+    set %t0 add %rcx %r12
+    set %rcx %t0
+  label 79
+    set %rdx %rcx
+  label 80
+    set %t0 not %rdx
+    set %rdx %t0
+  label 81
+    set %t0 and %rdx %r12
+    set %rdx %t0
+  label 82
+    set %t0 lshr %rdx 63
+    set %rdx %t0
+  label 83
+    set %t0 add %rdx %r15
+    set %rdx %t0
+  label 84
+    set %rdi %rdx
+  label 85
+    set %t0 not %rdi
+    set %rdi %t0
+  label 86
+    set %t0 and %rdi %r15
+    set %rdi %t0
+  label 87
+    set %t0 lshr %rdi 63
+    set %rdi %t0
+  label 88
+    set %t0 add %rdi %r14
+    set %rdi %t0
+  label 89
+    set %r8 0xfffffffefffffc2e
+  label 90
+    set %t0 sub %r8 %rbx
+    set %r8 %t0
+  label 91
+    set %t0 and %r8 %rbx
+    set %r8 %t0
+  label 92
+    set %t0 lshr %r8 63
+    set %r8 %t0
+  label 93
+    set %t0 add %r8 %rcx
+    set %r8 %t0
+  label 94
+    set %r9 %r8
+  label 95
+    set %t0 not %r9
+    set %r9 %t0
+  label 96
+    set %t0 and %r9 %rcx
+    set %r9 %t0
+  label 97
+    set %t0 lshr %r9 63
+    set %r9 %t0
+  label 98
+    set %t0 add %r9 %rdx
+    set %r9 %t0
+  label 99
+    set %r10 %r9
+  label 100
+    set %t0 not %r10
+    set %r10 %t0
+  label 101
+    set %t0 and %r10 %rdx
+    set %r10 %t0
+  label 102
+    set %t0 lshr %r10 63
+    set %r10 %t0
+  label 103
+    set %t0 add %r10 %rdi
+    set %r10 %t0
+  label 104
+    set %r11 %rdi
+  label 105
+    set %t0 not %r11
+    set %r11 %t0
+  label 106
+    set %t0 or %r11 %r10
+    set %r11 %t0
+  label 107
+    set %t0 ashr %r11 63
+    set %r11 %t0
+  label 108
+    set %t0 xor %rbx %rsi
+    set %rbx %t0
+  label 109
+    set %t0 and %rbx %r11
+    set %rbx %t0
+  label 110
+    set %t0 xor %rbx %rsi
+    set %rbx %t0
+  label 111
+    set %t0 xor %rcx %r8
+    set %rcx %t0
+  label 112
+    set %t0 and %rcx %r11
+    set %rcx %t0
+  label 113
+    set %t0 xor %rcx %r8
+    set %rcx %t0
+  label 114
+    set %t0 xor %rdx %r9
+    set %rdx %t0
+  label 115
+    set %t0 and %rdx %r11
+    set %rdx %t0
+  label 116
+    set %t0 xor %rdx %r9
+    set %rdx %t0
+  label 117
+    set %t0 xor %rdi %r10
+    set %rdi %t0
+  label 118
+    set %t0 and %rdi %r11
+    set %rdi %t0
+  label 119
+    set %t0 xor %rdi %r10
+    set %rdi %t0
+  label 120
+    store b8 add %rax 8 %rbx
+  label 121
+    store b8 add %rax 16 %rcx
+  label 122
+    store b8 add %rax 24 %rdx
+  label 123
+    store b8 add %rax 32 %rdi
+  label 124
+    set %t0 add %rsp 24
+    set %cf ult %t0 %rsp
+    set %ovf and lshr and xor %rsp %t0 xor 24 %t0 63 1
+    set %zf ult %t0 1
+    set %sf and lshr %t0 63 1
+    set %pf %t0
+    set %rsp %t0
+  label 125
+    load %t0 b8 u %rsp
+    set %rsp add %rsp 8
+    set %rbx %t0
+  label 126
+    load %t0 b8 u %rsp
+    set %rsp add %rsp 8
+    set %r12 %t0
+  label 127
+    load %t0 b8 u %rsp
+    set %rsp add %rsp 8
+    set %r13 %t0
+  label 128
+    load %t0 b8 u %rsp
+    set %rsp add %rsp 8
+    set %r14 %t0
+  label 129
+    load %t0 b8 u %rsp
+    set %rsp add %rsp 8
+    set %r15 %t0
+  label 130
+    load %t0 b8 u %rsp
+    set %rsp add %rsp 8
+    set %rbp %t0
+  label 131
+    load %ra b8 u %rsp
+    ret
+  label 132
+    set %t0 and zext32 %rcx zext32 %rcx
+    set %zf ult %t0 1
+  label 133
+    if cmp ne %zf 0 24
+  label 134
+    set %rdi %rax
+  label 135
+    abort
+  label 136
+    goto 24
+    abort
+
+fn l_RoundTripX64_mask__u64__O3__p3_feAddMaskO3P3___boxed 0x10104b0 0 63
+  label 0
+    set %t0 %rbx
+    set %rsp sub %rsp 8
+    store b8 %rsp %t0
+  label 1
+    set %rbx %rdi
+  label 2
+    set %rsp sub %rsp 8
+    store b8 %rsp 0x10104b9
+    call 0x10104b9 fn 9
+    set %rsp add %rsp 8
+  label 3
+    load %t5 b4 u %rbx
+    set %rcx %t5
+  label 4
+    set %t0 zext32 sub zext32 %rcx 2
+    set %cf ult zext32 %rcx 2
+    set %ovf and lshr and xor zext32 %rcx 2 xor zext32 %rcx %t0 31 1
+    set %sf and lshr %t0 31 1
+  label 5
+    set %t0 xor %sf %ovf
+    if cmp ne %t0 0 10
+  label 6
+    set %t0 zext32 sub zext32 %rcx 1
+    set %ovf ult xor zext32 %rcx 0x80000000 1
+    set %zf ult %t0 1
+    set %sf and lshr %t0 31 1
+    set %pf %t0
+    set %rcx %t0
+  label 7
+    store b4 %rbx zext32 %rcx
+  label 8
+    load %t0 b8 u %rsp
+    set %rsp add %rsp 8
+    set %rbx %t0
+  label 9
+    load %ra b8 u %rsp
+    ret
+  label 10
+    set %t0 and zext32 %rcx zext32 %rcx
+    set %cf 0
+    set %ovf 0
+    set %zf ult %t0 1
+    set %sf and lshr %t0 31 1
+    set %pf %t0
+  label 11
+    if cmp ne %zf 0 16
+  label 12
+    set %rdi %rbx
+  label 13
+    set %rbx %rax
+  label 14
+    abort
+  label 15
+    set %rax %rbx
+  label 16
+    load %t0 b8 u %rsp
+    set %rsp add %rsp 8
+    set %rbx %t0
+  label 17
+    load %ra b8 u %rsp
+    ret
+    abort
+
+fn l_RoundTripX64_mask__u64__O3__p3_feSubMaskO3P3 0x10104e0 0 300
+  label 0
+    set %t0 %rbp
+    set %rsp sub %rsp 8
+    store b8 %rsp %t0
+  label 1
+    set %t0 %r15
+    set %rsp sub %rsp 8
+    store b8 %rsp %t0
+  label 2
+    set %t0 %r14
+    set %rsp sub %rsp 8
+    store b8 %rsp %t0
+  label 3
+    set %t0 %r13
+    set %rsp sub %rsp 8
+    store b8 %rsp %t0
+  label 4
+    set %t0 %r12
+    set %rsp sub %rsp 8
+    store b8 %rsp %t0
+  label 5
+    set %t0 %rbx
+    set %rsp sub %rsp 8
+    store b8 %rsp %t0
+  label 6
+    set %t0 sub %rsp 24
+    set %rsp %t0
+  label 7
+    set %rax %rsi
+  label 8
+    load %t5 b8 u add %rdi 8
+    set %r14 %t5
+  label 9
+    load %t5 b8 u add %rdi 16
+    set %r13 %t5
+  label 10
+    load %t5 b8 u add %rdi 24
+    set %r15 %t5
+  label 11
+    load %t5 b8 u add %rdi 32
+    set %rbx %t5
+  label 12
+    load %t5 b8 u add %rsi 8
+    set %r12 %t5
+  label 13
+    load %t5 b8 u add %rsi 16
+    set %rbp %t5
+  label 14
+    load %t5 b8 u add %rsi 24
+    set %r8 %t5
+  label 15
+    load %t5 b8 u add %rsi 32
+    set %r9 %t5
+  label 16
+    load %t5 b4 u %rsi
+    set %rcx %t5
+  label 17
+    set %t0 zext32 sub zext32 %rcx 1
+    set %ovf and lshr and xor zext32 %rcx 1 xor zext32 %rcx %t0 31 1
+    set %zf ult %t0 1
+    set %sf and lshr %t0 31 1
+  label 18
+    if cmp ne %zf 0 31
+  label 19
+    store b8 add %rsp 16 %r9
+  label 20
+    store b8 add %rsp 8 %r8
+  label 21
+    set %t0 or %zf xor %sf %ovf
+    if cmp ne %t0 0 97
+  label 22
+    set %t0 zext32 sub zext32 %rcx 1
+    set %rcx %t0
+  label 23
+    store b4 %rax zext32 %rcx
+  label 24
+    set %rdi 40
+  label 25
+    abort
+  label 26
+    store b4 %rax 1
+  label 27
+    load %t5 b2 u add %rax 4
+    set %rcx %t5
+  label 28
+    store b4 add %rax 4 zext32 %rcx
+  label 29
+    load %t5 b8 u add %rsp 16
+    set %r9 %t5
+  label 30
+    load %t5 b8 u add %rsp 8
+    set %r8 %t5
+  label 31
+    set %rcx %r14
+  label 32
+    set %t0 sub %rcx %r12
+    set %rcx %t0
+  label 33
+    set %t0 not %r14
+    set %r14 %t0
+  label 34
+    set %rdx %r12
+  label 35
+    set %t0 or %rdx %r14
+    set %rdx %t0
+  label 36
+    set %t0 and %rdx %rcx
+    set %rdx %t0
+  label 37
+    set %t0 and %r14 %r12
+    set %r14 %t0
+  label 38
+    set %t0 or %r14 %rdx
+    set %r14 %t0
+  label 39
+    set %t0 ashr %r14 63
+    set %r14 %t0
+  label 40
+    set %rdx %r13
+  label 41
+    set %t0 sub %rdx %rbp
+    set %rdx %t0
+  label 42
+    set %t0 add %rdx %r14
+    set %rdx %t0
+  label 43
+    set %t0 not %r13
+    set %r13 %t0
+  label 44
+    set %rsi %rbp
+  label 45
+    set %t0 or %rsi %r13
+    set %rsi %t0
+  label 46
+    set %t0 and %rsi %rdx
+    set %rsi %t0
+  label 47
+    set %t0 and %r13 %rbp
+    set %r13 %t0
+  label 48
+    set %t0 or %r13 %rsi
+    set %r13 %t0
+  label 49
+    set %t0 ashr %r13 63
+    set %r13 %t0
+  label 50
+    set %rsi %r15
+  label 51
+    set %t0 sub %rsi %r8
+    set %rsi %t0
+  label 52
+    set %t0 add %rsi %r13
+    set %rsi %t0
+  label 53
+    set %t0 not %r15
+    set %r15 %t0
+  label 54
+    set %rdi %r8
+  label 55
+    set %t0 or %rdi %r15
+    set %rdi %t0
+  label 56
+    set %t0 and %rdi %rsi
+    set %rdi %t0
+  label 57
+    set %t0 and %r15 %r8
+    set %r15 %t0
+  label 58
+    set %t0 or %r15 %rdi
+    set %r15 %t0
+  label 59
+    set %t0 ashr %r15 63
+    set %r15 %t0
+  label 60
+    set %rdi %rbx
+  label 61
+    set %t0 sub %rdi %r9
+    set %rdi %t0
+  label 62
+    set %t0 add %rdi %r15
+    set %rdi %t0
+  label 63
+    set %t0 not %rbx
+    set %rbx %t0
+  label 64
+    set %r8 %r9
+  label 65
+    set %t0 or %r8 %rbx
+    set %r8 %t0
+  label 66
+    set %t0 and %r8 %rdi
+    set %r8 %t0
+  label 67
+    set %t0 and %rbx %r9
+    set %rbx %t0
+  label 68
+    set %t0 or %rbx %r8
+    set %rbx %t0
+  label 69
+    set %t0 ashr %rbx 63
+    set %rbx %t0
+  label 70
+    set %r8 0xfffffffefffffc2f
+  label 71
+    set %t0 and %r8 %rbx
+    set %r8 %t0
+  label 72
+    set %t0 add %r8 %rcx
+    set %r8 %t0
+  label 73
+    set %t0 not %rcx
+    set %rcx %t0
+  label 74
+    set %t0 and %rcx %r8
+    set %rcx %t0
+  label 75
+    set %t0 ashr %rcx 63
+    set %rcx %t0
+  label 76
+    set %t0 add %rcx %rdx
+    set %rcx %t0
+  label 77
+    set %t0 not %rdx
+    set %rdx %t0
+  label 78
+    set %t0 and %rdx %rcx
+    set %rdx %t0
+  label 79
+    set %t0 ashr %rdx 63
+    set %rdx %t0
+  label 80
+    set %t0 add %rdx %rsi
+    set %rdx %t0
+  label 81
+    set %t0 not %rsi
+    set %rsi %t0
+  label 82
+    set %t0 and %rsi %rdx
+    set %rsi %t0
+  label 83
+    set %t0 ashr %rsi 63
+    set %rsi %t0
+  label 84
+    set %t0 add %rsi %rdi
+    set %rsi %t0
+  label 85
+    store b8 add %rax 8 %r8
+  label 86
+    store b8 add %rax 16 %rcx
+  label 87
+    store b8 add %rax 24 %rdx
+  label 88
+    store b8 add %rax 32 %rsi
+  label 89
+    set %t0 add %rsp 24
+    set %cf ult %t0 %rsp
+    set %ovf and lshr and xor %rsp %t0 xor 24 %t0 63 1
+    set %zf ult %t0 1
+    set %sf and lshr %t0 63 1
+    set %pf %t0
+    set %rsp %t0
+  label 90
+    load %t0 b8 u %rsp
+    set %rsp add %rsp 8
+    set %rbx %t0
+  label 91
+    load %t0 b8 u %rsp
+    set %rsp add %rsp 8
+    set %r12 %t0
+  label 92
+    load %t0 b8 u %rsp
+    set %rsp add %rsp 8
+    set %r13 %t0
+  label 93
+    load %t0 b8 u %rsp
+    set %rsp add %rsp 8
+    set %r14 %t0
+  label 94
+    load %t0 b8 u %rsp
+    set %rsp add %rsp 8
+    set %r15 %t0
+  label 95
+    load %t0 b8 u %rsp
+    set %rsp add %rsp 8
+    set %rbp %t0
+  label 96
+    load %ra b8 u %rsp
+    ret
+  label 97
+    set %t0 and zext32 %rcx zext32 %rcx
+    set %zf ult %t0 1
+  label 98
+    if cmp ne %zf 0 24
+  label 99
+    set %rdi %rax
+  label 100
+    abort
+  label 101
+    goto 24
+    abort
+
+fn l_RoundTripX64_mask__u64__O3__p3_feSubMaskO3P3___boxed 0x1010640 0 63
+  label 0
+    set %t0 %rbx
+    set %rsp sub %rsp 8
+    store b8 %rsp %t0
+  label 1
+    set %rbx %rdi
+  label 2
+    set %rsp sub %rsp 8
+    store b8 %rsp 0x1010649
+    call 0x1010649 fn 11
+    set %rsp add %rsp 8
+  label 3
+    load %t5 b4 u %rbx
+    set %rcx %t5
+  label 4
+    set %t0 zext32 sub zext32 %rcx 2
+    set %cf ult zext32 %rcx 2
+    set %ovf and lshr and xor zext32 %rcx 2 xor zext32 %rcx %t0 31 1
+    set %sf and lshr %t0 31 1
+  label 5
+    set %t0 xor %sf %ovf
+    if cmp ne %t0 0 10
+  label 6
+    set %t0 zext32 sub zext32 %rcx 1
+    set %ovf ult xor zext32 %rcx 0x80000000 1
+    set %zf ult %t0 1
+    set %sf and lshr %t0 31 1
+    set %pf %t0
+    set %rcx %t0
+  label 7
+    store b4 %rbx zext32 %rcx
+  label 8
+    load %t0 b8 u %rsp
+    set %rsp add %rsp 8
+    set %rbx %t0
+  label 9
+    load %ra b8 u %rsp
+    ret
+  label 10
+    set %t0 and zext32 %rcx zext32 %rcx
+    set %cf 0
+    set %ovf 0
+    set %zf ult %t0 1
+    set %sf and lshr %t0 31 1
+    set %pf %t0
+  label 11
+    if cmp ne %zf 0 16
+  label 12
+    set %rdi %rbx
+  label 13
+    set %rbx %rax
+  label 14
+    abort
+  label 15
+    set %rax %rbx
+  label 16
+    load %t0 b8 u %rsp
+    set %rsp add %rsp 8
+    set %rbx %t0
+  label 17
+    load %ra b8 u %rsp
+    ret
+    abort
+
+fn l_RoundTripX64_mask__u64__O3__p3_feChooseMaskO3P3 0x1010670 0 195
+  label 0
+    set %t0 %rbp
+    set %rsp sub %rsp 8
+    store b8 %rsp %t0
+  label 1
+    set %t0 %r15
+    set %rsp sub %rsp 8
+    store b8 %rsp %t0
+  label 2
+    set %t0 %r14
+    set %rsp sub %rsp 8
+    store b8 %rsp %t0
+  label 3
+    set %t0 %r13
+    set %rsp sub %rsp 8
+    store b8 %rsp %t0
+  label 4
+    set %t0 %r12
+    set %rsp sub %rsp 8
+    store b8 %rsp %t0
+  label 5
+    set %t0 %rbx
+    set %rsp sub %rsp 8
+    store b8 %rsp %t0
+  label 6
+    set %t0 sub %rsp 24
+    set %rsp %t0
+  label 7
+    set %rax %rdx
+  label 8
+    set %rbx %rdi
+  label 9
+    load %t5 b8 u add %rsi 8
+    set %r14 %t5
+  label 10
+    load %t5 b8 u add %rsi 16
+    set %r15 %t5
+  label 11
+    load %t5 b8 u add %rsi 24
+    set %r12 %t5
+  label 12
+    load %t5 b8 u add %rsi 32
+    set %r13 %t5
+  label 13
+    load %t5 b8 u add %rdx 8
+    set %rbp %t5
+  label 14
+    load %t5 b8 u add %rdx 16
+    set %rdi %t5
+  label 15
+    load %t5 b8 u add %rdx 24
+    set %rsi %t5
+  label 16
+    load %t5 b8 u add %rdx 32
+    set %rdx %t5
+  label 17
+    load %t5 b4 u %rax
+    set %rcx %t5
+  label 18
+    set %t0 zext32 sub zext32 %rcx 1
+    set %ovf and lshr and xor zext32 %rcx 1 xor zext32 %rcx %t0 31 1
+    set %zf ult %t0 1
+    set %sf and lshr %t0 31 1
+  label 19
+    if cmp ne %zf 0 34
+  label 20
+    store b8 add %rsp 16 %rdx
+  label 21
+    store b8 add %rsp 8 %rsi
+  label 22
+    store b8 %rsp %rdi
+  label 23
+    set %t0 or %zf xor %sf %ovf
+    if cmp ne %t0 0 60
+  label 24
+    set %t0 zext32 sub zext32 %rcx 1
+    set %rcx %t0
+  label 25
+    store b4 %rax zext32 %rcx
+  label 26
+    set %rdi 40
+  label 27
+    abort
+  label 28
+    store b4 %rax 1
+  label 29
+    load %t5 b2 u add %rax 4
+    set %rcx %t5
+  label 30
+    store b4 add %rax 4 zext32 %rcx
+  label 31
+    load %t5 b8 u add %rsp 16
+    set %rdx %t5
+  label 32
+    load %t5 b8 u add %rsp 8
+    set %rsi %t5
+  label 33
+    load %t5 b8 u %rsp
+    set %rdi %t5
+  label 34
+    set %rcx %rbx
+  label 35
+    set %t0 not %rcx
+    set %rcx %t0
+  label 36
+    set %t0 and %rbp %rcx
+    set %rbp %t0
+  label 37
+    set %t0 and %r14 %rbx
+    set %r14 %t0
+  label 38
+    set %t0 or %r14 %rbp
+    set %r14 %t0
+  label 39
+    set %t0 and %rdi %rcx
+    set %rdi %t0
+  label 40
+    set %t0 and %r15 %rbx
+    set %r15 %t0
+  label 41
+    set %t0 or %r15 %rdi
+    set %r15 %t0
+  label 42
+    set %t0 and %rsi %rcx
+    set %rsi %t0
+  label 43
+    set %t0 and %r12 %rbx
+    set %r12 %t0
+  label 44
+    set %t0 or %r12 %rsi
+    set %r12 %t0
+  label 45
+    set %t0 and %rdx %rcx
+    set %rdx %t0
+  label 46
+    set %t0 and %r13 %rbx
+    set %r13 %t0
+  label 47
+    set %t0 or %r13 %rdx
+    set %r13 %t0
+  label 48
+    store b8 add %rax 8 %r14
+  label 49
+    store b8 add %rax 16 %r15
+  label 50
+    store b8 add %rax 24 %r12
+  label 51
+    store b8 add %rax 32 %r13
+  label 52
+    set %t0 add %rsp 24
+    set %cf ult %t0 %rsp
+    set %ovf and lshr and xor %rsp %t0 xor 24 %t0 63 1
+    set %zf ult %t0 1
+    set %sf and lshr %t0 63 1
+    set %pf %t0
+    set %rsp %t0
+  label 53
+    load %t0 b8 u %rsp
+    set %rsp add %rsp 8
+    set %rbx %t0
+  label 54
+    load %t0 b8 u %rsp
+    set %rsp add %rsp 8
+    set %r12 %t0
+  label 55
+    load %t0 b8 u %rsp
+    set %rsp add %rsp 8
+    set %r13 %t0
+  label 56
+    load %t0 b8 u %rsp
+    set %rsp add %rsp 8
+    set %r14 %t0
+  label 57
+    load %t0 b8 u %rsp
+    set %rsp add %rsp 8
+    set %r15 %t0
+  label 58
+    load %t0 b8 u %rsp
+    set %rsp add %rsp 8
+    set %rbp %t0
+  label 59
+    load %ra b8 u %rsp
+    ret
+  label 60
+    set %t0 and zext32 %rcx zext32 %rcx
+    set %zf ult %t0 1
+  label 61
+    if cmp ne %zf 0 26
+  label 62
+    set %rdi %rax
+  label 63
+    abort
+  label 64
+    goto 26
+    abort
+
+fn l_RoundTripX64_mask__u64__O3__p3_feChooseMaskO3P3___boxed 0x1010740 0 263
+  label 0
+    set %t0 %rbp
+    set %rsp sub %rsp 8
+    store b8 %rsp %t0
+  label 1
+    set %t0 %r15
+    set %rsp sub %rsp 8
+    store b8 %rsp %t0
+  label 2
+    set %t0 %r14
+    set %rsp sub %rsp 8
+    store b8 %rsp %t0
+  label 3
+    set %t0 %r13
+    set %rsp sub %rsp 8
+    store b8 %rsp %t0
+  label 4
+    set %t0 %r12
+    set %rsp sub %rsp 8
+    store b8 %rsp %t0
+  label 5
+    set %t0 %rbx
+    set %rsp sub %rsp 8
+    store b8 %rsp %t0
+  label 6
+    set %t0 sub %rsp 40
+    set %rsp %t0
+  label 7
+    set %rax %rdx
+  label 8
+    load %t5 b8 u add %rdi 8
+    set %r14 %t5
+  label 9
+    load %t5 b4 u %rdi
+    set %rcx %t5
+  label 10
+    set %t0 zext32 sub zext32 %rcx 2
+    set %ovf and lshr and xor zext32 %rcx 2 xor zext32 %rcx %t0 31 1
+    set %sf and lshr %t0 31 1
+  label 11
+    set %t0 xor %sf %ovf
+    if cmp ne %t0 0 72
+  label 12
+    set %t0 zext32 sub zext32 %rcx 1
+    set %rcx %t0
+  label 13
+    store b4 %rdi zext32 %rcx
+  label 14
+    load %t5 b8 u add %rsi 8
+    set %r15 %t5
+  label 15
+    load %t5 b8 u add %rsi 16
+    set %r12 %t5
+  label 16
+    load %t5 b8 u add %rsi 24
+    set %r13 %t5
+  label 17
+    load %t5 b8 u add %rsi 32
+    set %rbp %t5
+  label 18
+    load %t5 b8 u add %rax 8
+    set %rbx %t5
+  label 19
+    load %t5 b8 u add %rax 16
+    set %r8 %t5
+  label 20
+    load %t5 b8 u add %rax 24
+    set %rdi %t5
+  label 21
+    load %t5 b8 u add %rax 32
+    set %rdx %t5
+  label 22
+    load %t5 b4 u %rax
+    set %rcx %t5
+  label 23
+    set %t0 zext32 sub zext32 %rcx 1
+    set %ovf and lshr and xor zext32 %rcx 1 xor zext32 %rcx %t0 31 1
+    set %zf ult %t0 1
+    set %sf and lshr %t0 31 1
+  label 24
+    if cmp ne %zf 0 41
+  label 25
+    store b8 add %rsp 32 %rsi
+  label 26
+    store b8 add %rsp 24 %rdx
+  label 27
+    store b8 add %rsp 16 %rdi
+  label 28
+    store b8 add %rsp 8 %r8
+  label 29
+    set %t0 or %zf xor %sf %ovf
+    if cmp ne %t0 0 87
+  label 30
+    set %t0 zext32 sub zext32 %rcx 1
+    set %rcx %t0
+  label 31
+    store b4 %rax zext32 %rcx
+  label 32
+    set %rdi 40
+  label 33
+    abort
+  label 34
+    store b4 %rax 1
+  label 35
+    load %t5 b2 u add %rax 4
+    set %rcx %t5
+  label 36
+    store b4 add %rax 4 zext32 %rcx
+  label 37
+    load %t5 b8 u add %rsp 32
+    set %rsi %t5
+  label 38
+    load %t5 b8 u add %rsp 24
+    set %rdx %t5
+  label 39
+    load %t5 b8 u add %rsp 16
+    set %rdi %t5
+  label 40
+    load %t5 b8 u add %rsp 8
+    set %r8 %t5
+  label 41
+    set %rcx %r14
+  label 42
+    set %t0 not %rcx
+    set %rcx %t0
+  label 43
+    set %t0 and %rbx %rcx
+    set %rbx %t0
+  label 44
+    set %t0 and %r15 %r14
+    set %r15 %t0
+  label 45
+    set %t0 or %r15 %rbx
+    set %r15 %t0
+  label 46
+    set %t0 and %r8 %rcx
+    set %r8 %t0
+  label 47
+    set %t0 and %r12 %r14
+    set %r12 %t0
+  label 48
+    set %t0 or %r12 %r8
+    set %r12 %t0
+  label 49
+    set %t0 and %rdi %rcx
+    set %rdi %t0
+  label 50
+    set %t0 and %r13 %r14
+    set %r13 %t0
+  label 51
+    set %t0 or %r13 %rdi
+    set %r13 %t0
+  label 52
+    set %t0 and %rdx %rcx
+    set %rdx %t0
+  label 53
+    set %t0 and %rbp %r14
+    set %rbp %t0
+  label 54
+    set %t0 or %rbp %rdx
+    set %rbp %t0
+  label 55
+    store b8 add %rax 8 %r15
+  label 56
+    store b8 add %rax 16 %r12
+  label 57
+    store b8 add %rax 24 %r13
+  label 58
+    store b8 add %rax 32 %rbp
+  label 59
+    load %t5 b4 u %rsi
+    set %rcx %t5
+  label 60
+    set %t0 zext32 sub zext32 %rcx 2
+    set %ovf and lshr and xor zext32 %rcx 2 xor zext32 %rcx %t0 31 1
+    set %sf and lshr %t0 31 1
+  label 61
+    set %t0 xor %sf %ovf
+    if cmp ne %t0 0 80
+  label 62
+    set %t0 zext32 sub zext32 %rcx 1
+    set %rcx %t0
+  label 63
+    store b4 %rsi zext32 %rcx
+  label 64
+    set %t0 add %rsp 40
+    set %cf ult %t0 %rsp
+    set %ovf and lshr and xor %rsp %t0 xor 40 %t0 63 1
+    set %zf ult %t0 1
+    set %sf and lshr %t0 63 1
+    set %pf %t0
+    set %rsp %t0
+  label 65
+    load %t0 b8 u %rsp
+    set %rsp add %rsp 8
+    set %rbx %t0
+  label 66
+    load %t0 b8 u %rsp
+    set %rsp add %rsp 8
+    set %r12 %t0
+  label 67
+    load %t0 b8 u %rsp
+    set %rsp add %rsp 8
+    set %r13 %t0
+  label 68
+    load %t0 b8 u %rsp
+    set %rsp add %rsp 8
+    set %r14 %t0
+  label 69
+    load %t0 b8 u %rsp
+    set %rsp add %rsp 8
+    set %r15 %t0
+  label 70
+    load %t0 b8 u %rsp
+    set %rsp add %rsp 8
+    set %rbp %t0
+  label 71
+    load %ra b8 u %rsp
+    ret
+  label 72
+    set %t0 and zext32 %rcx zext32 %rcx
+    set %zf ult %t0 1
+  label 73
+    if cmp ne %zf 0 14
+  label 74
+    set %rbx %rax
+  label 75
+    set %r15 %rsi
+  label 76
+    abort
+  label 77
+    set %rsi %r15
+  label 78
+    set %rax %rbx
+  label 79
+    goto 14
+  label 80
+    set %t0 and zext32 %rcx zext32 %rcx
+    set %zf ult %t0 1
+  label 81
+    if cmp ne %zf 0 64
+  label 82
+    set %rdi %rsi
+  label 83
+    set %rbx %rax
+  label 84
+    abort
+  label 85
+    set %rax %rbx
+  label 86
+    goto 64
+  label 87
+    set %t0 and zext32 %rcx zext32 %rcx
+    set %zf ult %t0 1
+  label 88
+    if cmp ne %zf 0 32
+  label 89
+    set %rdi %rax
+  label 90
+    abort
+  label 91
+    goto 32
+    abort
+
+fn l_RoundTripX64_mask__u64__O3__p3_feSameMaskO3P3 0x1010870 0 65
+  label 0
+    load %t5 b8 u add %rdi 8
+    set %rax %t5
+  label 1
+    load %t5 b8 u add %rsi 8
+    set %t0 sub %rax %t5
+    set %zf ult %t0 1
+  label 2
+    if cmp eq %zf 0 14
+  label 3
+    load %t5 b8 u add %rdi 16
+    set %rcx %t5
+  label 4
+    set %rax 0
+  label 5
+    load %t5 b8 u add %rsi 16
+    set %t0 sub %rcx %t5
+    set %cf ult %rcx %t5
+    set %ovf and lshr and xor %rcx %t5 xor %rcx %t0 63 1
+    set %zf ult %t0 1
+    set %sf and lshr %t0 63 1
+    set %pf %t0
+  label 6
+    if cmp eq %zf 0 13
+  label 7
+    load %t5 b8 u add %rsi 24
+    set %rcx %t5
+  label 8
+    load %t4 b8 u add %rdi 24
+    set %t0 sub %t4 %rcx
+    set %cf ult %t4 %rcx
+    set %ovf and lshr and xor %t4 %rcx xor %t4 %t0 63 1
+    set %zf ult %t0 1
+    set %sf and lshr %t0 63 1
+    set %pf %t0
+  label 9
+    if cmp eq %zf 0 13
+  label 10
+    load %t5 b8 u add %rsi 32
+    set %rax %t5
+  label 11
+    load %t4 b8 u add %rdi 32
+    set %t0 sub %t4 %rax
+    set %cf ult %t4 %rax
+    set %ovf and lshr and xor %t4 %rax xor %t4 %t0 63 1
+    set %zf ult %t0 1
+    set %sf and lshr %t0 63 1
+    set %pf %t0
+  label 12
+    set %rax or and %rax not 255 %zf
+  label 13
+    load %ra b8 u %rsp
+    ret
+  label 14
+    set %t0 0
+    set %cf 0
+    set %ovf 0
+    set %zf 1
+    set %sf 0
+    set %pf 0
+    set %rax 0
+  label 15
+    load %ra b8 u %rsp
+    ret
+    abort
+
+fn l_RoundTripX64_mask__u64__O3__p3_feSameMaskO3P3___boxed 0x10108a0 0 153
+  label 0
+    load %t5 b8 u add %rdi 8
+    set %rcx %t5
+  label 1
+    set %rax 1
+  label 2
+    load %t5 b8 u add %rsi 8
+    set %t0 sub %rcx %t5
+    set %zf ult %t0 1
+  label 3
+    if cmp eq %zf 0 15
+  label 4
+    load %t5 b8 u add %rdi 16
+    set %rcx %t5
+  label 5
+    load %t5 b8 u add %rsi 16
+    set %t0 sub %rcx %t5
+    set %zf ult %t0 1
+  label 6
+    if cmp eq %zf 0 15
+  label 7
+    load %t5 b8 u add %rsi 24
+    set %rcx %t5
+  label 8
+    load %t4 b8 u add %rdi 24
+    set %t0 sub %t4 %rcx
+    set %zf ult %t0 1
+  label 9
+    if cmp eq %zf 0 15
+  label 10
+    load %t5 b8 u add %rsi 32
+    set %rax %t5
+  label 11
+    set %rcx 0
+  label 12
+    load %t4 b8 u add %rdi 32
+    set %t0 sub %t4 %rax
+    set %zf ult %t0 1
+  label 13
+    set %rcx or and %rcx not 255 %zf
+  label 14
+    set %rax add shl %rcx 1 1
+  label 15
+    set %t0 %r14
+    set %rsp sub %rsp 8
+    store b8 %rsp %t0
+  label 16
+    set %t0 %rbx
+    set %rsp sub %rsp 8
+    store b8 %rsp %t0
+  label 17
+    set %t0 %rax
+    set %rsp sub %rsp 8
+    store b8 %rsp %t0
+  label 18
+    load %t5 b4 u %rsi
+    set %rcx %t5
+  label 19
+    set %t0 zext32 sub zext32 %rcx 2
+    set %ovf and lshr and xor zext32 %rcx 2 xor zext32 %rcx %t0 31 1
+    set %sf and lshr %t0 31 1
+  label 20
+    set %t0 xor %sf %ovf
+    if cmp ne %t0 0 32
+  label 21
+    set %t0 zext32 sub zext32 %rcx 1
+    set %rcx %t0
+  label 22
+    store b4 %rsi zext32 %rcx
+  label 23
+    load %t5 b4 u %rdi
+    set %rcx %t5
+  label 24
+    set %t0 zext32 sub zext32 %rcx 2
+    set %ovf and lshr and xor zext32 %rcx 2 xor zext32 %rcx %t0 31 1
+    set %sf and lshr %t0 31 1
+  label 25
+    set %t0 xor %sf %ovf
+    if cmp ne %t0 0 41
+  label 26
+    set %t0 zext32 sub zext32 %rcx 1
+    set %rcx %t0
+  label 27
+    store b4 %rdi zext32 %rcx
+  label 28
+    set %t0 add %rsp 8
+    set %cf ult %t0 %rsp
+    set %ovf and lshr and xor %rsp %t0 xor 8 %t0 63 1
+    set %zf ult %t0 1
+    set %sf and lshr %t0 63 1
+    set %pf %t0
+    set %rsp %t0
+  label 29
+    load %t0 b8 u %rsp
+    set %rsp add %rsp 8
+    set %rbx %t0
+  label 30
+    load %t0 b8 u %rsp
+    set %rsp add %rsp 8
+    set %r14 %t0
+  label 31
+    load %ra b8 u %rsp
+    ret
+  label 32
+    set %t0 and zext32 %rcx zext32 %rcx
+    set %zf ult %t0 1
+  label 33
+    if cmp ne %zf 0 23
+  label 34
+    set %rbx %rdi
+  label 35
+    set %rdi %rsi
+  label 36
+    set %r14 %rax
+  label 37
+    abort
+  label 38
+    set %rax %r14
+  label 39
+    set %rdi %rbx
+  label 40
+    goto 23
+  label 41
+    set %t0 and zext32 %rcx zext32 %rcx
+    set %zf ult %t0 1
+  label 42
+    if cmp ne %zf 0 28
+  label 43
+    set %rbx %rax
+  label 44
+    abort
+  label 45
+    set %rax %rbx
+  label 46
+    set %t0 add %rsp 8
+    set %cf ult %t0 %rsp
+    set %ovf and lshr and xor %rsp %t0 xor 8 %t0 63 1
+    set %zf ult %t0 1
+    set %sf and lshr %t0 63 1
+    set %pf %t0
+    set %rsp %t0
+  label 47
+    load %t0 b8 u %rsp
+    set %rsp add %rsp 8
+    set %rbx %t0
+  label 48
+    load %t0 b8 u %rsp
+    set %rsp add %rsp 8
+    set %r14 %t0
+  label 49
+    load %ra b8 u %rsp
+    ret
+    abort
+
+fn l_RoundTripX64_mask__u64__O3__p3_feMulMaskO3P3 0x1010930 0 2812
+  label 0
+    set %t0 %rbp
+    set %rsp sub %rsp 8
+    store b8 %rsp %t0
+  label 1
+    set %t0 %r15
+    set %rsp sub %rsp 8
+    store b8 %rsp %t0
+  label 2
+    set %t0 %r14
+    set %rsp sub %rsp 8
+    store b8 %rsp %t0
+  label 3
+    set %t0 %r13
+    set %rsp sub %rsp 8
+    store b8 %rsp %t0
+  label 4
+    set %t0 %r12
+    set %rsp sub %rsp 8
+    store b8 %rsp %t0
+  label 5
+    set %t0 %rbx
+    set %rsp sub %rsp 8
+    store b8 %rsp %t0
+  label 6
+    set %t0 sub %rsp 264
+    set %rsp %t0
+  label 7
+    load %t5 b8 u add %rdi 8
+    set %r12 %t5
+  label 8
+    load %t5 b8 u add %rdi 16
+    set %rbx %t5
+  label 9
+    load %t5 b8 u add %rdi 24
+    set %r13 %t5
+  label 10
+    load %t5 b8 u add %rdi 32
+    set %r15 %t5
+  label 11
+    load %t5 b8 u add %rsi 8
+    set %r14 %t5
+  label 12
+    load %t5 b8 u add %rsi 16
+    set %rax %t5
+  label 13
+    store b8 %rsp %rax
+  label 14
+    load %t5 b8 u add %rsi 24
+    set %rax %t5
+  label 15
+    store b8 add %rsp 64 %rax
+  label 16
+    load %t5 b8 u add %rsi 32
+    set %rax %t5
+  label 17
+    store b8 add %rsp 8 %rax
+  label 18
+    load %t5 b4 u %rsi
+    set %rax %t5
+  label 19
+    set %t0 zext32 sub zext32 %rax 1
+    set %ovf and lshr and xor zext32 %rax 1 xor zext32 %rax %t0 31 1
+    set %zf ult %t0 1
+    set %sf and lshr %t0 31 1
+  label 20
+    if cmp eq %zf 0 23
+  label 21
+    store b8 add %rsp 224 %rsi
+  label 22
+    goto 32
+  label 23
+    set %t0 or %zf xor %sf %ovf
+    if cmp ne %t0 0 1022
+  label 24
+    set %t0 zext32 sub zext32 %rax 1
+    set %rax %t0
+  label 25
+    store b4 %rsi zext32 %rax
+  label 26
+    set %rdi 40
+  label 27
+    abort
+  label 28
+    store b4 %rax 1
+  label 29
+    load %t5 b2 u add %rax 4
+    set %rcx %t5
+  label 30
+    store b8 add %rsp 224 %rax
+  label 31
+    store b4 add %rax 4 zext32 %rcx
+  label 32
+    set %rax %r12
+  label 33
+    set %t0 lshr %rax 32
+    set %rax %t0
+  label 34
+    set %r8 %rax
+  label 35
+    set %rcx zext32 %r14
+  label 36
+    set %rbp zext32 %r12
+  label 37
+    set %t0 lshr %r14 32
+    set %r14 %t0
+  label 38
+    set %rsi %r14
+  label 39
+    set %t0 mul %rsi %rbp
+    set %rsi %t0
+  label 40
+    set %rax zext32 %rsi
+  label 41
+    set %rdx %rcx
+  label 42
+    set %t0 mul %rdx %rbp
+    set %rdx %t0
+  label 43
+    store b8 add %rsp 192 %rdx
+  label 44
+    set %t0 lshr %rdx 32
+    set %rdx %t0
+  label 45
+    set %t0 add %rdx %rax
+    set %rdx %t0
+  label 46
+    set %rdi %rcx
+  label 47
+    set %t0 mul %rdi %r8
+    set %rdi %t0
+  label 48
+    set %r12 %r8
+  label 49
+    set %rax zext32 %rdi
+  label 50
+    set %t0 add %rdx %rax
+    set %rdx %t0
+  label 51
+    set %rax zext32 %r15
+  label 52
+    store b8 add %rsp 232 %rax
+  label 53
+    set %r8 %r14
+  label 54
+    set %t0 mul %r8 %rax
+    set %r8 %t0
+  label 55
+    store b8 add %rsp 184 %r8
+  label 56
+    set %r9 %rcx
+  label 57
+    set %t0 mul %r9 %rax
+    set %r9 %t0
+  label 58
+    store b8 add %rsp 88 %r9
+  label 59
+    set %t0 lshr %r9 32
+    set %r9 %t0
+  label 60
+    set %rax zext32 %r8
+  label 61
+    set %t0 add %r9 %rax
+    set %r9 %t0
+  label 62
+    set %t0 lshr %r15 32
+    set %r15 %t0
+  label 63
+    store b8 add %rsp 136 %r15
+  label 64
+    set %rax %rcx
+  label 65
+    set %t0 mul %rax %r15
+    set %rax %t0
+  label 66
+    store b8 add %rsp 176 %rax
+  label 67
+    set %rax zext32 %rax
+  label 68
+    set %t0 add %r9 %rax
+    set %r9 %t0
+  label 69
+    store b8 add %rsp 96 %r9
+  label 70
+    set %rax zext32 %r13
+  label 71
+    store b8 add %rsp 104 %rax
+  label 72
+    set %r8 %r14
+  label 73
+    set %t0 mul %r8 %rax
+    set %r8 %t0
+  label 74
+    store b8 add %rsp 32 %r8
+  label 75
+    set %r10 %rcx
+  label 76
+    set %t0 mul %r10 %rax
+    set %r10 %t0
+  label 77
+    store b8 add %rsp 200 %r10
+  label 78
+    set %r9 %r14
+  label 79
+    set %r14 %r10
+  label 80
+    set %t0 lshr %r14 32
+    set %r14 %t0
+  label 81
+    set %r8 zext32 %r8
+  label 82
+    set %t0 add %r14 %r8
+    set %r14 %t0
+  label 83
+    set %t0 lshr %r13 32
+    set %r13 %t0
+  label 84
+    store b8 add %rsp 112 %r13
+  label 85
+    set %rax %rcx
+  label 86
+    set %t0 mul %rax %r13
+    set %rax %t0
+  label 87
+    store b8 add %rsp 48 %rax
+  label 88
+    set %r8 zext32 %rax
+  label 89
+    set %t0 add %r14 %r8
+    set %r14 %t0
+  label 90
+    set %rax zext32 %rbx
+  label 91
+    store b8 add %rsp 24 %rax
+  label 92
+    set %r15 %r9
+  label 93
+    set %r10 %r9
+  label 94
+    set %t0 mul %r10 %rax
+    set %r10 %t0
+  label 95
+    set %r9 %rcx
+  label 96
+    set %t0 mul %rcx %rax
+    set %rcx %t0
+  label 97
+    set %r11 %rcx
+  label 98
+    set %t0 lshr %r11 32
+    set %r11 %t0
+  label 99
+    set %r8 zext32 %r10
+  label 100
+    set %t0 add %r11 %r8
+    set %r11 %t0
+  label 101
+    set %t0 lshr %rbx 32
+    set %rbx %t0
+  label 102
+    store b8 add %rsp 56 %rbx
+  label 103
+    set %t0 mul %r9 %rbx
+    set %r9 %t0
+  label 104
+    set %r8 zext32 %r9
+  label 105
+    set %t0 add %r11 %r8
+    set %r11 %t0
+  label 106
+    set %t0 lshr %rsi 32
+    set %rsi %t0
+  label 107
+    set %rbx %r15
+  label 108
+    set %rax %r15
+  label 109
+    store b8 add %rsp 40 %r15
+  label 110
+    store b8 add %rsp 16 %r12
+  label 111
+    set %t0 mul %rbx %r12
+    set %rbx %t0
+  label 112
+    set %t0 add %rbx %rsi
+    set %rbx %t0
+  label 113
+    set %t0 lshr %rdi 32
+    set %rdi %t0
+  label 114
+    set %t0 add %rbx %rdi
+    set %rbx %t0
+  label 115
+    store b8 add %rsp 216 %rdx
+  label 116
+    set %t0 lshr %rdx 32
+    set %rdx %t0
+  label 117
+    set %t0 add %rbx %rdx
+    set %rbx %t0
+  label 118
+    load %t5 b8 u %rsp
+    set %rdx %t5
+  label 119
+    set %r13 zext32 %rdx
+  label 120
+    set %t0 lshr %rdx 32
+    set %rdx %t0
+  label 121
+    store b8 %rsp %rdx
+  label 122
+    store b8 add %rsp 120 %rbp
+  label 123
+    set %t0 mul %rdx %rbp
+    set %rdx %t0
+  label 124
+    set %rdi %r13
+  label 125
+    set %t0 mul %rdi %rbp
+    set %rdi %t0
+  label 126
+    set %rsi %rdi
+  label 127
+    set %t0 lshr %rsi 32
+    set %rsi %t0
+  label 128
+    set %r8 zext32 %rdx
+  label 129
+    set %t0 add %rsi %r8
+    set %rsi %t0
+  label 130
+    set %r15 %r13
+  label 131
+    set %rbp %r13
+  label 132
+    set %t0 mul %r15 %r12
+    set %r15 %t0
+  label 133
+    set %r8 zext32 %r15
+  label 134
+    set %t0 add %rsi %r8
+    set %rsi %t0
+  label 135
+    set %rdi zext32 %rdi
+  label 136
+    set %r13 zext32 %rcx
+  label 137
+    set %r12 %r11
+  label 138
+    set %t0 shl %r12 32
+    set %r12 %t0
+  label 139
+    set %rcx %rsi
+  label 140
+    set %t0 shl %rcx 32
+    set %rcx %t0
+  label 141
+    set %t0 or %rdi %rcx
+    set %rdi %t0
+  label 142
+    set %t0 add %rdi %rbx
+    set %rdi %t0
+  label 143
+    set %r8 %rdi
+  label 144
+    set %t0 or %r8 %r12
+    set %r8 %t0
+  label 145
+    set %t0 or %r13 %r12
+    set %r13 %t0
+  label 146
+    set %t0 add %r13 %rdi
+    set %r13 %t0
+  label 147
+    store b8 add %rsp 256 %r13
+  label 148
+    set %t0 not %r13
+    set %r13 %t0
+  label 149
+    set %t0 and %r13 %r8
+    set %r13 %t0
+  label 150
+    set %t0 and %r12 %rdi
+    set %r12 %t0
+  label 151
+    set %t0 or %r12 %r13
+    set %r12 %t0
+  label 152
+    set %t0 lshr %r10 32
+    set %r10 %t0
+  label 153
+    set %r8 %rax
+  label 154
+    load %t5 b8 u add %rsp 56
+    set %r13 %t5
+  label 155
+    set %t0 mul %r8 %r13
+    set %r8 %t0
+  label 156
+    set %t0 add %r8 %r10
+    set %r8 %t0
+  label 157
+    set %t0 lshr %r9 32
+    set %r9 %t0
+  label 158
+    set %t0 add %r8 %r9
+    set %r8 %t0
+  label 159
+    set %t0 lshr %r11 32
+    set %r11 %t0
+  label 160
+    set %t0 add %r8 %r11
+    set %r8 %t0
+  label 161
+    set %t0 lshr %r12 63
+    set %r12 %t0
+  label 162
+    set %t0 add %r8 %r12
+    set %r8 %t0
+  label 163
+    set %r9 %rcx
+  label 164
+    set %t0 or %r9 %rbx
+    set %r9 %t0
+  label 165
+    set %t0 not %rdi
+    set %rdi %t0
+  label 166
+    set %t0 and %rdi %r9
+    set %rdi %t0
+  label 167
+    set %t0 and %rcx %rbx
+    set %rcx %t0
+  label 168
+    set %t0 or %rcx %rdi
+    set %rcx %t0
+  label 169
+    set %t0 lshr %rdx 32
+    set %rdx %t0
+  label 170
+    load %t5 b8 u %rsp
+    set %r9 %t5
+  label 171
+    set %rdi %r9
+  label 172
+    load %t5 b8 u add %rsp 16
+    set %rbx %t5
+  label 173
+    set %t0 mul %rdi %rbx
+    set %rdi %t0
+  label 174
+    set %t0 add %rdi %rdx
+    set %rdi %t0
+  label 175
+    set %t0 lshr %r15 32
+    set %r15 %t0
+  label 176
+    set %t0 add %rdi %r15
+    set %rdi %t0
+  label 177
+    set %t0 lshr %rsi 32
+    set %rsi %t0
+  label 178
+    set %t0 add %rdi %rsi
+    set %rdi %t0
+  label 179
+    set %t0 lshr %rcx 63
+    set %rcx %t0
+  label 180
+    set %t0 add %rdi %rcx
+    set %rdi %t0
+  label 181
+    load %t5 b8 u add %rsp 64
+    set %rax %t5
+  label 182
+    set %r15 zext32 %rax
+  label 183
+    store b8 add %rsp 208 %r15
+  label 184
+    set %t0 lshr %rax 32
+    set %rax %t0
+  label 185
+    store b8 add %rsp 64 %rax
+  label 186
+    set %rdx %rax
+  label 187
+    load %t5 b8 u add %rsp 120
+    set %rax %t5
+  label 188
+    set %t0 mul %rdx %rax
+    set %rdx %t0
+  label 189
+    store b8 add %rsp 80 %rdx
+  label 190
+    set %rcx %r15
+  label 191
+    set %t0 mul %rcx %rax
+    set %rcx %t0
+  label 192
+    set %r11 %rcx
+  label 193
+    set %t0 lshr %r11 32
+    set %r11 %t0
+  label 194
+    set %rsi zext32 %rdx
+  label 195
+    set %t0 add %r11 %rsi
+    set %r11 %t0
+  label 196
+    set %t0 mul %r15 %rbx
+    set %r15 %t0
+  label 197
+    set %rsi zext32 %r15
+  label 198
+    set %t0 add %r11 %rsi
+    set %r11 %t0
+  label 199
+    load %t5 b8 u add %rsp 24
+    set %rax %t5
+  label 200
+    set %t0 mul %r9 %rax
+    set %r9 %t0
+  label 201
+    store b8 add %rsp 72 %r9
+  label 202
+    set %rdx %rbp
+  label 203
+    store b8 add %rsp 128 %rbp
+  label 204
+    set %rsi %rbp
+  label 205
+    set %t0 mul %rsi %rax
+    set %rsi %t0
+  label 206
+    set %rbx %rsi
+  label 207
+    set %t0 lshr %rbx 32
+    set %rbx %t0
+  label 208
+    set %r9 zext32 %r9
+  label 209
+    set %t0 add %rbx %r9
+    set %rbx %t0
+  label 210
+    set %t0 mul %rdx %r13
+    set %rdx %t0
+  label 211
+    store b8 add %rsp 144 %rdx
+  label 212
+    set %r9 zext32 %rdx
+  label 213
+    set %t0 add %rbx %r9
+    set %rbx %t0
+  label 214
+    set %rdx zext32 %rcx
+  label 215
+    set %rbp zext32 %rsi
+  label 216
+    load %t5 b4 u add %rsp 200
+    set %rax %t5
+  label 217
+    set %r12 %r14
+  label 218
+    set %t0 shl %r12 32
+    set %r12 %t0
+  label 219
+    set %r13 %r11
+  label 220
+    set %t0 shl %r13 32
+    set %r13 %t0
+  label 221
+    set %t0 or %rdx %r13
+    set %rdx %t0
+  label 222
+    set %t0 add %rdx %rdi
+    set %rdx %t0
+  label 223
+    set %r10 %rbx
+  label 224
+    set %t0 shl %r10 32
+    set %r10 %t0
+  label 225
+    set %t0 or %rbp %r10
+    set %rbp %t0
+  label 226
+    set %t0 add %rbp %rdx
+    set %rbp %t0
+  label 227
+    set %rsi add %r8 %rbp
+  label 228
+    set %r9 %rsi
+  label 229
+    set %t0 or %r9 %r12
+    set %r9 %t0
+  label 230
+    set %t0 or %rax %r12
+    set %rax %t0
+  label 231
+    set %t0 add %rax %rsi
+    set %rax %t0
+  label 232
+    store b8 add %rsp 200 %rax
+  label 233
+    set %t0 not %rax
+    set %rax %t0
+  label 234
+    set %t0 and %rax %r9
+    set %rax %t0
+  label 235
+    set %t0 and %r12 %rsi
+    set %r12 %t0
+  label 236
+    set %t0 or %r12 %rax
+    set %r12 %t0
+  label 237
+    load %t5 b8 u add %rsp 32
+    set %rax %t5
+  label 238
+    set %t0 lshr %rax 32
+    set %rax %t0
+  label 239
+    load %t5 b8 u add %rsp 40
+    set %r9 %t5
+  label 240
+    load %t5 b8 u add %rsp 112
+    set %t0 mul %r9 %t5
+    set %r9 %t0
+  label 241
+    set %t0 add %r9 %rax
+    set %r9 %t0
+  label 242
+    load %t5 b8 u add %rsp 48
+    set %rax %t5
+  label 243
+    set %t0 lshr %rax 32
+    set %rax %t0
+  label 244
+    set %t0 add %r9 %rax
+    set %r9 %t0
+  label 245
+    set %t0 lshr %r14 32
+    set %r14 %t0
+  label 246
+    set %t0 add %r9 %r14
+    set %r9 %t0
+  label 247
+    set %t0 lshr %r12 63
+    set %r12 %t0
+  label 248
+    set %t0 add %r9 %r12
+    set %r9 %t0
+  label 249
+    set %r14 %rdi
+  label 250
+    set %t0 or %r14 %r13
+    set %r14 %t0
+  label 251
+    set %r12 %rdx
+  label 252
+    set %t0 or %r12 %r10
+    set %r12 %t0
+  label 253
+    set %t0 and %r10 %rdx
+    set %r10 %t0
+  label 254
+    set %t0 not %rdx
+    set %rdx %t0
+  label 255
+    set %t0 and %rdx %r14
+    set %rdx %t0
+  label 256
+    set %t0 and %r13 %rdi
+    set %r13 %t0
+  label 257
+    set %t0 or %r13 %rdx
+    set %r13 %t0
+  label 258
+    load %t5 b8 u add %rsp 80
+    set %rdi %t5
+  label 259
+    set %t0 lshr %rdi 32
+    set %rdi %t0
+  label 260
+    load %t5 b8 u add %rsp 64
+    set %rdx %t5
+  label 261
+    set %rax %rdx
+  label 262
+    load %t5 b8 u add %rsp 16
+    set %rcx %t5
+  label 263
+    set %t0 mul %rax %rcx
+    set %rax %t0
+  label 264
+    set %t0 add %rax %rdi
+    set %rax %t0
+  label 265
+    set %t0 lshr %r15 32
+    set %r15 %t0
+  label 266
+    set %t0 add %rax %r15
+    set %rax %t0
+  label 267
+    set %t0 lshr %r11 32
+    set %r11 %t0
+  label 268
+    set %t0 add %rax %r11
+    set %rax %t0
+  label 269
+    set %t0 lshr %r13 63
+    set %r13 %t0
+  label 270
+    set %t0 add %rax %r13
+    set %rax %t0
+  label 271
+    store b8 add %rsp 48 %rax
+  label 272
+    load %t5 b8 u add %rsp 8
+    set %rax %t5
+  label 273
+    set %r11 zext32 %rax
+  label 274
+    store b8 add %rsp 32 %r11
+  label 275
+    set %t0 lshr %rax 32
+    set %rax %t0
+  label 276
+    store b8 add %rsp 8 %rax
+  label 277
+    load %t5 b8 u add %rsp 120
+    set %rdi %t5
+  label 278
+    set %t0 mul %rax %rdi
+    set %rax %t0
+  label 279
+    store b8 add %rsp 160 %rax
+  label 280
+    set %t0 mul %rdi %r11
+    set %rdi %t0
+  label 281
+    set %r14 %rdi
+  label 282
+    set %r15 %rdi
+  label 283
+    set %t0 lshr %r14 32
+    set %r14 %t0
+  label 284
+    set %rax zext32 %rax
+  label 285
+    set %t0 add %r14 %rax
+    set %r14 %t0
+  label 286
+    set %t0 mul %r11 %rcx
+    set %r11 %t0
+  label 287
+    store b8 add %rsp 152 %r11
+  label 288
+    set %rax zext32 %r11
+  label 289
+    set %t0 add %r14 %rax
+    set %r14 %t0
+  label 290
+    set %rdi %r14
+  label 291
+    store b8 add %rsp 240 %r14
+  label 292
+    set %r14 %rdx
+  label 293
+    load %t5 b8 u add %rsp 24
+    set %rax %t5
+  label 294
+    set %t0 mul %r14 %rax
+    set %r14 %t0
+  label 295
+    store b8 add %rsp 168 %r14
+  label 296
+    load %t5 b8 u add %rsp 208
+    set %rdx %t5
+  label 297
+    set %rcx %rdx
+  label 298
+    set %t0 mul %rcx %rax
+    set %rcx %t0
+  label 299
+    set %r11 %rcx
+  label 300
+    set %t0 lshr %r11 32
+    set %r11 %t0
+  label 301
+    set %rax zext32 %r14
+  label 302
+    set %t0 add %r11 %rax
+    set %r11 %t0
+  label 303
+    set %rax %rdx
+  label 304
+    load %t5 b8 u add %rsp 56
+    set %rdx %t5
+  label 305
+    set %t0 mul %rax %rdx
+    set %rax %t0
+  label 306
+    store b8 add %rsp 80 %rax
+  label 307
+    set %rax zext32 %rax
+  label 308
+    set %t0 add %r11 %rax
+    set %r11 %t0
+  label 309
+    set %r14 %r11
+  label 310
+    store b8 add %rsp 248 %r11
+  label 311
+    set %rax %rbp
+  label 312
+    set %t0 or %rax %r8
+    set %rax %t0
+  label 313
+    set %t0 not %rsi
+    set %rsi %t0
+  label 314
+    set %t0 and %rsi %rax
+    set %rsi %t0
+  label 315
+    set %t0 and %r8 %rbp
+    set %r8 %t0
+  label 316
+    set %t0 or %r8 %rsi
+    set %r8 %t0
+  label 317
+    set %t0 not %rbp
+    set %rbp %t0
+  label 318
+    set %t0 and %rbp %r12
+    set %rbp %t0
+  label 319
+    set %t0 or %r10 %rbp
+    set %r10 %t0
+  label 320
+    load %t5 b8 u add %rsp 72
+    set %rsi %t5
+  label 321
+    set %t0 lshr %rsi 32
+    set %rsi %t0
+  label 322
+    load %t5 b8 u %rsp
+    set %r13 %t5
+  label 323
+    set %rbp %r13
+  label 324
+    set %t0 mul %rbp %rdx
+    set %rbp %t0
+  label 325
+    set %t0 add %rbp %rsi
+    set %rbp %t0
+  label 326
+    load %t5 b8 u add %rsp 144
+    set %rdx %t5
+  label 327
+    set %t0 lshr %rdx 32
+    set %rdx %t0
+  label 328
+    set %t0 add %rbp %rdx
+    set %rbp %t0
+  label 329
+    set %t0 lshr %rbx 32
+    set %rbx %t0
+  label 330
+    set %t0 add %rbp %rbx
+    set %rbp %t0
+  label 331
+    set %t0 lshr %r10 63
+    set %r10 %t0
+  label 332
+    set %t0 add %rbp %r10
+    set %rbp %t0
+  label 333
+    set %t0 lshr %r8 63
+    set %r8 %t0
+  label 334
+    set %t0 add %rbp %r8
+    set %rbp %t0
+  label 335
+    load %t5 b8 u add %rsp 104
+    set %rdx %t5
+  label 336
+    set %t0 mul %r13 %rdx
+    set %r13 %t0
+  label 337
+    load %t5 b8 u add %rsp 128
+    set %r12 %t5
+  label 338
+    set %rax %r12
+  label 339
+    set %t0 mul %rax %rdx
+    set %rax %t0
+  label 340
+    set %r8 %rax
+  label 341
+    set %t0 lshr %r8 32
+    set %r8 %t0
+  label 342
+    set %rsi zext32 %r13
+  label 343
+    set %t0 add %r8 %rsi
+    set %r8 %t0
+  label 344
+    load %t5 b8 u add %rsp 112
+    set %t0 mul %r12 %t5
+    set %r12 %t0
+  label 345
+    set %rsi zext32 %r12
+  label 346
+    set %t0 add %r8 %rsi
+    set %r8 %t0
+  label 347
+    set %rsi zext32 %r15
+  label 348
+    set %r15 zext32 %rcx
+  label 349
+    set %rbx zext32 %rax
+  label 350
+    load %t5 b4 u add %rsp 88
+    set %rcx %t5
+  label 351
+    load %t5 b8 u add %rsp 96
+    set %rdx %t5
+  label 352
+    set %t0 shl %rdx 32
+    set %rdx %t0
+  label 353
+    set %r11 %rdi
+  label 354
+    set %t0 shl %r11 32
+    set %r11 %t0
+  label 355
+    set %t0 or %rsi %r11
+    set %rsi %t0
+  label 356
+    load %t5 b8 u add %rsp 48
+    set %t0 add %rsi %t5
+    set %rsi %t0
+  label 357
+    store b8 add %rsp 72 %rsi
+  label 358
+    set %t0 shl %r14 32
+    set %r14 %t0
+  label 359
+    store b8 add %rsp 88 %r14
+  label 360
+    set %t0 or %r15 %r14
+    set %r15 %t0
+  label 361
+    set %t0 add %r15 %rsi
+    set %r15 %t0
+  label 362
+    set %r10 %r8
+  label 363
+    set %t0 shl %r10 32
+    set %r10 %t0
+  label 364
+    set %t0 or %rbx %r10
+    set %rbx %t0
+  label 365
+    set %r14 add %r15 %rbp
+  label 366
+    set %t0 add %rbx %r14
+    set %rbx %t0
+  label 367
+    set %rsi add %rbx %r9
+  label 368
+    set %rdi %rsi
+  label 369
+    set %t0 or %rdi %rdx
+    set %rdi %t0
+  label 370
+    set %t0 or %rcx %rdx
+    set %rcx %t0
+  label 371
+    set %t0 add %rcx %rsi
+    set %rcx %t0
+  label 372
+    store b8 add %rsp 120 %rcx
+  label 373
+    set %t0 not %rcx
+    set %rcx %t0
+  label 374
+    set %t0 and %rcx %rdi
+    set %rcx %t0
+  label 375
+    set %t0 and %rdx %rsi
+    set %rdx %t0
+  label 376
+    set %t0 or %rdx %rcx
+    set %rdx %t0
+  label 377
+    load %t5 b8 u add %rsp 184
+    set %rcx %t5
+  label 378
+    set %t0 lshr %rcx 32
+    set %rcx %t0
+  label 379
+    load %t5 b8 u add %rsp 40
+    set %rax %t5
+  label 380
+    load %t5 b8 u add %rsp 136
+    set %t0 mul %rax %t5
+    set %rax %t0
+  label 381
+    set %t0 add %rax %rcx
+    set %rax %t0
+  label 382
+    load %t5 b8 u add %rsp 176
+    set %rcx %t5
+  label 383
+    set %t0 lshr %rcx 32
+    set %rcx %t0
+  label 384
+    set %t0 add %rax %rcx
+    set %rax %t0
+  label 385
+    load %t5 b8 u add %rsp 96
+    set %rcx %t5
+  label 386
+    set %t0 lshr %rcx 32
+    set %rcx %t0
+  label 387
+    set %t0 add %rax %rcx
+    set %rax %t0
+  label 388
+    set %t0 lshr %rdx 63
+    set %rdx %t0
+  label 389
+    set %t0 add %rax %rdx
+    set %rax %t0
+  label 390
+    store b8 add %rsp 40 %rax
+  label 391
+    set %rax %rbx
+  label 392
+    set %t0 or %rax %r9
+    set %rax %t0
+  label 393
+    set %t0 not %rsi
+    set %rsi %t0
+  label 394
+    set %t0 and %rsi %rax
+    set %rsi %t0
+  label 395
+    set %t0 and %r9 %rbx
+    set %r9 %t0
+  label 396
+    set %t0 or %r9 %rsi
+    set %r9 %t0
+  label 397
+    set %rax %r14
+  label 398
+    set %t0 or %rax %r10
+    set %rax %t0
+  label 399
+    set %t0 not %rbx
+    set %rbx %t0
+  label 400
+    set %t0 and %rbx %rax
+    set %rbx %t0
+  label 401
+    set %t0 and %r10 %r14
+    set %r10 %t0
+  label 402
+    set %t0 or %r10 %rbx
+    set %r10 %t0
+  label 403
+    set %t0 lshr %r13 32
+    set %r13 %t0
+  label 404
+    load %t5 b8 u %rsp
+    set %rbx %t5
+  label 405
+    load %t5 b8 u add %rsp 112
+    set %rsi %t5
+  label 406
+    set %t0 mul %rbx %rsi
+    set %rbx %t0
+  label 407
+    set %t0 add %rbx %r13
+    set %rbx %t0
+  label 408
+    set %t0 lshr %r12 32
+    set %r12 %t0
+  label 409
+    set %t0 add %rbx %r12
+    set %rbx %t0
+  label 410
+    set %t0 lshr %r8 32
+    set %r8 %t0
+  label 411
+    set %t0 add %rbx %r8
+    set %rbx %t0
+  label 412
+    set %t0 lshr %r10 63
+    set %r10 %t0
+  label 413
+    set %t0 add %rbx %r10
+    set %rbx %t0
+  label 414
+    set %t0 lshr %r9 63
+    set %r9 %t0
+  label 415
+    set %t0 add %rbx %r9
+    set %rbx %t0
+  label 416
+    load %t5 b8 u add %rsp 48
+    set %rdi %t5
+  label 417
+    set %rax %rdi
+  label 418
+    set %t0 or %rax %r11
+    set %rax %t0
+  label 419
+    load %t5 b8 u add %rsp 72
+    set %rdx %t5
+  label 420
+    set %rcx %rdx
+  label 421
+    load %t5 b8 u add %rsp 88
+    set %r9 %t5
+  label 422
+    set %t0 or %rcx %r9
+    set %rcx %t0
+  label 423
+    set %t0 and %r9 %rdx
+    set %r9 %t0
+  label 424
+    set %t0 not %rdx
+    set %rdx %t0
+  label 425
+    set %t0 and %rdx %rax
+    set %rdx %t0
+  label 426
+    set %t0 and %r11 %rdi
+    set %r11 %t0
+  label 427
+    set %t0 or %r11 %rdx
+    set %r11 %t0
+  label 428
+    load %t5 b8 u add %rsp 160
+    set %rdi %t5
+  label 429
+    set %t0 lshr %rdi 32
+    set %rdi %t0
+  label 430
+    load %t5 b8 u add %rsp 16
+    set %r13 %t5
+  label 431
+    load %t5 b8 u add %rsp 8
+    set %rdx %t5
+  label 432
+    set %t0 mul %r13 %rdx
+    set %r13 %t0
+  label 433
+    set %t0 add %r13 %rdi
+    set %r13 %t0
+  label 434
+    load %t5 b8 u add %rsp 152
+    set %rdi %t5
+  label 435
+    set %t0 lshr %rdi 32
+    set %rdi %t0
+  label 436
+    set %t0 add %r13 %rdi
+    set %r13 %t0
+  label 437
+    load %t5 b8 u add %rsp 240
+    set %rdi %t5
+  label 438
+    set %t0 lshr %rdi 32
+    set %rdi %t0
+  label 439
+    set %t0 add %r13 %rdi
+    set %r13 %t0
+  label 440
+    set %t0 lshr %r11 63
+    set %r11 %t0
+  label 441
+    set %t0 add %r13 %r11
+    set %r13 %t0
+  label 442
+    load %t5 b8 u add %rsp 24
+    set %rax %t5
+  label 443
+    set %t0 mul %rdx %rax
+    set %rdx %t0
+  label 444
+    store b8 add %rsp 72 %rdx
+  label 445
+    load %t5 b8 u add %rsp 32
+    set %r10 %t5
+  label 446
+    set %t0 mul %rax %r10
+    set %rax %t0
+  label 447
+    set %r8 %rax
+  label 448
+    set %r11 %rax
+  label 449
+    set %t0 lshr %r8 32
+    set %r8 %t0
+  label 450
+    set %rax zext32 %rdx
+  label 451
+    set %t0 add %r8 %rax
+    set %r8 %t0
+  label 452
+    load %t5 b8 u add %rsp 56
+    set %rdx %t5
+  label 453
+    set %t0 mul %r10 %rdx
+    set %r10 %t0
+  label 454
+    set %rax zext32 %r10
+  label 455
+    set %t0 add %r8 %rax
+    set %r8 %t0
+  label 456
+    set %rax %r15
+  label 457
+    set %t0 or %rax %rbp
+    set %rax %t0
+  label 458
+    set %t0 not %r14
+    set %r14 %t0
+  label 459
+    set %t0 and %r14 %rax
+    set %r14 %t0
+  label 460
+    set %t0 and %rbp %r15
+    set %rbp %t0
+  label 461
+    set %t0 or %r14 %rbp
+    set %r14 %t0
+  label 462
+    set %t0 not %r15
+    set %r15 %t0
+  label 463
+    set %t0 and %r15 %rcx
+    set %r15 %t0
+  label 464
+    set %t0 or %r9 %r15
+    set %r9 %t0
+  label 465
+    load %t5 b8 u add %rsp 168
+    set %rcx %t5
+  label 466
+    set %t0 lshr %rcx 32
+    set %rcx %t0
+  label 467
+    load %t5 b8 u add %rsp 64
+    set %rax %t5
+  label 468
+    set %rdi %rax
+  label 469
+    set %t0 mul %rdi %rdx
+    set %rdi %t0
+  label 470
+    set %t0 add %rdi %rcx
+    set %rdi %t0
+  label 471
+    load %t5 b8 u add %rsp 80
+    set %rcx %t5
+  label 472
+    set %t0 lshr %rcx 32
+    set %rcx %t0
+  label 473
+    set %t0 add %rdi %rcx
+    set %rdi %t0
+  label 474
+    load %t5 b8 u add %rsp 248
+    set %rcx %t5
+  label 475
+    set %t0 lshr %rcx 32
+    set %rcx %t0
+  label 476
+    set %t0 add %rdi %rcx
+    set %rdi %t0
+  label 477
+    set %t0 lshr %r9 63
+    set %r9 %t0
+  label 478
+    set %t0 add %rdi %r9
+    set %rdi %t0
+  label 479
+    set %t0 lshr %r14 63
+    set %r14 %t0
+  label 480
+    set %t0 add %rdi %r14
+    set %rdi %t0
+  label 481
+    load %t5 b8 u add %rsp 104
+    set %rcx %t5
+  label 482
+    set %t0 mul %rax %rcx
+    set %rax %t0
+  label 483
+    store b8 add %rsp 168 %rax
+  label 484
+    load %t5 b8 u add %rsp 208
+    set %r14 %t5
+  label 485
+    set %rdx %r14
+  label 486
+    set %t0 mul %rdx %rcx
+    set %rdx %t0
+  label 487
+    set %r9 %rdx
+  label 488
+    set %t0 lshr %r9 32
+    set %r9 %t0
+  label 489
+    set %rcx zext32 %rax
+  label 490
+    set %t0 add %r9 %rcx
+    set %r9 %t0
+  label 491
+    set %t0 mul %r14 %rsi
+    set %r14 %t0
+  label 492
+    store b8 add %rsp 160 %r14
+  label 493
+    set %rcx zext32 %r14
+  label 494
+    set %t0 add %r9 %rcx
+    set %r9 %t0
+  label 495
+    load %t5 b8 u %rsp
+    set %r14 %t5
+  label 496
+    load %t5 b8 u add %rsp 232
+    set %rcx %t5
+  label 497
+    set %t0 mul %r14 %rcx
+    set %r14 %t0
+  label 498
+    store b8 add %rsp 184 %r14
+  label 499
+    load %t5 b8 u add %rsp 128
+    set %rsi %t5
+  label 500
+    set %rax %rsi
+  label 501
+    set %t0 mul %rsi %rcx
+    set %rsi %t0
+  label 502
+    set %r15 %rsi
+  label 503
+    set %t0 lshr %r15 32
+    set %r15 %t0
+  label 504
+    set %rcx zext32 %r14
+  label 505
+    set %t0 add %r15 %rcx
+    set %r15 %t0
+  label 506
+    load %t5 b8 u add %rsp 136
+    set %t0 mul %rax %t5
+    set %rax %t0
+  label 507
+    store b8 add %rsp 176 %rax
+  label 508
+    set %rcx zext32 %rax
+  label 509
+    set %t0 add %r15 %rcx
+    set %r15 %t0
+  label 510
+    set %rax %r15
+  label 511
+    store b8 add %rsp 88 %r15
+  label 512
+    set %rcx zext32 %r11
+  label 513
+    set %r12 zext32 %rdx
+  label 514
+    set %rsi zext32 %rsi
+  label 515
+    set %r11 %r8
+  label 516
+    set %t0 shl %r11 32
+    set %r11 %t0
+  label 517
+    set %t0 or %rcx %r11
+    set %rcx %t0
+  label 518
+    set %rbp %r13
+  label 519
+    set %t0 add %rcx %r13
+    set %rcx %t0
+  label 520
+    set %r15 %r9
+  label 521
+    set %t0 shl %r15 32
+    set %r15 %t0
+  label 522
+    set %t0 or %r12 %r15
+    set %r12 %t0
+  label 523
+    set %r13 add %rdi %rcx
+  label 524
+    set %t0 add %r12 %r13
+    set %r12 %t0
+  label 525
+    set %t0 shl %rax 32
+    set %rax %t0
+  label 526
+    store b8 add %rsp 16 %rax
+  label 527
+    set %t0 or %rsi %rax
+    set %rsi %t0
+  label 528
+    set %t0 add %rsi %rbx
+    set %rsi %t0
+  label 529
+    set %t0 add %rsi %r12
+    set %rsi %t0
+  label 530
+    store b8 add %rsp 80 %rsi
+  label 531
+    load %t5 b8 u add %rsp 40
+    set %rdx %t5
+  label 532
+    set %rax add %rsi %rdx
+  label 533
+    store b8 add %rsp 152 %rax
+  label 534
+    set %rdx zext32 %rax
+  label 535
+    set %t0 mul %rdx 977
+    set %rsi %t0
+  label 536
+    set %r14 %rsi
+  label 537
+    set %t0 lshr %r14 32
+    set %r14 %t0
+  label 538
+    set %t0 add %r14 %rdx
+    set %r14 %t0
+  label 539
+    set %rdx %rax
+  label 540
+    set %t0 lshr %rdx 32
+    set %rdx %t0
+  label 541
+    store b8 add %rsp 128 %rdx
+  label 542
+    set %t0 mul %rdx 977
+    set %rax %t0
+  label 543
+    store b8 add %rsp 24 %rax
+  label 544
+    set %rdx zext32 %rax
+  label 545
+    set %t0 add %r14 %rdx
+    set %r14 %t0
+  label 546
+    set %rax %r14
+  label 547
+    store b8 add %rsp 48 %r14
+  label 548
+    load %t5 b4 u add %rsp 192
+    set %rdx %t5
+  label 549
+    set %r14 zext32 %rsi
+  label 550
+    load %t5 b8 u add %rsp 216
+    set %rsi %t5
+  label 551
+    set %t0 shl %rsi 32
+    set %rsi %t0
+  label 552
+    store b8 add %rsp 216 %rsi
+  label 553
+    set %t0 or %rdx %rsi
+    set %rdx %t0
+  label 554
+    set %t0 shl %rax 32
+    set %rax %t0
+  label 555
+    store b8 add %rsp 192 %rax
+  label 556
+    set %t0 or %r14 %rax
+    set %r14 %t0
+  label 557
+    set %t0 add %r14 %rdx
+    set %r14 %t0
+  label 558
+    store b8 add %rsp 96 %r14
+  label 559
+    set %r14 %rdi
+  label 560
+    set %t0 or %r14 %rcx
+    set %r14 %t0
+  label 561
+    set %rax %r13
+  label 562
+    set %t0 or %rax %r15
+    set %rax %t0
+  label 563
+    store b8 add %rsp 144 %rax
+  label 564
+    set %t0 and %r15 %r13
+    set %r15 %t0
+  label 565
+    set %rdx %r13
+  label 566
+    set %t0 not %rdx
+    set %rdx %t0
+  label 567
+    set %t0 and %rdx %r14
+    set %rdx %t0
+  label 568
+    set %t0 and %rdi %rcx
+    set %rdi %t0
+  label 569
+    set %t0 or %rdi %rdx
+    set %rdi %t0
+  label 570
+    set %rdx %rbp
+  label 571
+    set %t0 or %rdx %r11
+    set %rdx %t0
+  label 572
+    set %t0 not %rcx
+    set %rcx %t0
+  label 573
+    set %t0 and %rcx %rdx
+    set %rcx %t0
+  label 574
+    set %t0 and %r11 %rbp
+    set %r11 %t0
+  label 575
+    set %t0 or %r11 %rcx
+    set %r11 %t0
+  label 576
+    load %t5 b8 u add %rsp 72
+    set %rdx %t5
+  label 577
+    set %t0 lshr %rdx 32
+    set %rdx %t0
+  label 578
+    load %t5 b8 u add %rsp 56
+    set %rcx %t5
+  label 579
+    load %t5 b8 u add %rsp 8
+    set %rax %t5
+  label 580
+    set %t0 mul %rcx %rax
+    set %rcx %t0
+  label 581
+    set %t0 add %rcx %rdx
+    set %rcx %t0
+  label 582
+    set %t0 lshr %r10 32
+    set %r10 %t0
+  label 583
+    set %t0 add %rcx %r10
+    set %rcx %t0
+  label 584
+    set %t0 lshr %r8 32
+    set %r8 %t0
+  label 585
+    set %t0 add %rcx %r8
+    set %rcx %t0
+  label 586
+    set %t0 lshr %r11 63
+    set %r11 %t0
+  label 587
+    set %t0 add %rcx %r11
+    set %rcx %t0
+  label 588
+    set %t0 lshr %rdi 63
+    set %rdi %t0
+  label 589
+    set %t0 add %rcx %rdi
+    set %rcx %t0
+  label 590
+    set %r14 %rcx
+  label 591
+    set %rdi %rax
+  label 592
+    load %t5 b8 u add %rsp 104
+    set %rax %t5
+  label 593
+    set %t0 mul %rdi %rax
+    set %rdi %t0
+  label 594
+    store b8 add %rsp 56 %rdi
+  label 595
+    load %t5 b8 u add %rsp 32
+    set %rbp %t5
+  label 596
+    set %t0 mul %rax %rbp
+    set %rax %t0
+  label 597
+    set %rsi %rax
+  label 598
+    set %rdx %rax
+  label 599
+    set %t0 lshr %rsi 32
+    set %rsi %t0
+  label 600
+    set %rax zext32 %rdi
+  label 601
+    set %t0 add %rsi %rax
+    set %rsi %t0
+  label 602
+    load %t5 b8 u add %rsp 112
+    set %rcx %t5
+  label 603
+    set %t0 mul %rbp %rcx
+    set %rbp %t0
+  label 604
+    set %rax zext32 %rbp
+  label 605
+    set %t0 add %rsi %rax
+    set %rsi %t0
+  label 606
+    set %r10 %r12
+  label 607
+    set %t0 or %r10 %rbx
+    set %r10 %t0
+  label 608
+    set %rax add %rbx %r12
+  label 609
+    set %rdi %rax
+  label 610
+    load %t5 b8 u add %rsp 16
+    set %r8 %t5
+  label 611
+    set %t0 or %rdi %r8
+    set %rdi %t0
+  label 612
+    store b8 add %rsp 104 %rdi
+  label 613
+    set %t0 and %r8 %rax
+    set %r8 %t0
+  label 614
+    store b8 add %rsp 16 %r8
+  label 615
+    set %t0 not %rax
+    set %rax %t0
+  label 616
+    set %t0 and %rax %r10
+    set %rax %t0
+  label 617
+    set %t0 and %rbx %r12
+    set %rbx %t0
+  label 618
+    set %t0 or %rbx %rax
+    set %rbx %t0
+  label 619
+    set %t0 not %r12
+    set %r12 %t0
+  label 620
+    load %t5 b8 u add %rsp 144
+    set %t0 and %r12 %t5
+    set %r12 %t0
+  label 621
+    set %t0 or %r15 %r12
+    set %r15 %t0
+  label 622
+    load %t5 b8 u add %rsp 168
+    set %rdi %t5
+  label 623
+    set %t0 lshr %rdi 32
+    set %rdi %t0
+  label 624
+    load %t5 b8 u add %rsp 64
+    set %r11 %t5
+  label 625
+    set %rax %r11
+  label 626
+    set %t0 mul %rax %rcx
+    set %rax %t0
+  label 627
+    set %t0 add %rax %rdi
+    set %rax %t0
+  label 628
+    load %t5 b8 u add %rsp 160
+    set %rcx %t5
+  label 629
+    set %t0 lshr %rcx 32
+    set %rcx %t0
+  label 630
+    set %t0 add %rax %rcx
+    set %rax %t0
+  label 631
+    set %t0 lshr %r9 32
+    set %r9 %t0
+  label 632
+    set %t0 add %rax %r9
+    set %rax %t0
+  label 633
+    set %t0 lshr %r15 63
+    set %r15 %t0
+  label 634
+    set %t0 add %rax %r15
+    set %rax %t0
+  label 635
+    set %t0 lshr %rbx 63
+    set %rbx %t0
+  label 636
+    set %t0 add %rax %rbx
+    set %rax %t0
+  label 637
+    load %t5 b8 u add %rsp 232
+    set %r15 %t5
+  label 638
+    set %t0 mul %r11 %r15
+    set %r11 %t0
+  label 639
+    load %t5 b8 u add %rsp 208
+    set %rcx %t5
+  label 640
+    set %r13 %rcx
+  label 641
+    set %t0 mul %rcx %r15
+    set %rcx %t0
+  label 642
+    set %r8 %rcx
+  label 643
+    set %rdi %rcx
+  label 644
+    set %t0 lshr %r8 32
+    set %r8 %t0
+  label 645
+    set %rcx zext32 %r11
+  label 646
+    set %t0 add %r8 %rcx
+    set %r8 %t0
+  label 647
+    load %t5 b8 u add %rsp 136
+    set %t0 mul %r13 %t5
+    set %r13 %t0
+  label 648
+    set %rcx zext32 %r13
+  label 649
+    set %t0 add %r8 %rcx
+    set %r8 %t0
+  label 650
+    set %rcx zext32 %rdx
+  label 651
+    set %r12 zext32 %rdi
+  label 652
+    set %rdi %rsi
+  label 653
+    set %t0 shl %rdi 32
+    set %rdi %t0
+  label 654
+    set %t0 or %rcx %rdi
+    set %rcx %t0
+  label 655
+    set %r10 %r14
+  label 656
+    set %t0 add %rcx %r14
+    set %rcx %t0
+  label 657
+    set %rdx %rax
+  label 658
+    set %t0 or %rdx %rcx
+    set %rdx %t0
+  label 659
+    set %rbx %r8
+  label 660
+    set %t0 shl %rbx 32
+    set %rbx %t0
+  label 661
+    set %t0 or %r12 %rbx
+    set %r12 %t0
+  label 662
+    set %r14 add %rax %rcx
+  label 663
+    set %t0 add %r12 %r14
+    set %r12 %t0
+  label 664
+    set %r9 %r14
+  label 665
+    set %t0 or %r9 %rbx
+    set %r9 %t0
+  label 666
+    set %t0 and %rbx %r14
+    set %rbx %t0
+  label 667
+    set %t0 not %r14
+    set %r14 %t0
+  label 668
+    set %t0 and %r14 %rdx
+    set %r14 %t0
+  label 669
+    set %t0 and %rax %rcx
+    set %rax %t0
+  label 670
+    set %t0 or %rax %r14
+    set %rax %t0
+  label 671
+    set %rdx %r10
+  label 672
+    set %t0 or %rdx %rdi
+    set %rdx %t0
+  label 673
+    set %t0 not %rcx
+    set %rcx %t0
+  label 674
+    set %t0 and %rcx %rdx
+    set %rcx %t0
+  label 675
+    set %t0 and %rdi %r10
+    set %rdi %t0
+  label 676
+    set %t0 or %rdi %rcx
+    set %rdi %t0
+  label 677
+    load %t5 b8 u add %rsp 56
+    set %r10 %t5
+  label 678
+    set %t0 lshr %r10 32
+    set %r10 %t0
+  label 679
+    load %t5 b8 u add %rsp 112
+    set %rcx %t5
+  label 680
+    load %t5 b8 u add %rsp 8
+    set %rdx %t5
+  label 681
+    set %t0 mul %rcx %rdx
+    set %rcx %t0
+  label 682
+    set %t0 add %rcx %r10
+    set %rcx %t0
+  label 683
+    set %t0 lshr %rbp 32
+    set %rbp %t0
+  label 684
+    set %t0 add %rcx %rbp
+    set %rcx %t0
+  label 685
+    set %t0 lshr %rsi 32
+    set %rsi %t0
+  label 686
+    set %t0 add %rcx %rsi
+    set %rcx %t0
+  label 687
+    set %t0 lshr %rdi 63
+    set %rdi %t0
+  label 688
+    set %t0 add %rcx %rdi
+    set %rcx %t0
+  label 689
+    set %t0 lshr %rax 63
+    set %rax %t0
+  label 690
+    set %t0 add %rcx %rax
+    set %rcx %t0
+  label 691
+    set %rdi %rcx
+  label 692
+    set %rsi %rdx
+  label 693
+    set %t0 mul %rsi %r15
+    set %rsi %t0
+  label 694
+    load %t5 b8 u add %rsp 32
+    set %rcx %t5
+  label 695
+    set %r10 %rcx
+  label 696
+    set %t0 mul %rcx %r15
+    set %rcx %t0
+  label 697
+    store b8 add %rsp 32 %rcx
+  label 698
+    set %t0 lshr %rcx 32
+    set %rcx %t0
+  label 699
+    set %rdx zext32 %rsi
+  label 700
+    set %t0 add %rcx %rdx
+    set %rcx %t0
+  label 701
+    load %t5 b8 u add %rsp 136
+    set %r15 %t5
+  label 702
+    set %t0 mul %r10 %r15
+    set %r10 %t0
+  label 703
+    set %rdx zext32 %r10
+  label 704
+    set %t0 add %rcx %rdx
+    set %rcx %t0
+  label 705
+    load %t5 b8 u add %rsp 80
+    set %rax %t5
+  label 706
+    set %rdx %rax
+  label 707
+    load %t5 b8 u add %rsp 40
+    set %r14 %t5
+  label 708
+    set %t0 or %rdx %r14
+    set %rdx %t0
+  label 709
+    load %t5 b8 u add %rsp 152
+    set %rbp %t5
+  label 710
+    set %t0 not %rbp
+    set %rbp %t0
+  label 711
+    set %t0 and %rbp %rdx
+    set %rbp %t0
+  label 712
+    set %rdx %rax
+  label 713
+    set %t0 and %r14 %rax
+    set %r14 %t0
+  label 714
+    set %t0 or %r14 %rbp
+    set %r14 %t0
+  label 715
+    set %t0 not %rdx
+    set %rdx %t0
+  label 716
+    load %t5 b8 u add %rsp 104
+    set %t0 and %rdx %t5
+    set %rdx %t0
+  label 717
+    load %t5 b8 u add %rsp 16
+    set %rax %t5
+  label 718
+    set %t0 or %rax %rdx
+    set %rax %t0
+  label 719
+    load %t5 b8 u add %rsp 184
+    set %rdx %t5
+  label 720
+    set %t0 lshr %rdx 32
+    set %rdx %t0
+  label 721
+    load %t5 b8 u %rsp
+    set %rbp %t5
+  label 722
+    set %t0 mul %rbp %r15
+    set %rbp %t0
+  label 723
+    set %t0 add %rbp %rdx
+    set %rbp %t0
+  label 724
+    load %t5 b8 u add %rsp 176
+    set %rdx %t5
+  label 725
+    set %t0 lshr %rdx 32
+    set %rdx %t0
+  label 726
+    set %t0 add %rbp %rdx
+    set %rbp %t0
+  label 727
+    load %t5 b8 u add %rsp 88
+    set %rdx %t5
+  label 728
+    set %t0 lshr %rdx 32
+    set %rdx %t0
+  label 729
+    set %t0 add %rbp %rdx
+    set %rbp %t0
+  label 730
+    set %t0 lshr %rax 63
+    set %rax %t0
+  label 731
+    set %t0 add %rbp %rax
+    set %rbp %t0
+  label 732
+    set %t0 lshr %r14 63
+    set %r14 %t0
+  label 733
+    set %t0 add %rbp %r14
+    set %rbp %t0
+  label 734
+    set %rdx %r12
+  label 735
+    set %t0 or %rdx %rbp
+    set %rdx %t0
+  label 736
+    set %r14 add %r12 %rbp
+  label 737
+    store b8 add %rsp 40 %r14
+  label 738
+    set %t0 not %r14
+    set %r14 %t0
+  label 739
+    set %t0 and %r14 %rdx
+    set %r14 %t0
+  label 740
+    set %t0 and %rbp %r12
+    set %rbp %t0
+  label 741
+    set %t0 or %rbp %r14
+    set %rbp %t0
+  label 742
+    set %t0 not %r12
+    set %r12 %t0
+  label 743
+    set %t0 and %r12 %r9
+    set %r12 %t0
+  label 744
+    set %t0 or %rbx %r12
+    set %rbx %t0
+  label 745
+    set %t0 lshr %r11 32
+    set %r11 %t0
+  label 746
+    load %t5 b8 u add %rsp 64
+    set %r14 %t5
+  label 747
+    set %t0 mul %r14 %r15
+    set %r14 %t0
+  label 748
+    set %t0 add %r14 %r11
+    set %r14 %t0
+  label 749
+    set %t0 lshr %r13 32
+    set %r13 %t0
+  label 750
+    set %t0 add %r14 %r13
+    set %r14 %t0
+  label 751
+    set %t0 lshr %r8 32
+    set %r8 %t0
+  label 752
+    set %t0 add %r14 %r8
+    set %r14 %t0
+  label 753
+    set %t0 lshr %rbx 63
+    set %rbx %t0
+  label 754
+    set %t0 add %r14 %rbx
+    set %r14 %t0
+  label 755
+    set %t0 lshr %rbp 63
+    set %rbp %t0
+  label 756
+    set %t0 add %r14 %rbp
+    set %r14 %t0
+  label 757
+    load %t5 b4 u add %rsp 32
+    set %r8 %t5
+  label 758
+    set %rdx %rcx
+  label 759
+    set %t0 shl %rdx 32
+    set %rdx %t0
+  label 760
+    set %t0 or %r8 %rdx
+    set %r8 %t0
+  label 761
+    set %t0 add %r8 %rdi
+    set %r8 %t0
+  label 762
+    set %r9 %r14
+  label 763
+    set %t0 or %r9 %r8
+    set %r9 %t0
+  label 764
+    set %rbx add %r14 %r8
+  label 765
+    set %r11 %rbx
+  label 766
+    set %t0 not %r11
+    set %r11 %t0
+  label 767
+    set %t0 and %r11 %r9
+    set %r11 %t0
+  label 768
+    set %t0 and %r14 %r8
+    set %r14 %t0
+  label 769
+    set %t0 or %r14 %r11
+    set %r14 %t0
+  label 770
+    set %r9 %rdi
+  label 771
+    set %t0 or %r9 %rdx
+    set %r9 %t0
+  label 772
+    set %t0 not %r8
+    set %r8 %t0
+  label 773
+    set %t0 and %r8 %r9
+    set %r8 %t0
+  label 774
+    set %t0 and %rdx %rdi
+    set %rdx %t0
+  label 775
+    set %t0 or %rdx %r8
+    set %rdx %t0
+  label 776
+    load %t5 b8 u add %rsp 8
+    set %rdi %t5
+  label 777
+    set %t0 mul %rdi %r15
+    set %rdi %t0
+  label 778
+    set %t0 lshr %rsi 32
+    set %rsi %t0
+  label 779
+    set %t0 add %rdi %rsi
+    set %rdi %t0
+  label 780
+    set %t0 lshr %r10 32
+    set %r10 %t0
+  label 781
+    set %t0 add %rdi %r10
+    set %rdi %t0
+  label 782
+    set %t0 lshr %rcx 32
+    set %rcx %t0
+  label 783
+    set %t0 add %rdi %rcx
+    set %rdi %t0
+  label 784
+    set %t0 lshr %r14 63
+    set %r14 %t0
+  label 785
+    set %t0 lshr %rdx 63
+    set %rdx %t0
+  label 786
+    set %t0 add %rdi %rdx
+    set %rdi %t0
+  label 787
+    set %t0 add %rdi %r14
+    set %rdi %t0
+  label 788
+    set %rsi %rdi
+  label 789
+    set %rax zext32 %rsi
+  label 790
+    set %t0 mul %rax 977
+    set %r8 %t0
+  label 791
+    set %rdx %r8
+  label 792
+    set %t0 lshr %rdx 32
+    set %rdx %t0
+  label 793
+    set %t0 add %rdx %rax
+    set %rdx %t0
+  label 794
+    set %t0 lshr %rsi 32
+    set %rsi %t0
+  label 795
+    store b8 add %rsp 8 %rsi
+  label 796
+    set %t0 mul %rsi 977
+    set %rax %t0
+  label 797
+    store b8 %rsp %rax
+  label 798
+    set %rcx zext32 %rax
+  label 799
+    set %t0 add %rdx %rcx
+    set %rdx %t0
+  label 800
+    set %rcx zext32 %rbx
+  label 801
+    set %t0 mul %rcx 977
+    set %r11 %t0
+  label 802
+    set %r9 %r11
+  label 803
+    set %t0 lshr %r9 32
+    set %r9 %t0
+  label 804
+    set %t0 add %r9 %rcx
+    set %r9 %t0
+  label 805
+    set %r10 %rbx
+  label 806
+    set %t0 lshr %r10 32
+    set %r10 %t0
+  label 807
+    set %t0 mul %r10 977
+    set %rcx %t0
+  label 808
+    set %rbx zext32 %rcx
+  label 809
+    set %t0 add %r9 %rbx
+    set %r9 %t0
+  label 810
+    load %t5 b8 u add %rsp 192
+    set %rax %t5
+  label 811
+    set %rbx %rax
+  label 812
+    load %t5 b8 u add %rsp 216
+    set %rdi %t5
+  label 813
+    set %t0 or %rbx %rdi
+    set %rbx %t0
+  label 814
+    load %t5 b8 u add %rsp 96
+    set %r14 %t5
+  label 815
+    set %t0 not %r14
+    set %r14 %t0
+  label 816
+    set %t0 and %r14 %rbx
+    set %r14 %t0
+  label 817
+    set %t0 and %rax %rdi
+    set %rax %t0
+  label 818
+    set %t0 or %rax %r14
+    set %rax %t0
+  label 819
+    set %rbx %rax
+  label 820
+    load %t5 b8 u add %rsp 24
+    set %rsi %t5
+  label 821
+    set %t0 lshr %rsi 32
+    set %rsi %t0
+  label 822
+    load %t5 b8 u add %rsp 128
+    set %t0 add %rsi %t5
+    set %rsi %t0
+  label 823
+    load %t5 b8 u add %rsp 48
+    set %rdi %t5
+  label 824
+    set %t0 lshr %rdi 32
+    set %rdi %t0
+  label 825
+    set %t0 add %rsi %rdi
+    set %rsi %t0
+  label 826
+    set %t0 lshr %rbx 63
+    set %rbx %t0
+  label 827
+    set %t0 add %rsi %rbx
+    set %rsi %t0
+  label 828
+    load %t5 b8 u add %rsp 40
+    set %rax %t5
+  label 829
+    set %r14 zext32 %rax
+  label 830
+    set %t0 mul %r14 977
+    set %r15 %t0
+  label 831
+    set %rbx %r15
+  label 832
+    set %t0 lshr %rbx 32
+    set %rbx %t0
+  label 833
+    set %t0 add %rbx %r14
+    set %rbx %t0
+  label 834
+    set %r14 %rax
+  label 835
+    set %t0 lshr %r14 32
+    set %r14 %t0
+  label 836
+    set %t0 mul %r14 977
+    set %rdi %t0
+  label 837
+    set %r12 zext32 %rdi
+  label 838
+    set %t0 add %rbx %r12
+    set %rbx %t0
+  label 839
+    set %r13 zext32 %r15
+  label 840
+    set %r15 %rbx
+  label 841
+    set %t0 shl %r15 32
+    set %r15 %t0
+  label 842
+    set %t0 or %r13 %r15
+    set %r13 %t0
+  label 843
+    load %t5 b8 u add %rsp 256
+    set %rax %t5
+  label 844
+    set %t0 add %r13 %rax
+    set %r13 %t0
+  label 845
+    set %rbp %r13
+  label 846
+    set %t0 or %rbp %rsi
+    set %rbp %t0
+  label 847
+    set %t0 add %rsi %r13
+    set %rsi %t0
+  label 848
+    store b8 add %rsp 24 %rsi
+  label 849
+    set %t0 not %rsi
+    set %rsi %t0
+  label 850
+    set %t0 and %rsi %rbp
+    set %rsi %t0
+  label 851
+    set %rbp %r15
+  label 852
+    set %t0 or %rbp %rax
+    set %rbp %t0
+  label 853
+    set %t0 not %r13
+    set %r13 %t0
+  label 854
+    set %t0 and %r13 %rbp
+    set %r13 %t0
+  label 855
+    set %t0 and %r15 %rax
+    set %r15 %t0
+  label 856
+    set %t0 or %r15 %r13
+    set %r15 %t0
+  label 857
+    set %t0 lshr %rdi 32
+    set %rdi %t0
+  label 858
+    set %t0 add %rdi %r14
+    set %rdi %t0
+  label 859
+    set %t0 lshr %rbx 32
+    set %rbx %t0
+  label 860
+    set %t0 add %rdi %rbx
+    set %rdi %t0
+  label 861
+    set %t0 lshr %r15 63
+    set %r15 %t0
+  label 862
+    set %t0 add %rdi %r15
+    set %rdi %t0
+  label 863
+    set %r14 zext32 %r11
+  label 864
+    set %t0 lshr %rsi 63
+    set %rsi %t0
+  label 865
+    set %t0 add %rdi %rsi
+    set %rdi %t0
+  label 866
+    set %r11 %r9
+  label 867
+    set %t0 shl %r11 32
+    set %r11 %t0
+  label 868
+    set %t0 or %r14 %r11
+    set %r14 %t0
+  label 869
+    load %t5 b8 u add %rsp 200
+    set %rax %t5
+  label 870
+    set %t0 add %r14 %rax
+    set %r14 %t0
+  label 871
+    set %r15 %r14
+  label 872
+    set %t0 or %r15 %rdi
+    set %r15 %t0
+  label 873
+    set %t0 add %rdi %r14
+    set %rdi %t0
+  label 874
+    set %rbx %rdi
+  label 875
+    set %t0 not %rbx
+    set %rbx %t0
+  label 876
+    set %t0 and %rbx %r15
+    set %rbx %t0
+  label 877
+    set %r15 %r11
+  label 878
+    set %t0 or %r15 %rax
+    set %r15 %t0
+  label 879
+    set %t0 not %r14
+    set %r14 %t0
+  label 880
+    set %t0 and %r14 %r15
+    set %r14 %t0
+  label 881
+    set %t0 and %r11 %rax
+    set %r11 %t0
+  label 882
+    set %t0 or %r11 %r14
+    set %r11 %t0
+  label 883
+    set %t0 lshr %rcx 32
+    set %rcx %t0
+  label 884
+    set %t0 add %rcx %r10
+    set %rcx %t0
+  label 885
+    set %r10 zext32 %r8
+  label 886
+    set %t0 lshr %r9 32
+    set %r9 %t0
+  label 887
+    set %t0 add %rcx %r9
+    set %rcx %t0
+  label 888
+    set %r8 %rdx
+  label 889
+    set %t0 shl %r8 32
+    set %r8 %t0
+  label 890
+    set %t0 or %r10 %r8
+    set %r10 %t0
+  label 891
+    load %t5 b8 u add %rsp 120
+    set %rax %t5
+  label 892
+    set %t0 add %r10 %rax
+    set %r10 %t0
+  label 893
+    set %t0 lshr %rbx 63
+    set %rbx %t0
+  label 894
+    set %t0 lshr %r11 63
+    set %r11 %t0
+  label 895
+    set %t0 add %rcx %r11
+    set %rcx %t0
+  label 896
+    set %t0 add %rcx %rbx
+    set %rcx %t0
+  label 897
+    set %r9 %rcx
+  label 898
+    set %t0 or %r9 %r10
+    set %r9 %t0
+  label 899
+    set %t0 add %rcx %r10
+    set %rcx %t0
+  label 900
+    set %r11 %rcx
+  label 901
+    set %t0 not %r11
+    set %r11 %t0
+  label 902
+    set %t0 and %r11 %r9
+    set %r11 %t0
+  label 903
+    set %r9 %r8
+  label 904
+    set %t0 or %r9 %rax
+    set %r9 %t0
+  label 905
+    set %t0 not %r10
+    set %r10 %t0
+  label 906
+    set %t0 and %r10 %r9
+    set %r10 %t0
+  label 907
+    set %t0 and %r8 %rax
+    set %r8 %t0
+  label 908
+    set %t0 lshr %r11 63
+    set %r11 %t0
+  label 909
+    set %t0 or %r8 %r10
+    set %r8 %t0
+  label 910
+    set %t0 lshr %r8 63
+    set %r8 %t0
+  label 911
+    set %t0 lshr %rdx 32
+    set %rdx %t0
+  label 912
+    load %t5 b8 u %rsp
+    set %rax %t5
+  label 913
+    set %t0 lshr %rax 32
+    set %rax %t0
+  label 914
+    load %t5 b8 u add %rsp 8
+    set %t0 add %rax %t5
+    set %rax %t0
+  label 915
+    set %t0 add %rax %rdx
+    set %rax %t0
+  label 916
+    set %t0 add %rax %r8
+    set %rax %t0
+  label 917
+    set %t0 add %rax %r11
+    set %rax %t0
+  label 918
+    set %rdx zext32 %rax
+  label 919
+    set %r11 %rax
+  label 920
+    set %t0 mul %rdx 977
+    set %r8 %t0
+  label 921
+    set %rsi zext32 %r8
+  label 922
+    set %t0 lshr %r8 32
+    set %r8 %t0
+  label 923
+    set %t0 lshr %r11 32
+    set %r11 %t0
+  label 924
+    set %t1 mulh %r11 977
+    set %t0 mul %r11 977
+    set %r9 %t0
+  label 925
+    set %t0 add %r9 %rdx
+    set %r9 %t0
+  label 926
+    set %t0 add %r9 %r8
+    set %r9 %t0
+  label 927
+    set %rdx %r9
+  label 928
+    set %t0 shl %rdx 32
+    set %rdx %t0
+  label 929
+    set %t0 or %rsi %rdx
+    set %rsi %t0
+  label 930
+    load %t5 b8 u add %rsp 96
+    set %rax %t5
+  label 931
+    set %t0 add %rsi %rax
+    set %rsi %t0
+  label 932
+    set %r8 %rdx
+  label 933
+    set %t0 or %r8 %rax
+    set %r8 %t0
+  label 934
+    set %r10 %rsi
+  label 935
+    set %t0 not %r10
+    set %r10 %t0
+  label 936
+    set %t0 and %r10 %r8
+    set %r10 %t0
+  label 937
+    set %t0 and %rdx %rax
+    set %rdx %t0
+  label 938
+    set %t0 or %rdx %r10
+    set %rdx %t0
+  label 939
+    set %t0 lshr %rdx 63
+    set %rdx %t0
+  label 940
+    set %t0 lshr %r9 32
+    set %r9 %t0
+  label 941
+    load %t5 b8 u add %rsp 24
+    set %rax %t5
+  label 942
+    set %t0 add %r11 %rax
+    set %r11 %t0
+  label 943
+    set %t0 add %r11 %r9
+    set %r11 %t0
+  label 944
+    set %t0 add %r11 %rdx
+    set %r11 %t0
+  label 945
+    set %r8 %r11
+  label 946
+    set %t0 not %r8
+    set %r8 %t0
+  label 947
+    set %t0 and %r8 %rax
+    set %r8 %t0
+  label 948
+    set %t0 lshr %r8 63
+    set %r8 %t0
+  label 949
+    set %t0 add %r8 %rdi
+    set %r8 %t0
+  label 950
+    set %r9 %r8
+  label 951
+    set %t0 not %r9
+    set %r9 %t0
+  label 952
+    set %t0 and %r9 %rdi
+    set %r9 %t0
+  label 953
+    set %t0 lshr %r9 63
+    set %r9 %t0
+  label 954
+    set %t0 add %r9 %rcx
+    set %r9 %t0
+  label 955
+    set %rdx %r9
+  label 956
+    set %t0 not %rdx
+    set %rdx %t0
+  label 957
+    set %t0 and %rdx %rcx
+    set %rdx %t0
+  label 958
+    set %t0 ashr %rdx 63
+    set %rdx %t0
+  label 959
+    set %rdi 0x1000003d1
+  label 960
+    set %t0 and %rdx %rdi
+    set %rdx %t0
+  label 961
+    set %t0 add %rdx %rsi
+    set %rdx %t0
+  label 962
+    set %t0 add %rdi %rdx
+    set %rdi %t0
+  label 963
+    set %rcx %rdx
+  label 964
+    set %t0 not %rcx
+    set %rcx %t0
+  label 965
+    set %t0 and %rcx %rsi
+    set %rcx %t0
+  label 966
+    set %t0 lshr %rcx 63
+    set %rcx %t0
+  label 967
+    set %t0 add %rcx %r11
+    set %rcx %t0
+  label 968
+    set %rsi %rcx
+  label 969
+    set %t0 not %rsi
+    set %rsi %t0
+  label 970
+    set %t0 and %rsi %r11
+    set %rsi %t0
+  label 971
+    set %t0 lshr %rsi 63
+    set %rsi %t0
+  label 972
+    set %t0 add %rsi %r8
+    set %rsi %t0
+  label 973
+    set %rbx %rsi
+  label 974
+    set %t0 not %rbx
+    set %rbx %t0
+  label 975
+    set %t0 and %rbx %r8
+    set %rbx %t0
+  label 976
+    set %t0 lshr %rbx 63
+    set %rbx %t0
+  label 977
+    set %t0 add %rbx %r9
+    set %rbx %t0
+  label 978
+    set %r8 0xfffffffefffffc2e
+  label 979
+    set %t0 sub %r8 %rdx
+    set %r8 %t0
+  label 980
+    set %t0 and %r8 %rdx
+    set %r8 %t0
+  label 981
+    set %t0 lshr %r8 63
+    set %r8 %t0
+  label 982
+    set %t0 add %r8 %rcx
+    set %r8 %t0
+  label 983
+    set %r9 %r8
+  label 984
+    set %t0 not %r9
+    set %r9 %t0
+  label 985
+    set %t0 and %r9 %rcx
+    set %r9 %t0
+  label 986
+    set %t0 lshr %r9 63
+    set %r9 %t0
+  label 987
+    set %t0 add %r9 %rsi
+    set %r9 %t0
+  label 988
+    set %r10 %r9
+  label 989
+    set %t0 not %r10
+    set %r10 %t0
+  label 990
+    set %t0 and %r10 %rsi
+    set %r10 %t0
+  label 991
+    set %t0 lshr %r10 63
+    set %r10 %t0
+  label 992
+    set %t0 add %r10 %rbx
+    set %r10 %t0
+  label 993
+    set %r11 %rbx
+  label 994
+    set %t0 not %r11
+    set %r11 %t0
+  label 995
+    set %t0 or %r11 %r10
+    set %r11 %t0
+  label 996
+    set %t0 ashr %r11 63
+    set %r11 %t0
+  label 997
+    set %t0 xor %rdx %rdi
+    set %rdx %t0
+  label 998
+    set %t0 and %rdx %r11
+    set %rdx %t0
+  label 999
+    set %t0 xor %rdx %rdi
+    set %rdx %t0
+  label 1000
+    set %t0 xor %rcx %r8
+    set %rcx %t0
+  label 1001
+    set %t0 and %rcx %r11
+    set %rcx %t0
+  label 1002
+    set %t0 xor %rcx %r8
+    set %rcx %t0
+  label 1003
+    set %t0 xor %rsi %r9
+    set %rsi %t0
+  label 1004
+    set %t0 and %rsi %r11
+    set %rsi %t0
+  label 1005
+    set %t0 xor %rsi %r9
+    set %rsi %t0
+  label 1006
+    set %t0 xor %rbx %r10
+    set %rbx %t0
+  label 1007
+    set %t0 and %rbx %r11
+    set %rbx %t0
+  label 1008
+    set %t0 xor %rbx %r10
+    set %rbx %t0
+  label 1009
+    load %t5 b8 u add %rsp 224
+    set %rax %t5
+  label 1010
+    store b8 add %rax 8 %rdx
+  label 1011
+    store b8 add %rax 16 %rcx
+  label 1012
+    store b8 add %rax 24 %rsi
+  label 1013
+    store b8 add %rax 32 %rbx
+  label 1014
+    set %t0 add %rsp 264
+    set %cf ult %t0 %rsp
+    set %ovf and lshr and xor %rsp %t0 xor 264 %t0 63 1
+    set %zf ult %t0 1
+    set %sf and lshr %t0 63 1
+    set %pf %t0
+    set %rsp %t0
+  label 1015
+    load %t0 b8 u %rsp
+    set %rsp add %rsp 8
+    set %rbx %t0
+  label 1016
+    load %t0 b8 u %rsp
+    set %rsp add %rsp 8
+    set %r12 %t0
+  label 1017
+    load %t0 b8 u %rsp
+    set %rsp add %rsp 8
+    set %r13 %t0
+  label 1018
+    load %t0 b8 u %rsp
+    set %rsp add %rsp 8
+    set %r14 %t0
+  label 1019
+    load %t0 b8 u %rsp
+    set %rsp add %rsp 8
+    set %r15 %t0
+  label 1020
+    load %t0 b8 u %rsp
+    set %rsp add %rsp 8
+    set %rbp %t0
+  label 1021
+    load %ra b8 u %rsp
+    ret
+  label 1022
+    set %t0 and zext32 %rax zext32 %rax
+    set %zf ult %t0 1
+  label 1023
+    if cmp ne %zf 0 26
+  label 1024
+    set %rdi %rsi
+  label 1025
+    abort
+  label 1026
+    goto 26
+    abort
+
+fn l_RoundTripX64_mask__u64__O3__p3_feMulMaskO3P3___boxed 0x1011860 0 63
+  label 0
+    set %t0 %rbx
+    set %rsp sub %rsp 8
+    store b8 %rsp %t0
+  label 1
+    set %rbx %rdi
+  label 2
+    set %rsp sub %rsp 8
+    store b8 %rsp 0x1011869
+    call 0x1011869 fn 17
+    set %rsp add %rsp 8
+  label 3
+    load %t5 b4 u %rbx
+    set %rcx %t5
+  label 4
+    set %t0 zext32 sub zext32 %rcx 2
+    set %cf ult zext32 %rcx 2
+    set %ovf and lshr and xor zext32 %rcx 2 xor zext32 %rcx %t0 31 1
+    set %sf and lshr %t0 31 1
+  label 5
+    set %t0 xor %sf %ovf
+    if cmp ne %t0 0 10
+  label 6
+    set %t0 zext32 sub zext32 %rcx 1
+    set %ovf ult xor zext32 %rcx 0x80000000 1
+    set %zf ult %t0 1
+    set %sf and lshr %t0 31 1
+    set %pf %t0
+    set %rcx %t0
+  label 7
+    store b4 %rbx zext32 %rcx
+  label 8
+    load %t0 b8 u %rsp
+    set %rsp add %rsp 8
+    set %rbx %t0
+  label 9
+    load %ra b8 u %rsp
+    ret
+  label 10
+    set %t0 and zext32 %rcx zext32 %rcx
+    set %cf 0
+    set %ovf 0
+    set %zf ult %t0 1
+    set %sf and lshr %t0 31 1
+    set %pf %t0
+  label 11
+    if cmp ne %zf 0 16
+  label 12
+    set %rdi %rbx
+  label 13
+    set %rbx %rax
+  label 14
+    abort
+  label 15
+    set %rax %rbx
+  label 16
+    load %t0 b8 u %rsp
+    set %rsp add %rsp 8
+    set %rbx %t0
+  label 17
+    load %ra b8 u %rsp
+    ret
+    abort
+
+fn initialize_Gen__mask__u64__O3__p3 0x1011890 0 182
+  label 0
+    set %t0 %rbx
+    set %rsp sub %rsp 8
+    store b8 %rsp %t0
+  label 1
+    load %t4 b1 u 0x1013cf4
+    set %t0 zext8 sub %t4 0
+    set %zf ult %t0 1
+  label 2
+    if cmp ne %zf 0 10
+  label 3
+    set %rdi 16
+  label 4
+    abort
+  label 5
+    store b4 %rax 1
+  label 6
+    store b2 add %rax 6 1
+  label 7
+    store b8 add %rax 8 1
+  label 8
+    load %t0 b8 u %rsp
+    set %rsp add %rsp 8
+    set %rbx %t0
+  label 9
+    load %ra b8 u %rsp
+    ret
+  label 10
+    set %rbx zext32 %rdi
+  label 11
+    store b1 0x1013cf4 1
+  label 12
+    set %rax 0
+  label 13
+    abort
+  label 14
+    set %rbx zext8 %rbx
+  label 15
+    set %rdi zext32 %rbx
+  label 16
+    abort
+  label 17
+    load %t5 b1 u add %rax 7
+    set %rcx %t5
+  label 18
+    set %t0 zext32 shl zext32 %rcx 24
+    set %rcx %t0
+  label 19
+    set %t0 zext32 sub zext32 %rcx 0x1000000
+    set %cf ult zext32 %rcx 0x1000000
+    set %ovf and lshr and xor zext32 %rcx 0x1000000 xor zext32 %rcx %t0 31 1
+    set %zf ult %t0 1
+    set %sf and lshr %t0 31 1
+    set %pf %t0
+  label 20
+    if cmp ne %zf 0 43
+  label 21
+    load %t5 b4 u %rax
+    set %rcx %t5
+  label 22
+    set %t0 zext32 sub zext32 %rcx 2
+    set %ovf and lshr and xor zext32 %rcx 2 xor zext32 %rcx %t0 31 1
+    set %sf and lshr %t0 31 1
+  label 23
+    set %t0 xor %sf %ovf
+    if cmp ne %t0 0 51
+  label 24
+    set %t0 zext32 sub zext32 %rcx 1
+    set %rcx %t0
+  label 25
+    store b4 %rax zext32 %rcx
+  label 26
+    set %rdi zext32 %rbx
+  label 27
+    abort
+  label 28
+    load %t5 b1 u add %rax 7
+    set %rcx %t5
+  label 29
+    set %t0 zext32 shl zext32 %rcx 24
+    set %rcx %t0
+  label 30
+    set %t0 zext32 sub zext32 %rcx 0x1000000
+    set %cf ult zext32 %rcx 0x1000000
+    set %ovf and lshr and xor zext32 %rcx 0x1000000 xor zext32 %rcx %t0 31 1
+    set %zf ult %t0 1
+    set %sf and lshr %t0 31 1
+    set %pf %t0
+  label 31
+    if cmp ne %zf 0 43
+  label 32
+    load %t5 b4 u %rax
+    set %rcx %t5
+  label 33
+    set %t0 zext32 sub zext32 %rcx 2
+    set %ovf and lshr and xor zext32 %rcx 2 xor zext32 %rcx %t0 31 1
+    set %sf and lshr %t0 31 1
+  label 34
+    set %t0 xor %sf %ovf
+    if cmp ne %t0 0 56
+  label 35
+    set %t0 zext32 sub zext32 %rcx 1
+    set %rcx %t0
+  label 36
+    store b4 %rax zext32 %rcx
+  label 37
+    set %rdi zext32 %rbx
+  label 38
+    abort
+  label 39
+    load %t5 b1 u add %rax 7
+    set %rcx %t5
+  label 40
+    set %t0 zext32 shl zext32 %rcx 24
+    set %rcx %t0
+  label 41
+    set %t0 zext32 sub zext32 %rcx 0x1000000
+    set %cf ult zext32 %rcx 0x1000000
+    set %ovf and lshr and xor zext32 %rcx 0x1000000 xor zext32 %rcx %t0 31 1
+    set %zf ult %t0 1
+    set %sf and lshr %t0 31 1
+    set %pf %t0
+  label 42
+    if cmp eq %zf 0 45
+  label 43
+    load %t0 b8 u %rsp
+    set %rsp add %rsp 8
+    set %rbx %t0
+  label 44
+    load %ra b8 u %rsp
+    ret
+  label 45
+    load %t5 b4 u %rax
+    set %rcx %t5
+  label 46
+    set %t0 zext32 sub zext32 %rcx 2
+    set %ovf and lshr and xor zext32 %rcx 2 xor zext32 %rcx %t0 31 1
+    set %sf and lshr %t0 31 1
+  label 47
+    set %t0 xor %sf %ovf
+    if cmp ne %t0 0 61
+  label 48
+    set %t0 zext32 sub zext32 %rcx 1
+    set %rcx %t0
+  label 49
+    store b4 %rax zext32 %rcx
+  label 50
+    goto 3
+  label 51
+    set %t0 and zext32 %rcx zext32 %rcx
+    set %zf ult %t0 1
+  label 52
+    if cmp ne %zf 0 26
+  label 53
+    set %rdi %rax
+  label 54
+    abort
+  label 55
+    goto 26
+  label 56
+    set %t0 and zext32 %rcx zext32 %rcx
+    set %zf ult %t0 1
+  label 57
+    if cmp ne %zf 0 37
+  label 58
+    set %rdi %rax
+  label 59
+    abort
+  label 60
+    goto 37
+  label 61
+    set %t0 and zext32 %rcx zext32 %rcx
+    set %zf ult %t0 1
+  label 62
+    if cmp ne %zf 0 3
+  label 63
+    set %rdi %rax
+  label 64
+    abort
+  label 65
+    goto 3
+    abort

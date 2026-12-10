@@ -3,3 +3,13 @@ obj/
 census/
 WinnowAsm/Generated/
 lake-manifest.json
+
+# Compiled round-trip / hardening binaries, toolchain symlinks, and Python cache
+*.elf
+*.o
+*.out
+*.pyc
+__pycache__/
+.DS_Store
+roundtrip/**/.bin/
+roundtrip/**/ld.lld

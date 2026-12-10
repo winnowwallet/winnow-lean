@@ -1,0 +1,1246 @@
+# decompile --to lprog: 17 functions, 819 instructions, 4 of them `abort` (not covered by the lift), 0 symbols left out
+lprog 17
+
+fn lean_alloc_small_object_core 0x1010000 0 12
+  label 0
+    set %t0 0
+    set %cf 0
+    set %ovf 0
+    set %zf 1
+    set %sf 0
+    set %pf 0
+    set %rax 0
+  label 1
+    load %ra b8 u %rsp
+    ret
+    abort
+
+fn lean_dec_ref_cold 0x1010003 0 4
+  label 0
+    load %ra b8 u %rsp
+    ret
+    abort
+
+fn mi_free 0x1010004 0 4
+  label 0
+    load %ra b8 u %rsp
+    ret
+    abort
+
+fn free 0x1010005 0 4
+  label 0
+    load %ra b8 u %rsp
+    ret
+    abort
+
+fn _rt_start 0x1010006 0 4
+  label 0
+    load %ra b8 u %rsp
+    ret
+    abort
+
+fn lean_secpct_wipe_fe 0x1010010 0 29
+  label 0
+    set %t0 %rax
+    set %rsp sub %rsp 8
+    store b8 %rsp %t0
+  label 1
+    set %rax add %rdi 8
+  label 2
+    store b8 add %rdi 32 0
+  label 3
+    store b8 add %rdi 24 0
+  label 4
+    store b8 add %rdi 16 0
+  label 5
+    store b8 add %rdi 8 0
+  label 6
+    set %rsp sub %rsp 8
+    store b8 %rsp 0x101003a
+    call 0x101003a fn 3
+    set %rsp add %rsp 8
+  label 7
+    set %rax 1
+  label 8
+    load %t0 b8 u %rsp
+    set %rsp add %rsp 8
+    set %rcx %t0
+  label 9
+    load %ra b8 u %rsp
+    ret
+    abort
+
+fn lean_secpct_wipe_fe_naive_dse 0x1010050 0 19
+  label 0
+    set %t0 %rax
+    set %rsp sub %rsp 8
+    store b8 %rsp %t0
+  label 1
+    set %rsp sub %rsp 8
+    store b8 %rsp 0x1010056
+    call 0x1010056 fn 3
+    set %rsp add %rsp 8
+  label 2
+    set %rax 1
+  label 3
+    load %t0 b8 u %rsp
+    set %rsp add %rsp 8
+    set %rcx %t0
+  label 4
+    load %ra b8 u %rsp
+    ret
+    abort
+
+fn l_Hardened_ctBarrier___boxed 0x1010060 0 67
+  label 0
+    set %t0 %rbx
+    set %rsp sub %rsp 8
+    store b8 %rsp %t0
+  label 1
+    load %t5 b8 u add %rdi 8
+    set %rbx %t5
+  label 2
+    load %t5 b4 u %rdi
+    set %rax %t5
+  label 3
+    set %t0 zext32 sub zext32 %rax 2
+    set %cf ult zext32 %rax 2
+    set %ovf and lshr and xor zext32 %rax 2 xor zext32 %rax %t0 31 1
+    set %sf and lshr %t0 31 1
+  label 4
+    set %t0 xor %sf %ovf
+    if cmp ne %t0 0 15
+  label 5
+    set %t0 zext32 sub zext32 %rax 1
+    set %ovf ult xor zext32 %rax 0x80000000 1
+    set %zf ult %t0 1
+    set %sf and lshr %t0 31 1
+    set %pf %t0
+    set %rax %t0
+  label 6
+    store b4 %rdi zext32 %rax
+  label 7
+    set %rdi 16
+  label 8
+    set %rsp sub %rsp 8
+    store b8 %rsp 0x101007a
+    call 0x101007a fn 0
+    set %rsp add %rsp 8
+  label 9
+    store b4 %rax 1
+  label 10
+    load %t5 b2 u add %rax 4
+    set %rcx %t5
+  label 11
+    store b4 add %rax 4 zext32 %rcx
+  label 12
+    store b8 add %rax 8 %rbx
+  label 13
+    load %t0 b8 u %rsp
+    set %rsp add %rsp 8
+    set %rbx %t0
+  label 14
+    load %ra b8 u %rsp
+    ret
+  label 15
+    set %t0 and zext32 %rax zext32 %rax
+    set %cf 0
+    set %ovf 0
+    set %zf ult %t0 1
+    set %sf and lshr %t0 31 1
+    set %pf %t0
+  label 16
+    if cmp ne %zf 0 7
+  label 17
+    set %rsp sub %rsp 8
+    store b8 %rsp 0x1010096
+    call 0x1010096 fn 1
+    set %rsp add %rsp 8
+  label 18
+    goto 7
+    abort
+
+fn l_Hardened_ctMask 0x1010098 0 14
+  label 0
+    set %rax %rdi
+  label 1
+    set %t0 neg %rax
+    set %cf ult 0 %rax
+    set %ovf ult xor %t0 0x8000000000000000 1
+    set %zf ult %t0 1
+    set %sf and lshr %t0 63 1
+    set %pf %t0
+    set %rax %t0
+  label 2
+    load %ra b8 u %rsp
+    ret
+    abort
+
+fn l_Hardened_ctMask___boxed 0x10100a0 0 70
+  label 0
+    set %t0 %rbx
+    set %rsp sub %rsp 8
+    store b8 %rsp %t0
+  label 1
+    load %t5 b8 u add %rdi 8
+    set %rbx %t5
+  label 2
+    load %t5 b4 u %rdi
+    set %rax %t5
+  label 3
+    set %t0 zext32 sub zext32 %rax 2
+    set %ovf and lshr and xor zext32 %rax 2 xor zext32 %rax %t0 31 1
+    set %sf and lshr %t0 31 1
+  label 4
+    set %t0 xor %sf %ovf
+    if cmp ne %t0 0 16
+  label 5
+    set %t0 zext32 sub zext32 %rax 1
+    set %rax %t0
+  label 6
+    store b4 %rdi zext32 %rax
+  label 7
+    set %t0 neg %rbx
+    set %cf ult 0 %rbx
+    set %ovf ult xor %t0 0x8000000000000000 1
+    set %zf ult %t0 1
+    set %sf and lshr %t0 63 1
+    set %pf %t0
+    set %rbx %t0
+  label 8
+    set %rdi 16
+  label 9
+    set %rsp sub %rsp 8
+    store b8 %rsp 0x10100bd
+    call 0x10100bd fn 0
+    set %rsp add %rsp 8
+  label 10
+    store b4 %rax 1
+  label 11
+    load %t5 b2 u add %rax 4
+    set %rcx %t5
+  label 12
+    store b4 add %rax 4 zext32 %rcx
+  label 13
+    store b8 add %rax 8 %rbx
+  label 14
+    load %t0 b8 u %rsp
+    set %rsp add %rsp 8
+    set %rbx %t0
+  label 15
+    load %ra b8 u %rsp
+    ret
+  label 16
+    set %t0 and zext32 %rax zext32 %rax
+    set %cf 0
+    set %ovf 0
+    set %zf ult %t0 1
+    set %sf and lshr %t0 31 1
+    set %pf %t0
+  label 17
+    if cmp ne %zf 0 7
+  label 18
+    set %rsp sub %rsp 8
+    store b8 %rsp 0x10100d9
+    call 0x10100d9 fn 1
+    set %rsp add %rsp 8
+  label 19
+    goto 7
+    abort
+
+fn l_Hardened_feCtEq 0x10100e0 0 62
+  label 0
+    load %t5 b8 u add %rsi 8
+    set %rax %t5
+  label 1
+    load %t5 b8 u add %rsi 16
+    set %rcx %t5
+  label 2
+    load %t5 b8 u add %rsi 24
+    set %rdx %t5
+  label 3
+    load %t5 b8 u add %rsi 32
+    set %rsi %t5
+  label 4
+    load %t5 b8 u add %rdi 8
+    set %t0 xor %rax %t5
+    set %rax %t0
+  label 5
+    load %t5 b8 u add %rdi 16
+    set %t0 xor %rcx %t5
+    set %rcx %t0
+  label 6
+    load %t5 b8 u add %rdi 24
+    set %t0 xor %rdx %t5
+    set %rdx %t0
+  label 7
+    load %t5 b8 u add %rdi 32
+    set %t0 xor %rsi %t5
+    set %rsi %t0
+  label 8
+    set %t0 or %rcx %rax
+    set %rcx %t0
+  label 9
+    set %t0 or %rsi %rdx
+    set %rsi %t0
+  label 10
+    set %t0 or %rsi %rcx
+    set %rsi %t0
+  label 11
+    set %rax 0
+  label 12
+    set %t0 and %rsi %rsi
+    set %zf ult %t0 1
+  label 13
+    set %rax or and %rax not 255 %zf
+  label 14
+    set %rcx 0
+  label 15
+    set %rdi 0
+  label 16
+    set %rdx 0
+  label 17
+    set %t0 0
+    set %cf 0
+    set %ovf 0
+    set %zf 1
+    set %sf 0
+    set %pf 0
+    set %rsi 0
+  label 18
+    load %ra b8 u %rsp
+    ret
+    abort
+
+fn l_Hardened_feCtEq___boxed 0x1010120 0 164
+  label 0
+    set %t0 %r14
+    set %rsp sub %rsp 8
+    store b8 %rsp %t0
+  label 1
+    set %t0 %rbx
+    set %rsp sub %rsp 8
+    store b8 %rsp %t0
+  label 2
+    set %t0 %rax
+    set %rsp sub %rsp 8
+    store b8 %rsp %t0
+  label 3
+    load %t5 b8 u add %rsi 8
+    set %rax %t5
+  label 4
+    load %t5 b8 u add %rsi 16
+    set %rcx %t5
+  label 5
+    load %t5 b8 u add %rsi 24
+    set %rdx %t5
+  label 6
+    load %t5 b8 u add %rsi 32
+    set %rbx %t5
+  label 7
+    load %t5 b8 u add %rdi 8
+    set %t0 xor %rax %t5
+    set %rax %t0
+  label 8
+    load %t5 b8 u add %rdi 16
+    set %t0 xor %rcx %t5
+    set %rcx %t0
+  label 9
+    load %t5 b8 u add %rdi 24
+    set %t0 xor %rdx %t5
+    set %rdx %t0
+  label 10
+    set %t0 or %rcx %rax
+    set %rcx %t0
+  label 11
+    load %t5 b8 u add %rdi 32
+    set %t0 xor %rbx %t5
+    set %rbx %t0
+  label 12
+    set %t0 or %rbx %rdx
+    set %rbx %t0
+  label 13
+    set %t0 or %rbx %rcx
+    set %rbx %t0
+  label 14
+    load %t5 b4 u %rsi
+    set %rax %t5
+  label 15
+    set %t0 zext32 sub zext32 %rax 2
+    set %ovf and lshr and xor zext32 %rax 2 xor zext32 %rax %t0 31 1
+    set %sf and lshr %t0 31 1
+  label 16
+    set %t0 xor %sf %ovf
+    if cmp ne %t0 0 37
+  label 17
+    set %t0 zext32 sub zext32 %rax 1
+    set %rax %t0
+  label 18
+    store b4 %rsi zext32 %rax
+  label 19
+    load %t5 b4 u %rdi
+    set %rax %t5
+  label 20
+    set %t0 zext32 sub zext32 %rax 2
+    set %ovf and lshr and xor zext32 %rax 2 xor zext32 %rax %t0 31 1
+    set %sf and lshr %t0 31 1
+  label 21
+    set %t0 xor %sf %ovf
+    if cmp ne %t0 0 44
+  label 22
+    set %t0 zext32 sub zext32 %rax 1
+    set %rax %t0
+  label 23
+    store b4 %rdi zext32 %rax
+  label 24
+    set %r14 0
+  label 25
+    set %t0 and %rbx %rbx
+    set %cf 0
+    set %ovf 0
+    set %zf ult %t0 1
+    set %sf and lshr %t0 63 1
+    set %pf %t0
+  label 26
+    set %r14 or and %r14 not 255 %zf
+  label 27
+    set %rdi 16
+  label 28
+    set %rsp sub %rsp 8
+    store b8 %rsp 0x1010177
+    call 0x1010177 fn 0
+    set %rsp add %rsp 8
+  label 29
+    store b4 %rax 1
+  label 30
+    load %t5 b2 u add %rax 4
+    set %rcx %t5
+  label 31
+    store b4 add %rax 4 zext32 %rcx
+  label 32
+    store b8 add %rax 8 %r14
+  label 33
+    set %t0 add %rsp 8
+    set %cf ult %t0 %rsp
+    set %ovf and lshr and xor %rsp %t0 xor 8 %t0 63 1
+    set %zf ult %t0 1
+    set %sf and lshr %t0 63 1
+    set %pf %t0
+    set %rsp %t0
+  label 34
+    load %t0 b8 u %rsp
+    set %rsp add %rsp 8
+    set %rbx %t0
+  label 35
+    load %t0 b8 u %rsp
+    set %rsp add %rsp 8
+    set %r14 %t0
+  label 36
+    load %ra b8 u %rsp
+    ret
+  label 37
+    set %t0 and zext32 %rax zext32 %rax
+    set %cf 0
+    set %ovf 0
+    set %zf ult %t0 1
+    set %sf and lshr %t0 31 1
+    set %pf %t0
+  label 38
+    if cmp ne %zf 0 19
+  label 39
+    set %r14 %rdi
+  label 40
+    set %rdi %rsi
+  label 41
+    set %rsp sub %rsp 8
+    store b8 %rsp 0x101019f
+    call 0x101019f fn 1
+    set %rsp add %rsp 8
+  label 42
+    set %rdi %r14
+  label 43
+    goto 19
+  label 44
+    set %t0 and zext32 %rax zext32 %rax
+    set %cf 0
+    set %ovf 0
+    set %zf ult %t0 1
+    set %sf and lshr %t0 31 1
+    set %pf %t0
+  label 45
+    if cmp ne %zf 0 24
+  label 46
+    set %rsp sub %rsp 8
+    store b8 %rsp 0x10101ad
+    call 0x10101ad fn 1
+    set %rsp add %rsp 8
+  label 47
+    goto 24
+    abort
+
+fn l_Hardened_feAddHardened 0x10101b0 0 410
+  label 0
+    set %t0 %rbp
+    set %rsp sub %rsp 8
+    store b8 %rsp %t0
+  label 1
+    set %t0 %r15
+    set %rsp sub %rsp 8
+    store b8 %rsp %t0
+  label 2
+    set %t0 %r14
+    set %rsp sub %rsp 8
+    store b8 %rsp %t0
+  label 3
+    set %t0 %rbx
+    set %rsp sub %rsp 8
+    store b8 %rsp %t0
+  label 4
+    set %t0 %rax
+    set %rsp sub %rsp 8
+    store b8 %rsp %t0
+  label 5
+    set %rbx %rsi
+  label 6
+    set %r14 %rdi
+  label 7
+    load %t5 b4 u %rsi
+    set %rbp %t5
+  label 8
+    set %rax %rsi
+  label 9
+    set %t0 zext32 sub zext32 %rbp 1
+    set %cf ult zext32 %rbp 1
+    set %ovf and lshr and xor zext32 %rbp 1 xor zext32 %rbp %t0 31 1
+    set %zf ult %t0 1
+    set %sf and lshr %t0 31 1
+    set %pf %t0
+  label 10
+    if cmp ne %zf 0 16
+  label 11
+    set %rdi 40
+  label 12
+    set %rsp sub %rsp 8
+    store b8 %rsp 0x10101d1
+    call 0x10101d1 fn 0
+    set %rsp add %rsp 8
+  label 13
+    store b4 %rax 1
+  label 14
+    load %t5 b2 u add %rax 4
+    set %rcx %t5
+  label 15
+    store b4 add %rax 4 zext32 %rcx
+  label 16
+    load %t5 b8 u add %r14 8
+    set %rdi %t5
+  label 17
+    load %t5 b8 u add %r14 16
+    set %r9 %t5
+  label 18
+    load %t5 b8 u add %r14 24
+    set %r8 %t5
+  label 19
+    load %t5 b8 u add %r14 32
+    set %rcx %t5
+  label 20
+    load %t5 b8 u add %rbx 8
+    set %r10 %t5
+  label 21
+    load %t5 b8 u add %rbx 16
+    set %r14 %t5
+  label 22
+    load %t5 b8 u add %rbx 24
+    set %r11 %t5
+  label 23
+    load %t5 b8 u add %rbx 32
+    set %rdx %t5
+  label 24
+    set %rsi add %r10 %rdi
+  label 25
+    set %r15 %r10
+  label 26
+    set %t0 and %r15 %rdi
+    set %r15 %t0
+  label 27
+    set %t0 or %r10 %rdi
+    set %r10 %t0
+  label 28
+    set %rdi %rsi
+  label 29
+    set %t0 not %rdi
+    set %rdi %t0
+  label 30
+    set %t0 and %rdi %r10
+    set %rdi %t0
+  label 31
+    set %t0 or %rdi %r15
+    set %rdi %t0
+  label 32
+    set %t0 lshr %rdi 63
+    set %rdi %t0
+  label 33
+    set %t0 add %rdi %r14
+    set %rdi %t0
+  label 34
+    set %t0 add %rdi %r9
+    set %rdi %t0
+  label 35
+    set %r10 %r14
+  label 36
+    set %t0 and %r10 %r9
+    set %r10 %t0
+  label 37
+    set %t0 or %r14 %r9
+    set %r14 %t0
+  label 38
+    set %r9 %rdi
+  label 39
+    set %t0 not %r9
+    set %r9 %t0
+  label 40
+    set %t0 and %r9 %r14
+    set %r9 %t0
+  label 41
+    set %t0 or %r9 %r10
+    set %r9 %t0
+  label 42
+    set %t0 lshr %r9 63
+    set %r9 %t0
+  label 43
+    set %t0 add %r9 %r11
+    set %r9 %t0
+  label 44
+    set %t0 add %r9 %r8
+    set %r9 %t0
+  label 45
+    set %r14 %r11
+  label 46
+    set %t0 and %r14 %r8
+    set %r14 %t0
+  label 47
+    set %t0 or %r11 %r8
+    set %r11 %t0
+  label 48
+    set %r10 %r9
+  label 49
+    set %t0 not %r10
+    set %r10 %t0
+  label 50
+    set %t0 and %r10 %r11
+    set %r10 %t0
+  label 51
+    set %t0 or %r10 %r14
+    set %r10 %t0
+  label 52
+    set %t0 lshr %r10 63
+    set %r10 %t0
+  label 53
+    set %t0 add %r10 %rdx
+    set %r10 %t0
+  label 54
+    set %t0 add %r10 %rcx
+    set %r10 %t0
+  label 55
+    set %r8 %rdx
+  label 56
+    set %t0 and %r8 %rcx
+    set %r8 %t0
+  label 57
+    set %t0 or %rdx %rcx
+    set %rdx %t0
+  label 58
+    set %rcx %r10
+  label 59
+    set %t0 not %rcx
+    set %rcx %t0
+  label 60
+    set %t0 and %rcx %rdx
+    set %rcx %t0
+  label 61
+    set %t0 or %rcx %r8
+    set %rcx %t0
+  label 62
+    set %t0 lshr %rcx 63
+    set %rcx %t0
+  label 63
+    set %t0 neg %rcx
+    set %rcx %t0
+  label 64
+    set %r8 0x1000003d1
+  label 65
+    set %t0 and %rcx %r8
+    set %rcx %t0
+  label 66
+    set %t0 add %rcx %rsi
+    set %rcx %t0
+  label 67
+    set %rdx %rcx
+  label 68
+    set %t0 not %rdx
+    set %rdx %t0
+  label 69
+    set %t0 and %rdx %rsi
+    set %rdx %t0
+  label 70
+    set %t0 lshr %rdx 63
+    set %rdx %t0
+  label 71
+    set %t0 add %rdx %rdi
+    set %rdx %t0
+  label 72
+    set %rsi %rdx
+  label 73
+    set %t0 not %rsi
+    set %rsi %t0
+  label 74
+    set %t0 and %rsi %rdi
+    set %rsi %t0
+  label 75
+    set %t0 lshr %rsi 63
+    set %rsi %t0
+  label 76
+    set %t0 add %rsi %r9
+    set %rsi %t0
+  label 77
+    set %rdi %rsi
+  label 78
+    set %t0 not %rdi
+    set %rdi %t0
+  label 79
+    set %t0 and %rdi %r9
+    set %rdi %t0
+  label 80
+    set %t0 lshr %rdi 63
+    set %rdi %t0
+  label 81
+    set %t0 add %rdi %r10
+    set %rdi %t0
+  label 82
+    set %t0 add %r8 %rcx
+    set %r8 %t0
+  label 83
+    set %r9 0xfffffffefffffc2e
+  label 84
+    set %t0 sub %r9 %rcx
+    set %r9 %t0
+  label 85
+    set %t0 and %r9 %rcx
+    set %r9 %t0
+  label 86
+    set %t0 lshr %r9 63
+    set %r9 %t0
+  label 87
+    set %t0 add %r9 %rdx
+    set %r9 %t0
+  label 88
+    set %r10 %r9
+  label 89
+    set %t0 not %r10
+    set %r10 %t0
+  label 90
+    set %t0 and %r10 %rdx
+    set %r10 %t0
+  label 91
+    set %t0 lshr %r10 63
+    set %r10 %t0
+  label 92
+    set %t0 add %r10 %rsi
+    set %r10 %t0
+  label 93
+    set %r14 %r10
+  label 94
+    set %t0 not %r14
+    set %r14 %t0
+  label 95
+    set %t0 and %r14 %rsi
+    set %r14 %t0
+  label 96
+    set %t0 lshr %r14 63
+    set %r14 %t0
+  label 97
+    set %t0 add %r14 %rdi
+    set %r14 %t0
+  label 98
+    set %r11 %r14
+  label 99
+    set %t0 not %r11
+    set %r11 %t0
+  label 100
+    set %t0 and %r11 %rdi
+    set %r11 %t0
+  label 101
+    set %t0 lshr %r11 63
+    set %r11 %t0
+  label 102
+    set %r15 %r11
+  label 103
+    set %t0 neg %r15
+    set %r15 %t0
+  label 104
+    set %t0 and %r8 %r15
+    set %r8 %t0
+  label 105
+    set %t0 sub %r11 1
+    set %r11 %t0
+  label 106
+    set %t0 and %rcx %r11
+    set %rcx %t0
+  label 107
+    set %t0 or %rcx %r8
+    set %rcx %t0
+  label 108
+    set %t0 and %r9 %r15
+    set %r9 %t0
+  label 109
+    set %t0 and %rdx %r11
+    set %rdx %t0
+  label 110
+    set %t0 or %rdx %r9
+    set %rdx %t0
+  label 111
+    set %t0 and %r10 %r15
+    set %r10 %t0
+  label 112
+    set %t0 and %rsi %r11
+    set %rsi %t0
+  label 113
+    set %t0 or %rsi %r10
+    set %rsi %t0
+  label 114
+    set %t0 and %r15 %r14
+    set %r15 %t0
+  label 115
+    set %t0 and %r11 %rdi
+    set %r11 %t0
+  label 116
+    set %t0 or %r11 %r15
+    set %r11 %t0
+  label 117
+    store b8 add %rax 8 %rcx
+  label 118
+    store b8 add %rax 16 %rdx
+  label 119
+    store b8 add %rax 24 %rsi
+  label 120
+    store b8 add %rax 32 %r11
+  label 121
+    set %t0 zext32 sub zext32 %rbp 1
+    set %cf ult zext32 %rbp 1
+    set %ovf and lshr and xor zext32 %rbp 1 xor zext32 %rbp %t0 31 1
+    set %zf ult %t0 1
+    set %sf and lshr %t0 31 1
+    set %pf %t0
+  label 122
+    if cmp ne %zf 0 127
+  label 123
+    set %rdi %rbx
+  label 124
+    set %rbx %rax
+  label 125
+    set %rsp sub %rsp 8
+    store b8 %rsp 0x101034f
+    call 0x101034f fn 13
+    set %rsp add %rsp 8
+  label 126
+    set %rax %rbx
+  label 127
+    set %t0 add %rsp 8
+    set %rsp %t0
+  label 128
+    load %t0 b8 u %rsp
+    set %rsp add %rsp 8
+    set %rbx %t0
+  label 129
+    load %t0 b8 u %rsp
+    set %rsp add %rsp 8
+    set %r14 %t0
+  label 130
+    load %t0 b8 u %rsp
+    set %rsp add %rsp 8
+    set %r15 %t0
+  label 131
+    load %t0 b8 u %rsp
+    set %rsp add %rsp 8
+    set %rbp %t0
+  label 132
+    set %rcx 0
+  label 133
+    set %rdi 0
+  label 134
+    set %rdx 0
+  label 135
+    set %rsi 0
+  label 136
+    set %r8 0
+  label 137
+    set %r9 0
+  label 138
+    set %r10 0
+  label 139
+    set %t0 0
+    set %cf 0
+    set %ovf 0
+    set %zf 1
+    set %sf 0
+    set %pf 0
+    set %r11 0
+  label 140
+    load %ra b8 u %rsp
+    ret
+    abort
+
+fn lean_secpct_dec_shared 0x1010380 0 37
+  label 0
+    load %t5 b4 u %rdi
+    set %rax %t5
+  label 1
+    set %t0 zext32 sub zext32 %rax 2
+    set %cf ult zext32 %rax 2
+    set %ovf and lshr and xor zext32 %rax 2 xor zext32 %rax %t0 31 1
+    set %sf and lshr %t0 31 1
+  label 2
+    set %t0 xor %sf %ovf
+    if cmp ne %t0 0 6
+  label 3
+    set %t0 zext32 sub zext32 %rax 1
+    set %ovf ult xor zext32 %rax 0x80000000 1
+    set %zf ult %t0 1
+    set %sf and lshr %t0 31 1
+    set %pf %t0
+    set %rax %t0
+  label 4
+    store b4 %rdi zext32 %rax
+  label 5
+    load %ra b8 u %rsp
+    ret
+  label 6
+    set %t0 and zext32 %rax zext32 %rax
+    set %cf 0
+    set %ovf 0
+    set %zf ult %t0 1
+    set %sf and lshr %t0 31 1
+    set %pf %t0
+  label 7
+    if cmp ne %zf 0 8
+    tail fn 1
+  label 8
+    load %ra b8 u %rsp
+    ret
+    abort
+
+fn l_Hardened_feAddHardened___boxed 0x10103a0 0 66
+  label 0
+    set %t0 %rbx
+    set %rsp sub %rsp 8
+    store b8 %rsp %t0
+  label 1
+    set %rbx %rdi
+  label 2
+    set %rsp sub %rsp 8
+    store b8 %rsp 0x10103a9
+    call 0x10103a9 fn 12
+    set %rsp add %rsp 8
+  label 3
+    load %t5 b4 u %rbx
+    set %rcx %t5
+  label 4
+    set %t0 zext32 sub zext32 %rcx 2
+    set %cf ult zext32 %rcx 2
+    set %ovf and lshr and xor zext32 %rcx 2 xor zext32 %rcx %t0 31 1
+    set %sf and lshr %t0 31 1
+  label 5
+    set %t0 xor %sf %ovf
+    if cmp ne %t0 0 10
+  label 6
+    set %t0 zext32 sub zext32 %rcx 1
+    set %ovf ult xor zext32 %rcx 0x80000000 1
+    set %zf ult %t0 1
+    set %sf and lshr %t0 31 1
+    set %pf %t0
+    set %rcx %t0
+  label 7
+    store b4 %rbx zext32 %rcx
+  label 8
+    load %t0 b8 u %rsp
+    set %rsp add %rsp 8
+    set %rbx %t0
+  label 9
+    load %ra b8 u %rsp
+    ret
+  label 10
+    set %t0 and zext32 %rcx zext32 %rcx
+    set %cf 0
+    set %ovf 0
+    set %zf ult %t0 1
+    set %sf and lshr %t0 31 1
+    set %pf %t0
+  label 11
+    if cmp ne %zf 0 16
+  label 12
+    set %rdi %rbx
+  label 13
+    set %rbx %rax
+  label 14
+    set %rsp sub %rsp 8
+    store b8 %rsp 0x10103c5
+    call 0x10103c5 fn 1
+    set %rsp add %rsp 8
+  label 15
+    set %rax %rbx
+  label 16
+    load %t0 b8 u %rsp
+    set %rsp add %rsp 8
+    set %rbx %t0
+  label 17
+    load %ra b8 u %rsp
+    ret
+    abort
+
+fn l_Hardened_feWipe___boxed 0x10103d0 0 29
+  label 0
+    set %t0 %rax
+    set %rsp sub %rsp 8
+    store b8 %rsp %t0
+  label 1
+    set %rax add %rdi 8
+  label 2
+    store b8 add %rdi 32 0
+  label 3
+    store b8 add %rdi 24 0
+  label 4
+    store b8 add %rdi 16 0
+  label 5
+    store b8 add %rdi 8 0
+  label 6
+    set %rsp sub %rsp 8
+    store b8 %rsp 0x10103fa
+    call 0x10103fa fn 3
+    set %rsp add %rsp 8
+  label 7
+    set %rax 1
+  label 8
+    load %t0 b8 u %rsp
+    set %rsp add %rsp 8
+    set %rcx %t0
+  label 9
+    load %ra b8 u %rsp
+    ret
+    abort
+
+fn initialize_Hardened 0x1010410 0 215
+  label 0
+    set %t0 %rbx
+    set %rsp sub %rsp 8
+    store b8 %rsp %t0
+  label 1
+    load %t4 b1 u 0x10126d4
+    set %t0 zext8 sub %t4 0
+    set %cf ult %t4 0
+    set %ovf and lshr and xor %t4 0 xor %t4 %t0 7 1
+    set %zf ult %t0 1
+    set %sf and lshr %t0 7 1
+    set %pf %t0
+  label 2
+    if cmp ne %zf 0 10
+  label 3
+    set %rdi 16
+  label 4
+    set %rsp sub %rsp 8
+    store b8 %rsp 0x1010424
+    call 0x1010424 fn 0
+    set %rsp add %rsp 8
+  label 5
+    store b4 %rax 1
+  label 6
+    store b2 add %rax 6 1
+  label 7
+    store b8 add %rax 8 1
+  label 8
+    load %t0 b8 u %rsp
+    set %rsp add %rsp 8
+    set %rbx %t0
+  label 9
+    load %ra b8 u %rsp
+    ret
+  label 10
+    set %rbx zext32 %rdi
+  label 11
+    store b1 0x10126d4 1
+  label 12
+    set %rax 0
+  label 13
+    abort
+  label 14
+    set %rbx zext8 %rbx
+  label 15
+    set %rdi zext32 %rbx
+  label 16
+    abort
+  label 17
+    load %t5 b1 u add %rax 7
+    set %rcx %t5
+  label 18
+    set %t0 zext32 shl zext32 %rcx 24
+    set %rcx %t0
+  label 19
+    set %t0 zext32 sub zext32 %rcx 0x1000000
+    set %cf ult zext32 %rcx 0x1000000
+    set %ovf and lshr and xor zext32 %rcx 0x1000000 xor zext32 %rcx %t0 31 1
+    set %zf ult %t0 1
+    set %sf and lshr %t0 31 1
+    set %pf %t0
+  label 20
+    if cmp ne %zf 0 43
+  label 21
+    load %t5 b4 u %rax
+    set %rcx %t5
+  label 22
+    set %t0 zext32 sub zext32 %rcx 2
+    set %ovf and lshr and xor zext32 %rcx 2 xor zext32 %rcx %t0 31 1
+    set %sf and lshr %t0 31 1
+  label 23
+    set %t0 xor %sf %ovf
+    if cmp ne %t0 0 51
+  label 24
+    set %t0 zext32 sub zext32 %rcx 1
+    set %rcx %t0
+  label 25
+    store b4 %rax zext32 %rcx
+  label 26
+    set %rdi zext32 %rbx
+  label 27
+    abort
+  label 28
+    load %t5 b1 u add %rax 7
+    set %rcx %t5
+  label 29
+    set %t0 zext32 shl zext32 %rcx 24
+    set %rcx %t0
+  label 30
+    set %t0 zext32 sub zext32 %rcx 0x1000000
+    set %cf ult zext32 %rcx 0x1000000
+    set %ovf and lshr and xor zext32 %rcx 0x1000000 xor zext32 %rcx %t0 31 1
+    set %zf ult %t0 1
+    set %sf and lshr %t0 31 1
+    set %pf %t0
+  label 31
+    if cmp ne %zf 0 43
+  label 32
+    load %t5 b4 u %rax
+    set %rcx %t5
+  label 33
+    set %t0 zext32 sub zext32 %rcx 2
+    set %ovf and lshr and xor zext32 %rcx 2 xor zext32 %rcx %t0 31 1
+    set %sf and lshr %t0 31 1
+  label 34
+    set %t0 xor %sf %ovf
+    if cmp ne %t0 0 56
+  label 35
+    set %t0 zext32 sub zext32 %rcx 1
+    set %rcx %t0
+  label 36
+    store b4 %rax zext32 %rcx
+  label 37
+    set %rdi zext32 %rbx
+  label 38
+    abort
+  label 39
+    load %t5 b1 u add %rax 7
+    set %rcx %t5
+  label 40
+    set %t0 zext32 shl zext32 %rcx 24
+    set %rcx %t0
+  label 41
+    set %t0 zext32 sub zext32 %rcx 0x1000000
+    set %cf ult zext32 %rcx 0x1000000
+    set %ovf and lshr and xor zext32 %rcx 0x1000000 xor zext32 %rcx %t0 31 1
+    set %zf ult %t0 1
+    set %sf and lshr %t0 31 1
+    set %pf %t0
+  label 42
+    if cmp eq %zf 0 45
+  label 43
+    load %t0 b8 u %rsp
+    set %rsp add %rsp 8
+    set %rbx %t0
+  label 44
+    load %ra b8 u %rsp
+    ret
+  label 45
+    load %t5 b4 u %rax
+    set %rcx %t5
+  label 46
+    set %t0 zext32 sub zext32 %rcx 2
+    set %cf ult zext32 %rcx 2
+    set %ovf and lshr and xor zext32 %rcx 2 xor zext32 %rcx %t0 31 1
+    set %sf and lshr %t0 31 1
+  label 47
+    set %t0 xor %sf %ovf
+    if cmp ne %t0 0 61
+  label 48
+    set %t0 zext32 sub zext32 %rcx 1
+    set %ovf ult xor zext32 %rcx 0x80000000 1
+    set %zf ult %t0 1
+    set %sf and lshr %t0 31 1
+    set %pf %t0
+    set %rcx %t0
+  label 49
+    store b4 %rax zext32 %rcx
+  label 50
+    goto 3
+  label 51
+    set %t0 and zext32 %rcx zext32 %rcx
+    set %cf 0
+    set %ovf 0
+    set %zf ult %t0 1
+    set %sf and lshr %t0 31 1
+    set %pf %t0
+  label 52
+    if cmp ne %zf 0 26
+  label 53
+    set %rdi %rax
+  label 54
+    set %rsp sub %rsp 8
+    store b8 %rsp 0x10104c3
+    call 0x10104c3 fn 1
+    set %rsp add %rsp 8
+  label 55
+    goto 26
+  label 56
+    set %t0 and zext32 %rcx zext32 %rcx
+    set %cf 0
+    set %ovf 0
+    set %zf ult %t0 1
+    set %sf and lshr %t0 31 1
+    set %pf %t0
+  label 57
+    if cmp ne %zf 0 37
+  label 58
+    set %rdi %rax
+  label 59
+    set %rsp sub %rsp 8
+    store b8 %rsp 0x10104d1
+    call 0x10104d1 fn 1
+    set %rsp add %rsp 8
+  label 60
+    goto 37
+  label 61
+    set %t0 and zext32 %rcx zext32 %rcx
+    set %cf 0
+    set %ovf 0
+    set %zf ult %t0 1
+    set %sf and lshr %t0 31 1
+    set %pf %t0
+  label 62
+    if cmp ne %zf 0 3
+  label 63
+    set %rdi %rax
+  label 64
+    set %rsp sub %rsp 8
+    store b8 %rsp 0x10104e3
+    call 0x10104e3 fn 1
+    set %rsp add %rsp 8
+  label 65
+    goto 3
+    abort

@@ -27,6 +27,9 @@ mkdir -p "$W/lift" "$HERE/census"
 # The whole image, and its curve functions alone (the same bytes, with only their symbols kept).
 "$D" --to lprog "$IMAGE" "$W/lift/image.lprog"
 python3 -I "$HERE/scripts/elf-keep-symbols.py" "$IMAGE" "$W/secpct.elf" '^pvh_entry$|SecpCt' > /dev/null
+"$D" --to lprog "$W/secpct.elf" "$W/lift/secpct.lprog"
+python3 -I "$HERE/scripts/elf-keep-symbols.py" "$W/int/.lake/build/bare/silo-signer.elf" "$W/secpct-int.elf" '^pvh_entry$|SecpCt' > /dev/null
+"$D" --to lprog "$W/secpct-int.elf" "$W/lift/secpct-int.lprog"
 "$D" --listing "$W/secpct.elf" > "$W/lift/secpct.listing"
 "$D" --listing "$W/int/.lake/build/bare/silo-signer.elf" > "$W/lift/int.listing"
 
@@ -54,10 +57,13 @@ python3 -I "$HERE/scripts/elf-keep-symbols.py" "$IMAGE" "$W/secpct.elf" '^pvh_en
 
 # The functions proved about, each cut out and written as Lean. The paths in the modules are relative to X64/.
 cd "$HERE/X64"
-for f in add sub; do
+for f in add sub same; do
   name="Fe$(echo "$f" | awk '{print toupper(substr($0,1,1)) substr($0,2)}')"
   python3 -I "$HERE/scripts/elf-extract-functions.py" "$IMAGE" "$W/fe$f.elf" "lp_winnow_SecpCt_Fe_$f"
   rm -rf "SiloAsm/$name" "SiloAsm/$name.lean"
   "$D" --to lean "../obj/silo-x64/fe$f.elf" . "SiloAsm.$name"
 done
+python3 -I "$HERE/scripts/elf-extract-functions.py" "$W/int/.lake/build/bare/silo-signer.elf" "$W/fechoose-int.elf" "lp_winnow_SecpCt_Fe_choose"
+rm -rf "SiloAsm/FeChooseInt" "SiloAsm/FeChooseInt.lean"
+"$D" --to lean "../obj/silo-x64/fechoose-int.elf" . "SiloAsm.FeChooseInt"
 echo "lift-silo-x64: done; see census/silo-x64.md, then (cd X64 && lake build)"

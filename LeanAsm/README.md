@@ -11,8 +11,7 @@ states, as theorems the kernel checks, that the lifted code computes what the so
   [machine-checked](https://github.com/Verified-zkEVM/machine-checked). This is `X64/`, a Lake project of
   its own (machine-checked pins Lean 4.36.0-rc2), and the first part of [Silo](#silo).
 
-Nothing here ships, and neither `Lean/` nor `LeanApp/` requires it. To continue the work, start with
-[`HANDOFF.md`](HANDOFF.md): what is decided, how to set up a machine, what cost time, and what is next.
+Nothing here ships, and neither `Lean/` nor `LeanApp/` requires it.
 
 ## Running it
 
@@ -38,9 +37,7 @@ lake build        # the kernel checks each lift against its bytes, and WinnowAsm
 
 `scripts/asmdiff.py A.o B.o` compares two objects function by function (Mach-O or ELF).
 
-For Silo's image it needs Silo built beside this repository (`lake build` in `../silo`, which also fetches
-silo-os), the x86-64 Linux build of Lean that silo-os's `build-bare` asks for (`~/.elan/cross/lean-4.35.0-linux`),
-and a checkout of machine-checked beside this repository with its tool built:
+For Silo's image it needs Silo checked out at `e52931f` and built beside this repository (`lake build && lake build mkimage mini-print` in `../silo`, which also fetches silo-os), the x86-64 Linux build of Lean 4.35.0 unpacked at `~/.elan/cross/lean-4.35.0-linux` (off x86-64 Linux, or `SILO_LINUX_TOOLCHAIN`), LLVM's `objdump` and `nm` on `PATH` (for `--x86-asm-syntax=att`), and a checkout of machine-checked at `3163393` beside this repository with its tool built:
 
 ```sh
 git clone https://github.com/Verified-zkEVM/machine-checked ../machine-checked
@@ -50,7 +47,7 @@ git clone https://github.com/Verified-zkEVM/machine-checked ../machine-checked
 Then, from `LeanAsm/`:
 
 ```sh
-EXPECT_BZIMAGE_SHA256=<the hash Silo's CI printed> scripts/silo-image --check   # the image, as CI builds it (obj/silo-x64/)
+EXPECT_BZIMAGE_SHA256=9f5b2c23382b54065eafef2177b7a988b8e79185b226314cb9cafb965a26fc0a scripts/silo-image --check
 scripts/lift-silo-x64        # the image -> Lprog and Lean (X64/SiloAsm/Fe{Add,Sub}), and census/silo-x64.md
 (cd X64 && lake build)       # the kernel checks each lift, and X64/SiloAsm/Fe{Add,Sub}Match.lean
 ```
@@ -157,12 +154,15 @@ own has to do the same until silo-os stops the path from getting in.
 | divisions | 0 |
 
 **How much lifts.** machine-checked lifts the whole image, 6,873 functions, to its Lprog in ten seconds. Its
-x86-64 decoder reads a function from the start and stops at the first instruction it does not know, and of
-the 99 curve functions it reads 58 whole (87% of their bytes). What stops it in the other 41 is `lock dec` or
-`lock sub` in 35, Lean's inlined decrement of a shared object's reference count, and SSE in 6. Compiling
-`SecpCt` without vector instructions (`obj/silo-x64/int`, which is not the attested code) brings that to 63:
-for Lean's compiled code the `lock` prefix is the limit, not SSE. Everything above the field (`Point.add`,
-`sign`, `verify`) has one.
+x86-64 decoder reads a function from the start and stops at the first instruction it does not know. Out of the
+box it stopped on `0xF0` (`lock dec` / `lock sub`, Lean's inlined atomic reference-count decrement) in 35 of
+the 99 curve functions and on SSE in 6 (58 of 99 read whole, 87.1% of their bytes). With the local `0xF0`
+`lock`-prefix support in `MachineChecked/X86/Lift/Instr.lean` (single-threaded memory read-modify-write),
+whole-image decode aborts drop from 9,735 to 337 and `SecpCt` lifts **93 of 99 functions whole (98.6% of
+57,456 bytes)** on the attested `sym` image — leaving only the 6 SSE-vectorized functions (`Fe.ofWord`,
+`Fe.isZero`, `Fe.choose`, `Sc.isZero`, `Sc.neg`, `Sc.negIf`). Compiling `SecpCt` without vector instructions
+(`obj/silo-x64/int`, `-mno-implicit-float -fno-vectorize -fno-slp-vectorize`) lifts **99 of 99 functions
+whole (100.0%, 0 unread bytes of 57,467)**.
 
 **What is proved.** `Fe.add` and `Fe.sub` are read whole. For each, `scripts/lift-silo-x64` cuts the
 function's bytes out of the image (`Fe.add` is the 430 bytes at `0x10149b0`), has machine-checked write its
@@ -235,11 +235,47 @@ For the x86-64 half:
 - **The machine is this project's.** `X64/SiloAsm/Machine.lean` gives the lifted program its memory: a byte at
   every address, little-endian, and no access faults. It is about twenty lines of definitions, and part of
   what the theorems say.
-- **One path, two functions.** The path where `b` has one reference. `Fe.mul` is read whole (1,038
-  instructions) and not matched; `Fe.choose` is SSE and not lifted; 41 of the 99 functions are not read whole.
+- **One path, two functions, on the attested image; full round-trip & secrecy suites beside it.** `feadd_unique`
+  and `fesub_unique` prove the whole-function `m_rc = 1` path on the attested image bytes; see the round-trip,
+  secrecy, and hardening modules below for `Fe.mul` (1,027 instructions, 17-cut modular `bv_decide` proof),
+  `Fe.choose`, `Fe.same`, whole-library `secrecy-audit`, and zero-spill/zeroization proofs.
 - **Cut out, then lifted.** The Lean modules are written from a small ELF holding one function's bytes at its
   own address (`scripts/elf-extract-functions.py`), because the tool writes a program's whole memory into
   Lean. That the small file's bytes are the image's is checked by the script and by nothing in Lean.
 - **Which image.** Silo at `e52931f`, as its CI built it. The runs in Silo's `RUNS.md` were of an earlier
   commit, whose images measure differently.
 - **`bv_decide`**, as above: each of the two theorems rests on 122 of its certificates.
+
+## Secrecy audit, multi-pass round-trip study, `tdx2` hardware timing, and `@[secret]` RFC
+
+Full paper: [`PAPER.md`](./PAPER.md). Compiler design specification and `stage1` implementation results (`@[secret]` requiring `@*` unique ownership + `@&` lending on top of `uniqueness-v2`): [`SECRET_RFC.md`](./SECRET_RFC.md). Blog write-up: [`BLOG.md`](./BLOG.md).
+
+- **Binary secrecy & stack-residue checker (`X64/SiloAsm/Secrecy.lean`, `X64/SiloAsm/SecrecyProofs.lean`, `secrecy-audit`):**
+  10 kernel-checked theorems under `[propext, Classical.choice, Quot.sound]`, including 2-safety non-interference
+  (`evalExpr_pub_eq`, `evalCond_pub_eq`) and binary certificates (`feadd_is_timing_clean`, `fesub_is_timing_clean`,
+  `feadd_spills_two_secret_words`, `fesub_spills_two_secret_words`). Running
+  `X64/.lake/build/bin/secrecy-audit obj/silo-x64/secpct-int.lprog --depth 8` verifies all **27/27** `[ct]`
+  entrypoints `CLEAN`, flags all **3/3** `[control]` entrypoints `LEAK`, and catalogues System V x86-64
+  shared-path stack-spill residue (`2..32` words; tracked in
+  [winnow-lean#157](https://github.com/winnowwallet/winnow-lean/issues/157)).
+- **Stage 1 (`Lean -> C -> Lean` Passes 0..4, `scripts/roundtrip_c.py`, `roundtrip/c/summary.md`):**
+  Immediate Pass-1 alpha fixed point and Pass-2 raw byte fixed point across `Fe.add`, `Fe.sub`, `Fe.choose`,
+  `Fe.same`, and `Fe.mul`, with **20 kernel equivalence & `rfl` fixed-point theorems** in
+  `X64/SiloAsm/RoundTripCMatch.lean`.
+- **Stage 2 (`Lean -> C -> x86-64 ELF -> Lprog -> Lean`, 80 binaries, `scripts/roundtrip_x64.py`, `roundtrip/x64/summary.md`):**
+  Classifies five multi-pass dynamical regimes (`mask-u64` branchless fixed points, `Fe.choose` period-2 limit
+  cycle, `ite-u64 -O3` LCNF-induced secret-branching fixed points with mask domain narrowing, `-O0` linear spill
+  drift, and `Fe.same -O0` $2^k$ branch explosion / `naive-bitvec` `Nat` collapse), backed by **55 kernel
+  equivalence theorems** in `X64/SiloAsm/RoundTripX64Match.lean` (including 17-cut modular `Fe.mul` proofs
+  `feMulMaskO3P1_eq`..`P3_eq`).
+- **Emerald Rapids hardware validation (`roundtrip/tdx2_dudect.c`, `roundtrip/tdx2_results.md`):**
+  28 binaries (208 `(function, rc)` pairs on pinned Intel Xeon Gold 6526Y `CPU 21`), `20,800,000 / 20,800,000`
+  bit-exact matches across `m_rc = 1` and `m_rc = 2`, `132 / 132 PASS` (`max |t| <= 2.79 < 4.5`) on all `CLEAN`
+  variants, `36 / 36 LEAK` (`|t| = 21.47..477.99`) on `ite-u64`, and `0.0` TSC-tick cost for integer-only field ops.
+- **`libsecp256k1` hardening prototype (`scripts/verify_hardened.py`, `X64/SiloAsm/HardenedProofs.lean`) & `stage1` `@[secret]` compiler (`SECRET_RFC.md`):**
+  Kernel-verified `-O3` x86-64 prototypes for 0-byte inline-asm barrier equality (`HardenedFeCtEq`), zero-spill
+  alloc-before-load + `zero_call_used_regs("used")` addition (`HardenedFeAdd`, `0` stack spills), and
+  `memzero_explicit` vs. Clang `-O3` Dead Store Elimination (`HardenedFeWipe` vs. `HardenedFeWipeDse`), plus full
+  `stage1` compiler implementation on branch `secret-v1` (`0` `isShared` branches, `0` `lock` instructions, `0`
+  SSE instructions, `0` stack spills, and unconditional `4 x 8B` `movq $0` wipe-on-drop) paired with a standalone
+  post-link `Lean -> C -> Asm -> Lean` measurement tool architecture for `LeanNative` and `silo-os`.

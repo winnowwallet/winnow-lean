@@ -21,3 +21,7 @@ roots = ["SecpCt.Word", "SecpCt.Field"]
 
 [[lean_lib]]
 name = "SiloAsm"
+
+[[lean_exe]]
+name = "secrecy-audit"
+root = "SecrecyMain"
