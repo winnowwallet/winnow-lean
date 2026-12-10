@@ -133,3 +133,10 @@ root = "Fuzz"
 [[lean_exe]]
 name = "census-check"
 root = "CensusCheck"
+
+# An experiment: a PQSB try written once in Lean, run as a Lean function and written out as a Metal shader, held
+# to the search and timed on this Mac's graphics processor (scripts/pqsb-gpu-host.swift runs the shader). Not a
+# test and not part of the wallet. Run from Lean/ on a Mac.
+[[lean_exe]]
+name = "pqsb-gpu"
+root = "PqsbGpu"
