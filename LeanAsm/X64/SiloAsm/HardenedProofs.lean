@@ -23,8 +23,15 @@ namespace SiloAsm.HardenedProofs
 
 open Lprog Lprog.X86 SiloAsm.Secrecy
 
+/-- Two secret `Fe` pointers. Unresolved calls are not trusted. -/
 def feBinarySpec : FnSecretSpec :=
   { rdi := .objPtr ObjShape.fe, rsi := .objPtr ObjShape.fe }
+
+/-- The same, assuming every unresolved call is a Lean runtime helper that does not branch on
+    secret payloads and returns a heap object pointer. `Fe.add` calls the allocator, which is not
+    lifted here, so its theorem needs this. -/
+def feBinarySpecTrusting : FnSecretSpec :=
+  { feBinarySpec with trustUnresolvedCalls := true }
 
 /-- Count immediate-zero 64-bit memory stores (`Op.store .b8 _ (Expr.imm 0#64)`) in a lifted `Lfundef`. -/
 def countZeroStores (fd : Lfundef (Op Reg) Reg) : Nat :=
@@ -33,7 +40,8 @@ def countZeroStores (fd : Lfundef (Op Reg) Reg) : Nat :=
     | .Lopn (.store _ _ (.imm 0#64)) => acc + 1
     | _ => acc) 0
 
-/-- 1. Hardened constant-time `Fe.ctEq` has zero secret branches/addresses AND zero secret stack spills. -/
+/-- 1. Hardened constant-time `Fe.ctEq` is reported free of secret branches/addresses, with zero
+       secret stack spills. It makes no calls, so nothing is trusted. -/
 theorem hardened_fecteq_clean_and_zero_spill :
     ∃ fd, HardenedFeCtEq.program.lift[0]? = some fd ∧
       (checkFundef fd feBinarySpec).isTimingClean = true ∧
@@ -41,13 +49,14 @@ theorem hardened_fecteq_clean_and_zero_spill :
       (checkFundef fd feBinarySpec).unwipedSecretSlotsAtRet = [] := by
   refine ⟨HardenedFeCtEq.f0, HardenedFeCtEq.f0_eq, ?_, ?_, ?_⟩ <;> decide +kernel
 
-/-- 2. Hardened `Fe.add` (alloc-before-load + barrier + `zero_call_used_regs`) is timing-clean AND
-       eliminates the `[-64, -56]` x86-64 shared-path stack spills completely (`[]`). -/
+/-- 2. Hardened `Fe.add` (alloc-before-load + barrier + `zero_call_used_regs`) is reported
+       timing-clean, trusting its two unresolved calls, AND eliminates the `[-64, -56]` x86-64
+       shared-path stack spills completely (`[]`). -/
 theorem hardened_feadd_clean_and_zero_spill :
     ∃ fd, HardenedFeAdd.program.lift[0]? = some fd ∧
-      (checkFundef fd feBinarySpec).isTimingClean = true ∧
-      (checkFundef fd feBinarySpec).liveSecretSlotsAtCall = [] ∧
-      (checkFundef fd feBinarySpec).unwipedSecretSlotsAtRet = [] := by
+      (checkFundef fd feBinarySpecTrusting).isTimingClean = true ∧
+      (checkFundef fd feBinarySpecTrusting).liveSecretSlotsAtCall = [] ∧
+      (checkFundef fd feBinarySpecTrusting).unwipedSecretSlotsAtRet = [] := by
   refine ⟨HardenedFeAdd.f0, HardenedFeAdd.f0_eq, ?_, ?_, ?_⟩ <;> decide +kernel
 
 /-- 3a. With `memzero_explicit`'s inline-asm memory barrier, `-O3` retains the 32-byte payload wipe stores

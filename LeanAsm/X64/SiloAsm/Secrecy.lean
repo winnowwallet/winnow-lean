@@ -22,6 +22,21 @@
 
   NOTE: This is an executable static checker checked by evaluation in Lean's kernel (`decide`),
   not yet accompanied by a formal non-interference soundness theorem over `Lprog.Sem`.
+
+  Where the analysis does not know something it assumes the worse case, and where it cannot
+  model an effect it says so in `FnReport.unknowns`, which makes the function not clean:
+
+  - a load through a value that is not a tracked pointer yields a secret;
+  - a load at a dynamic offset into an object with any secret payload yields a secret;
+  - a store narrower than a stack slot can add taint to the slot but never remove it;
+  - a secret stored where the analysis cannot follow it (an untracked address, an object header,
+    or a part of an argument object that its declared shape calls public) is an `Unknown`;
+  - a call the analysis cannot resolve is an `Unknown`, and its result is a secret, unless the
+    specification sets `trustUnresolvedCalls`.
+
+  What it still assumes: memory at constant addresses and stack slots it has not seen written
+  hold public data; a store through an untracked pointer does not alias the stack frame; and
+  secrets enter only through the six argument registers named in the specification.
 -/
 
 import Lprog.Op
@@ -304,6 +319,20 @@ inductive Leak where
   | secretVarTime (pc : Nat) (op : BinOp)
   deriving DecidableEq, Repr, BEq
 
+/-- An effect the analysis could not model. Any of these makes a function not clean. -/
+inductive Unknown where
+  /-- A secret was stored through an address that is not a tracked pointer. -/
+  | untrackedSecretStore (pc : Nat)
+  /-- A secret was stored into the first 8 bytes of a heap object (its header). -/
+  | headerSecretStore (pc : Nat)
+  /-- A secret (or a pointer to one) was stored into a part of an argument object that the
+      declared shape says is public. Other pointers to the same object would not see it. -/
+  | shapeChangingStore (pc : Nat)
+  /-- A call the analysis could not resolve, in a function whose specification does not set
+      `trustUnresolvedCalls`. -/
+  | unresolvedCall (pc : Nat)
+  deriving DecidableEq, Repr, BEq
+
 /-- Entry argument specification for a function. -/
 inductive ArgSpec where
   | pubVal
@@ -319,6 +348,10 @@ structure FnSecretSpec where
   rcx : ArgSpec := .pubVal
   r8  : ArgSpec := .pubVal
   r9  : ArgSpec := .pubVal
+  /-- Assume every call the analysis cannot resolve is a Lean runtime helper: it does not branch
+      on its arguments' secret payloads, and it returns a pointer to a heap object (see
+      `applyExternalCall`). Off by default; an unresolved call is then an `Unknown`. -/
+  trustUnresolvedCalls : Bool := false
   deriving DecidableEq, Repr, BEq, Inhabited
 
 def ArgSpec.toAbsVal : ArgSpec → AbsVal
@@ -407,32 +440,47 @@ def loadFromShape (sh : ObjShape) (off : Int) (w : Width) : AbsVal :=
       else .val false
     else .val false
 
-def evalLoad (st : AbsState) (w : Width) (addr : AbsVal) : AbsVal :=
-  match addr with
-  | .ptr .stack off =>
-    -- If an exact 8-byte slot matches, return its full AbsVal (preserving spilled pointers!).
-    match st.stack.find? (·.1 == off) with
-    | some (_, v) => if w == .b8 then v else .val v.isSecret
-    | none =>
-      -- Check any overlapping 8-byte slot `[k, k+8)` against `[off, off + w.bytes)`
-      let overlaps := st.stack.filter fun (k, _) =>
-        decide (k < off + Int.ofNat w.bytes ∧ off < k + 8)
-      if overlaps.any (fun (_, v) => v.isSecret) then .val true else .val false
-  | .ptr (.heap sh) off => loadFromShape sh off w
-  | .ptr (.alloc pc) off =>
-    let sh := (st.allocs.find? (·.1 == pc)).map (·.2) |>.getD .pubObj
-    loadFromShape sh off w
-  | .ptrDyn (.heap sh) minOff => loadFromShape sh minOff w
-  | .ptrDyn (.alloc pc) minOff =>
-    let sh := (st.allocs.find? (·.1 == pc)).map (·.2) |>.getD .pubObj
-    loadFromShape sh minOff w
-  | _ => .val false
-
 def ObjShape.hasSecret : ObjShape → Bool
   | .pubObj => false
   | .scalarSec _ => true
   | .ptrFields _ c => c.hasSecret
   | .pair a b => a.hasSecret || b.hasSecret
+
+/-- Read from an `ObjShape` at an offset known only to be `≥ minOff`. The read may land anywhere
+    from there on, so it is public only if nothing from there on can be secret. -/
+def loadFromShapeDyn (sh : ObjShape) (minOff : Int) (w : Width) : AbsVal :=
+  match sh with
+  | .pubObj => .val false
+  | .scalarSec _ => .val true
+  | .ptrFields minF child =>
+    if w == .b8 && minOff ≥ Int.ofNat minF then .ptr (.heap child) 0
+    else .val child.hasSecret
+  | .pair f0 f1 => .val (f0.hasSecret || f1.hasSecret)
+
+def evalLoad (st : AbsState) (w : Width) (addr : AbsVal) : AbsVal :=
+  match addr with
+  | .ptr .stack off =>
+    -- Any other 8-byte slot `[k, k+8)` that overlaps `[off, off + w.bytes)` and holds a secret
+    -- makes the read secret, whether or not a slot is recorded at `off` itself.
+    let overlapSecret := st.stack.any fun (k, v) =>
+      k != off && decide (k < off + Int.ofNat w.bytes ∧ off < k + 8) && v.isSecret
+    if overlapSecret then .val true
+    else match st.stack.find? (·.1 == off) with
+      -- An exact 8-byte slot returns its full AbsVal (preserving spilled pointers).
+      | some (_, v) => if w == .b8 then v else .val v.isSecret
+      | none => .val false
+  | .ptr (.heap sh) off => loadFromShape sh off w
+  | .ptr (.alloc pc) off =>
+    let sh := (st.allocs.find? (·.1 == pc)).map (·.2) |>.getD .pubObj
+    loadFromShape sh off w
+  | .ptrDyn (.heap sh) minOff => loadFromShapeDyn sh minOff w
+  | .ptrDyn (.alloc pc) minOff =>
+    let sh := (st.allocs.find? (·.1 == pc)).map (·.2) |>.getD .pubObj
+    loadFromShapeDyn sh minOff w
+  -- A constant address is global data, assumed public.
+  | .const _ => .val false
+  -- Anything else is an address the analysis does not track: what is there may be secret.
+  | _ => .val true
 
 def inferFieldStoreShape (cur : ObjShape) (off : Int) (w : Width) (srcResolved : AbsVal) :
     Option ObjShape :=
@@ -449,35 +497,59 @@ def inferFieldStoreShape (cur : ObjShape) (off : Int) (w : Width) (srcResolved :
         | _ => some (.ptrFields 24 ch)
     | _ => none
 
-def addrBaseReg : Expr Reg → Option Reg
-  | .reg r => some r
-  | .bin .add (.reg r) (.imm _) => some r
-  | .bin .add (.imm _) (.reg r) => some r
-  | _ => none
+/-- Write `src` (of width `w`) at stack offset `off`. A full 8-byte store replaces the slot at
+    `off`. A narrower store can add taint to that slot but not remove it. Any other slot the write
+    overlaps loses its pointer shape, and becomes secret if `src` is. -/
+def storeStack (allocs : List (Nat × ObjShape)) (off : Int) (w : Width) (src : AbsVal)
+    (slots : List (Int × AbsVal)) : List (Int × AbsVal) :=
+  let hi := off + Int.ofNat w.bytes
+  let others := slots.map fun (k, v) =>
+    if k != off && decide (k < hi ∧ off < k + 8) then (k, AbsVal.val (v.isSecret || src.isSecret))
+    else (k, v)
+  let newVal : AbsVal :=
+    if w == .b8 then src
+    else
+      let old := (others.find? (·.1 == off)).map (·.2) |>.getD (.val false)
+      .val (old.isSecret || src.isSecret)
+  insertSortedInt allocs off newVal others
 
-def evalStore (st : AbsState) (addrE : Expr Reg) (w : Width) (addr src : AbsVal) : AbsState × Bool :=
+/-- Abstract effect of a store. Returns the new state, whether a secret word was spilled to the
+    stack, and, when a secret went somewhere the analysis cannot follow, which kind of `Unknown`. -/
+def evalStore (pc : Nat) (st : AbsState) (w : Width) (addr src : AbsVal) :
+    AbsState × Bool × Option Unknown :=
   let srcResolved := src.resolveAlloc st.allocs
   match addr with
   | .ptr .stack off =>
-    let st' := { st with stack := insertSortedInt st.allocs off srcResolved st.stack }
-    (st', srcResolved.isSecret)
-  | .ptr (.alloc pc) off =>
-    let cur := (st.allocs.find? (·.1 == pc)).map (·.2) |>.getD .pubObj
-    match inferFieldStoreShape cur off w srcResolved with
-    | some sh => ({ st with allocs := upsertAlloc pc sh st.allocs }, false)
-    | none => (st, false)
+    let st' := { st with stack := storeStack st.allocs off w srcResolved st.stack }
+    (st', srcResolved.isSecret, none)
+  | .ptr (.alloc apc) off =>
+    if off < 8 && srcResolved.isSecret then (st, false, some (.headerSecretStore pc))
+    else
+      let cur := (st.allocs.find? (·.1 == apc)).map (·.2) |>.getD .pubObj
+      match inferFieldStoreShape cur off w srcResolved with
+      | some sh => ({ st with allocs := upsertAlloc apc sh st.allocs }, false, none)
+      | none => (st, false, none)
   | .ptr (.heap oldSh) off =>
-    match addrBaseReg addrE, inferFieldStoreShape oldSh off w srcResolved with
-    | some r, some sh =>
-      let newSh := oldSh.join sh
-      if newSh == oldSh then (st, false)
-      else ({ st with regs := st.regs.set r (.ptr (.heap newSh) 0) }, false)
-    | _, _ => (st, false)
-  | .ptrDyn (.alloc pc) minOff =>
+    if off < 8 && srcResolved.isSecret then (st, false, some (.headerSecretStore pc))
+    else match inferFieldStoreShape oldSh off w srcResolved with
+      | some sh =>
+        -- The object's shape is shared by every pointer to it, so it cannot be widened here.
+        if oldSh.join sh == oldSh then (st, false, none)
+        else (st, false, some (.shapeChangingStore pc))
+      | none => (st, false, none)
+  | .ptrDyn (.alloc apc) minOff =>
     if srcResolved.isSecret then
-      ({ st with allocs := upsertAlloc pc (.scalarSec (if minOff ≥ 24 then 24 else 8)) st.allocs }, false)
-    else (st, false)
-  | _ => (st, false)
+      ({ st with allocs := upsertAlloc apc (.scalarSec (if minOff ≥ 24 then 24 else 8)) st.allocs },
+        false, none)
+    else (st, false, none)
+  | .ptrDyn (.heap sh) minOff =>
+    if !srcResolved.isSecret then (st, false, none)
+    else match sh with
+      | .scalarSec m =>
+        if minOff ≥ Int.ofNat m then (st, false, none) else (st, false, some (.shapeChangingStore pc))
+      | _ => (st, false, some (.shapeChangingStore pc))
+  | _ =>
+    if srcResolved.isSecret then (st, false, some (.untrackedSecretStore pc)) else (st, false, none)
 
 /-- Stack offsets currently holding secret scalar words. -/
 def secretStackOffsets (st : AbsState) : List Int :=
@@ -493,8 +565,12 @@ def deadSecretStackOffsets (st : AbsState) : List Int :=
     preserves callee-saved `rbx, rbp, r12..r15, rsp` and stack slots. External runtime helpers return
     a Lean heap object pointer (or tagged scalar / void), never a raw unboxed secret memory address;
     container helpers (`lean_byte_array_push`, `lean_array_push`, `Sha256.tagged`, `lean_mk_array`)
-    propagate secret payload shapes into the returned heap object while keeping its header public. -/
-def applyExternalCall (pc : Nat) (st : AbsState) (retVal : Option AbsVal := none) : AbsState :=
+    propagate secret payload shapes into the returned heap object while keeping its header public.
+
+    That summary is an assumption about the callee. It is used only when `trusted` is set (from
+    `FnSecretSpec.trustUnresolvedCalls`); otherwise the result of an unresolved call is a secret. -/
+def applyExternalCall (pc : Nat) (st : AbsState) (retVal : Option AbsVal := none)
+    (trusted : Bool := false) : AbsState :=
   let rf := st.regs
   let rdiR := rf.rdi.resolveAlloc st.allocs
   let rsiR := rf.rsi.resolveAlloc st.allocs
@@ -527,13 +603,15 @@ def applyExternalCall (pc : Nat) (st : AbsState) (retVal : Option AbsVal := none
       rbx := rf.rbx, rbp := rf.rbp, rsp := rf.rsp,
       r12 := rf.r12, r13 := rf.r13, r14 := rf.r14, r15 := rf.r15,
       df  := rf.df,
-      rax := raxVal, rdx := .val false
+      rax := if retVal.isNone && !trusted then .val true else raxVal,
+      rdx := .val (retVal.isNone && !trusted)
     } }
 
 /-- Summary report of checking a lifted function. -/
 structure FnReport where
   name : String
   leaks : List Leak := []
+  unknowns : List Unknown := []
   incomplete : Bool := false
   secretSpillStores : Nat := 0
   liveSecretSlotsAtCall : List Int := []
@@ -545,8 +623,13 @@ def joinOptVal (allocs : List (Nat × ObjShape)) : Option AbsVal → AbsVal → 
   | none, v => some v
   | some a, b => some (AbsVal.join allocs a b)
 
+/-- No leak was found, nothing was left unmodelled, and the analysis ran to completion. -/
 def FnReport.isTimingClean (r : FnReport) : Bool :=
-  r.leaks.isEmpty && !r.incomplete
+  r.leaks.isEmpty && r.unknowns.isEmpty && !r.incomplete
+
+def dedupUnknowns : List Unknown → List Unknown
+  | [] => []
+  | x :: xs => if xs.contains x then dedupUnknowns xs else x :: dedupUnknowns xs
 
 def dedupLeaks : List Leak → List Leak
   | [] => []
@@ -600,10 +683,12 @@ def enqueue (pc : Nat) (wl : List Nat) : List Nat :=
 
 /-- Core analyzer parameterized by an optional interprocedural callee resolver. -/
 def analyzeBody (name : String) (body : Lcmd (Op Reg) Reg) (spec : FnSecretSpec)
-    (resolveCall : Option (Nat → AbsState → Option (AbsVal × List Leak × Bool))) : FnReport :=
+    (resolveCall : Option (Nat → AbsState → Option (AbsVal × List Leak × List Unknown × Bool))) : FnReport :=
   let (lblToPc, mergePcs) := collectTargets body
   let lookupLbl (l : Nat) : Option Nat := (lblToPc.find? (·.1 == l)).map (·.2)
   let init := initState spec
+  let trusted := spec.trustUnresolvedCalls
+  let unresolved (pc : Nat) : List Unknown := if trusted then [] else [.unresolvedCall pc]
   let bodyArr := body -- pure List indexing for kernel reducibility
 
   let rec walkBlock (pc : Nat) (isStart : Bool) (st : AbsState)
@@ -641,9 +726,10 @@ def analyzeBody (name : String) (body : Lcmd (Op Reg) Reg) (spec : FnSecretSpec)
               let (av, lka) := evalExpr pc st.regs addrE
               let (sv, lks) := evalExpr pc st.regs srcE
               let addrLeak := if av.isSecret then [Leak.secretAddr pc] else []
-              let (st', spilledSec) := evalStore st addrE w av sv
+              let (st', spilledSec, unk) := evalStore pc st w av sv
               let acc' := { acc with
                 leaks := acc.leaks ++ lka ++ lks ++ addrLeak,
+                unknowns := acc.unknowns ++ unk.toList,
                 secretSpillStores := acc.secretSpillStores + (if spilledSec then 1 else 0) }
               walkBlock (pc + 1) false st' inStates wl acc' stepFuel'
             | .skip =>
@@ -687,15 +773,16 @@ def analyzeBody (name : String) (body : Lcmd (Op Reg) Reg) (spec : FnSecretSpec)
                 let (ev, lks) := evalExpr pc st.regs e
                 lks ++ (if ev.isSecret then [Leak.secretTarget pc] else [])
             let liveSec := secretStackOffsets st
-            let (retOpt, calleeLeaks, calleeInc) := match tgt, resolveCall with
+            let (retOpt, calleeLeaks, calleeUnknowns, calleeInc) := match tgt, resolveCall with
               | .direct f, some resolver =>
                 match resolver f st with
-                | some (rv, clks, inc) => (some rv, clks, inc)
-                | none => (none, [], false)
-              | _, _ => (none, [], false)
-            let st' := applyExternalCall pc st retOpt
+                | some (rv, clks, cunk, inc) => (some rv, clks, cunk, inc)
+                | none => (none, [], [], false)
+              | _, _ => (none, [], [], false)
+            let st' := applyExternalCall pc st retOpt trusted
             let acc' := { acc with
               leaks := acc.leaks ++ tgtLeak ++ calleeLeaks,
+              unknowns := acc.unknowns ++ calleeUnknowns ++ (if retOpt.isNone then unresolved pc else []),
               incomplete := acc.incomplete || calleeInc,
               liveSecretSlotsAtCall := acc.liveSecretSlotsAtCall ++ liveSec }
             walkBlock (pc + 1) false st' inStates wl acc' stepFuel'
@@ -706,14 +793,16 @@ def analyzeBody (name : String) (body : Lcmd (Op Reg) Reg) (spec : FnSecretSpec)
                 let (ev, lks) := evalExpr pc st.regs e
                 lks ++ (if ev.isSecret then [Leak.secretTarget pc] else [])
             let liveSec := deadSecretStackOffsets st
-            let (retVal, calleeLeaks, calleeInc) := match tgt, resolveCall with
+            let extRet := (applyExternalCall pc st none trusted).regs.rax.resolveAlloc st.allocs
+            let (retVal, calleeLeaks, calleeUnknowns, calleeInc, resolved) := match tgt, resolveCall with
               | .direct f, some resolver =>
                 match resolver f st with
-                | some (rv, clks, inc) => (rv, clks, inc)
-                | none => ((applyExternalCall pc st none).regs.rax.resolveAlloc st.allocs, [], false)
-              | _, _ => ((applyExternalCall pc st none).regs.rax.resolveAlloc st.allocs, [], false)
+                | some (rv, clks, cunk, inc) => (rv, clks, cunk, inc, true)
+                | none => (extRet, [], [], false, false)
+              | _, _ => (extRet, [], [], false, false)
             let acc' := { acc with
               leaks := acc.leaks ++ tgtLeak ++ calleeLeaks,
+              unknowns := acc.unknowns ++ calleeUnknowns ++ (if resolved then [] else unresolved pc),
               incomplete := acc.incomplete || calleeInc,
               unwipedSecretSlotsAtRet := acc.unwipedSecretSlotsAtRet ++ liveSec,
               returnVal := joinOptVal st.allocs acc.returnVal retVal }
@@ -727,8 +816,10 @@ def analyzeBody (name : String) (body : Lcmd (Op Reg) Reg) (spec : FnSecretSpec)
             (inStates, wl, acc')
           | .Lext _ =>
             let liveSec := secretStackOffsets st
-            let st' := applyExternalCall pc st none
-            let acc' := { acc with liveSecretSlotsAtCall := acc.liveSecretSlotsAtCall ++ liveSec }
+            let st' := applyExternalCall pc st none trusted
+            let acc' := { acc with
+              unknowns := acc.unknowns ++ unresolved pc,
+              liveSecretSlotsAtCall := acc.liveSecretSlotsAtCall ++ liveSec }
             walkBlock (pc + 1) false st' inStates wl acc' stepFuel'
           | .Labort =>
             -- In single-function / symbol-filtered ELFs, an unresolved `call` becomes `Labort`
@@ -737,8 +828,10 @@ def analyzeBody (name : String) (body : Lcmd (Op Reg) Reg) (spec : FnSecretSpec)
             match bodyArr[pc + 1]? with
             | some (.Llabel _ _) =>
               let liveSec := secretStackOffsets st
-              let st' := applyExternalCall pc st none
-              let acc' := { acc with liveSecretSlotsAtCall := acc.liveSecretSlotsAtCall ++ liveSec }
+              let st' := applyExternalCall pc st none trusted
+              let acc' := { acc with
+                unknowns := acc.unknowns ++ unresolved pc,
+                liveSecretSlotsAtCall := acc.liveSecretSlotsAtCall ++ liveSec }
               walkBlock (pc + 1) false st' inStates wl acc' stepFuel'
             | _ =>
               (inStates, wl, { acc with incomplete := true })
@@ -752,6 +845,7 @@ def analyzeBody (name : String) (body : Lcmd (Op Reg) Reg) (spec : FnSecretSpec)
       | [] =>
         { acc with
           leaks := dedupLeaks acc.leaks,
+          unknowns := dedupUnknowns acc.unknowns,
           liveSecretSlotsAtCall := sortInts (dedupInts acc.liveSecretSlotsAtCall),
           unwipedSecretSlotsAtRet := sortInts (dedupInts acc.unwipedSecretSlotsAtRet) }
       | pc :: restWl =>
@@ -769,7 +863,7 @@ def checkFundef (fd : Lfundef (Op Reg) Reg) (spec : FnSecretSpec) : FnReport :=
   analyzeBody fd.name fd.body spec none
 
 /-- Build a callee `FnSecretSpec` from the caller's abstract state at a call site. -/
-def specFromState (st : AbsState) : FnSecretSpec :=
+def specFromState (st : AbsState) (trustUnresolvedCalls : Bool := false) : FnSecretSpec :=
   let toArg (v : AbsVal) : ArgSpec :=
     match v.resolveAlloc st.allocs with
     | .val true => .secVal
@@ -780,7 +874,8 @@ def specFromState (st : AbsState) : FnSecretSpec :=
     rdx := toArg st.regs.rdx,
     rcx := toArg st.regs.rcx,
     r8  := toArg st.regs.r8,
-    r9  := toArg st.regs.r9 }
+    r9  := toArg st.regs.r9,
+    trustUnresolvedCalls := trustUnresolvedCalls }
 
 /-- Interprocedural secrecy check over a multi-function `Lprog`, following direct `Lcall`/`Ltail`
     edges up to call depth `callDepth` (handling self-tail-recursion via fixed-point iteration). -/
@@ -794,23 +889,23 @@ def checkProgFn (prog : Lprog (Op Reg) Reg) (fnIdx : Nat) (spec : FnSecretSpec) 
     match prog[fnIdx]? with
     | none => { name := s!"fn#{fnIdx}", incomplete := true }
     | some fd =>
-      let resolver (callee : Nat) (callerSt : AbsState) : Option (AbsVal × List Leak × Bool) :=
+      let resolver (callee : Nat) (callerSt : AbsState) : Option (AbsVal × List Leak × List Unknown × Bool) :=
         if callee == fnIdx then
-          let sub := checkFundef fd (specFromState callerSt)
-          some (sub.returnVal.getD (.val false), sub.leaks, sub.incomplete)
+          let sub := checkFundef fd (specFromState callerSt spec.trustUnresolvedCalls)
+          some (sub.returnVal.getD (.val false), sub.leaks, sub.unknowns, sub.incomplete)
         else
-          let sub := checkProgFn prog callee (specFromState callerSt) depth
+          let sub := checkProgFn prog callee (specFromState callerSt spec.trustUnresolvedCalls) depth
           if sub.incomplete then
-            let cspec := specFromState callerSt
+            let cspec := specFromState callerSt spec.trustUnresolvedCalls
             let fallback : AbsVal :=
               match cspec.rdi, cspec.rsi, cspec.rdx with
               | .objPtr sh, _, _ => .ptr (.heap sh) 0
               | _, .objPtr sh, _ => .ptr (.heap sh) 0
               | _, _, .objPtr sh => .ptr (.heap sh) 0
               | _, _, _ => .val true
-            some (sub.returnVal.getD fallback, sub.leaks, true)
+            some (sub.returnVal.getD fallback, sub.leaks, sub.unknowns, true)
           else
-            some (sub.returnVal.getD (.val false), sub.leaks, false)
+            some (sub.returnVal.getD (.val false), sub.leaks, sub.unknowns, false)
       analyzeBody fd.name fd.body spec (some resolver)
 
 end SiloAsm.Secrecy

@@ -19,13 +19,18 @@ namespace SiloAsm.SecrecyProofs
 
 open SiloAsm.Secrecy
 
-/-- Two secret `Fe` pointers in `rdi` and `rsi` (headers at `0..7` public, limbs at `8..39` secret). -/
+/-- Two secret `Fe` pointers in `rdi` and `rsi` (headers at `0..7` public, limbs at `8..39` secret).
+    Both functions call the Lean allocator, which this file does not lift, so the specification
+    sets `trustUnresolvedCalls`: the theorems below assume those calls are runtime helpers that do
+    not branch on secret payloads and return a heap object pointer. -/
 def feBinarySpec : FnSecretSpec :=
-  { rdi := .objPtr ObjShape.fe, rsi := .objPtr ObjShape.fe }
+  { rdi := .objPtr ObjShape.fe, rsi := .objPtr ObjShape.fe, trustUnresolvedCalls := true }
 
-/-- Secret 64-bit mask in `rdi`, and two secret `Fe` pointers in `rsi` and `rdx`. -/
+/-- Secret 64-bit mask in `rdi`, and two secret `Fe` pointers in `rsi` and `rdx`. As with
+    `feBinarySpec`, unresolved calls (the allocator) are trusted. -/
 def feChooseSpec : FnSecretSpec :=
-  { rdi := .secVal, rsi := .objPtr ObjShape.fe, rdx := .objPtr ObjShape.fe }
+  { rdi := .secVal, rsi := .objPtr ObjShape.fe, rdx := .objPtr ObjShape.fe,
+    trustUnresolvedCalls := true }
 
 /-- `Fe.add` in Silo's attested image has zero secret-dependent branches, targets, addresses or
     variable-time operations across both its in-place and shared-`b` paths. -/
