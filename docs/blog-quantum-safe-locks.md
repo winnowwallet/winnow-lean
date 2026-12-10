@@ -95,6 +95,8 @@ Testing this flow end to end on live Signet also turned up two real-world Signet
 
 ## Update, December 9: the paper's faster lock, and a first GPU test
 
+![Average time to find a spend at levels 80 and 88: the original lock with pins on the CPU (5.0 min, 21 hours), the new lock with tags on the CPU (11 s, 47 min), and the new lock with tags on the GPU (about 2 s, about 9 min)](pqsb-search-times.svg)
+
 On December 7 the paper's authors [changed the SegWit construction](https://x.com/benediktbuenz/status/2130100692375535627). Each tag now covers a group of two or three positions and is checked with `OP_RIPEMD160`, so `HASH160 = RIPEMD160(SHA256(x))` does double duty as a small Winternitz signature. A published spend leaves a forger one arrangement of its openings where the lock with pins leaves 120, and the signer needs about twenty times fewer tries at the same level.
 
 Winnow now has this lock as a second layout in the library, in pure Lean 4, beside the lock with pins. The lock with pins is unchanged: the mainnet lock above is found and spent exactly as before.

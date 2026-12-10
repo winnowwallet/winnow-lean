@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 478" width="760" height="478" role="img" aria-labelledby="t d">
+<title id="t">Time to spend a PQSB lock in Winnow: original lock, new lock, and new lock on the GPU</title>
+<desc id="d">Level 80: lock with pins on the CPU 5.0 minutes, lock with tags on the CPU 11 seconds, lock with tags on the GPU about 2 seconds. Level 88: 21 hours, 47 minutes, about 9 minutes.</desc>
+<style>
+text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif;fill:#191919}
+.t{font-size:18px;font-weight:600} .h{font-size:14px;font-weight:600} .l{font-size:13px}
+.s{font-size:11px;fill:#666666} .v{font-size:13px;fill:#666666} .b{font-weight:600;fill:#191919} .n{font-size:11px;fill:#666666}
+</style>
+<rect width="760" height="478" fill="#ffffff"/>
+<text x="24" y="34" class="t">Spending a quantum-safe lock: original, new, and new on the GPU</text>
+<text x="24" y="54" class="s" style="font-size:12px">Average search time in pure Lean on an Apple M5 Max. Shorter is better. Each panel has its own scale.</text>
+<text x="24" y="84" class="h">Level 80: average time to find a spend</text>
+<text x="188" y="113" class="l" text-anchor="end">Lock with pins, CPU</text>
+<text x="188" y="128" class="s" text-anchor="end">the original, 12.5 M tries/s</text>
+<path d="M200,100 h396.0 a4,4 0 0 1 4,4 v14 a4,4 0 0 1 -4,4 h-396.0 z" fill="#257de0"/>
+<text x="608.0" y="116" class="v"><tspan class="b">5.0 min</tspan></text>
+<text x="188" y="157" class="l" text-anchor="end">Lock with tags, CPU</text>
+<text x="188" y="172" class="s" text-anchor="end">the new lock, 16.6 M tries/s</text>
+<path d="M200,144 h10.9 a4,4 0 0 1 4,4 v14 a4,4 0 0 1 -4,4 h-10.9 z" fill="#257de0"/>
+<text x="222.9" y="160" class="v"><tspan class="b">11 s</tspan>  · 27× faster</text>
+<text x="188" y="201" class="l" text-anchor="end">Lock with tags, GPU</text>
+<text x="188" y="216" class="s" text-anchor="end">shader from Lean, 90 M tries/s</text>
+<path d="M200,188 h1.4 a1.3804713804713802,1.3804713804713802 0 0 1 1.3804713804713802,1.3804713804713802 v19.23905723905724 a1.3804713804713802,1.3804713804713802 0 0 1 -1.3804713804713802,1.3804713804713802 h-1.4 z" fill="#f47230"/>
+<text x="210.8" y="204" class="v"><tspan class="b">2 s</tspan>  · about 145× faster</text>
+<line x1="200" y1="94" x2="200" y2="222" stroke="#c8c8c8" stroke-width="1"/>
+<text x="24" y="266" class="h">Level 88: average time to find a spend</text>
+<text x="188" y="295" class="l" text-anchor="end">Lock with pins, CPU</text>
+<text x="188" y="310" class="s" text-anchor="end">the original, 12.5 M tries/s</text>
+<path d="M200,282 h396.0 a4,4 0 0 1 4,4 v14 a4,4 0 0 1 -4,4 h-396.0 z" fill="#257de0"/>
+<text x="608.0" y="298" class="v"><tspan class="b">21 hours</tspan></text>
+<text x="188" y="339" class="l" text-anchor="end">Lock with tags, CPU</text>
+<text x="188" y="354" class="s" text-anchor="end">the new lock, 16.6 M tries/s</text>
+<path d="M200,326 h11.0 a4,4 0 0 1 4,4 v14 a4,4 0 0 1 -4,4 h-11.0 z" fill="#257de0"/>
+<text x="223.0" y="342" class="v"><tspan class="b">47 min</tspan>  · 27× faster</text>
+<text x="188" y="383" class="l" text-anchor="end">Lock with tags, GPU</text>
+<text x="188" y="398" class="s" text-anchor="end">shader from Lean, 90 M tries/s</text>
+<path d="M200,370 h1.4 a1.3812154696132597,1.3812154696132597 0 0 1 1.3812154696132597,1.3812154696132597 v19.23756906077348 a1.3812154696132597,1.3812154696132597 0 0 1 -1.3812154696132597,1.3812154696132597 h-1.4 z" fill="#f47230"/>
+<text x="210.8" y="386" class="v"><tspan class="b">9 min</tspan>  · about 145× faster</text>
+<line x1="200" y1="276" x2="200" y2="404" stroke="#c8c8c8" stroke-width="1"/>
+<text x="24" y="428" class="n">Time = the paper's expected tries for the level ÷ the measured rate. All rates were measured 2026-12-09 on a busy machine</text>
+<text x="24" y="443" class="n">(a quiet one is about twice as fast). CPU: 18 threads. GPU: end to end over one level 80 run, exact tests on the CPU included;</text>
+<text x="24" y="458" class="n">the shader alone reaches 435 M tries/s. Level 88 on the GPU has not been run end to end.</text>
+</svg>
