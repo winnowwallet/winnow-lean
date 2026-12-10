@@ -19,7 +19,7 @@ negation; put the other way, when `z1 − z0` lies in one of 316 short ranges, f
 the first twenty bits of every difference in those ranges (`Job.near`, 131,072 bytes) refuses all but about
 one try in a thousand from the first word of each digest. What it lets through is tested exactly, first at
 the first position (`Lookup.matchAt`) and then as a whole transaction, by the very function the plain search
-uses (`solveTx`): the table and the lookup only ever spare work, and a transaction is a solution here exactly
+uses (`solveTx`, or `Tags.solveTx` for a lock with tags: `Task.whole`): the table and the lookup only ever spare work, and a transaction is a solution here exactly
 when it is one there.
 
 **The threads.** The tries are cut into chunks of 65,536 locktimes, numbered through the jobs: chunk `g` is
@@ -184,25 +184,32 @@ def chunksPerJob : Nat := locktimesPerJob / chunk
 is not a thing that happens. -/
 def allChunks : Nat := jobs * chunksPerJob
 
-/-- What does not change through a search. -/
+/-- What does not change through a search, of either layout of a lock: the lock's numbers and the length its
+first position asks, the spend but for its two numbers, the script and where its digests begin, and the test
+of a whole transaction as the layout's plain search makes it. -/
 structure Task where
-  secrets : Secrets
-  lock : Lock
+  scalars : Array Nat
+  firstLength : Nat
   template : Template
   script : ByteArray
   starts : Array Nat
   lookup : Lookup
+  whole : Transaction → Bool
 
+/-- The task of a lock with pins. -/
 def Task.make (secrets : Secrets) (lock : Lock) (template : Template) : Task :=
-  { secrets, lock, template, script := lock.script, starts := lock.codeStarts, lookup := Lookup.ofScalars secrets.scalars }
+  let script := lock.script
+  let starts := lock.codeStarts
+  { scalars := secrets.scalars, firstLength := secrets.level.firstLength, template, script, starts
+    lookup := Lookup.ofScalars secrets.scalars
+    whole := fun tx => (solveTx secrets script starts tx template.amount).isSome }
 
 /-- Whether the transaction of `job` and `locktime` is a solution: the first position by the lookup, on the
 digests the tails give, then the whole transaction as the plain search tests it. -/
 def Task.solves (task : Task) (job : Job) (sequence locktime : UInt32) : Bool :=
   let z1 := Secp.fromBE (job.one.digest locktime).toBytes
   let z0 := Secp.fromBE (job.zero.digest locktime).toBytes
-  (task.lookup.matchAt task.secrets.level.firstLength z1 z0).isSome &&
-    (solveTx task.secrets task.script task.starts (task.template.tx sequence locktime) task.template.amount).isSome
+  (task.lookup.matchAt task.firstLength z1 z0).isSome && task.whole (task.template.tx sequence locktime)
 
 /-- The first solution among the locktimes of chunk `g`, if it has one. -/
 def Task.scan (task : Task) (job : Job) (g : Nat) : Option UInt32 :=
@@ -244,7 +251,7 @@ inductive Outcome where
 /-- One thread: takes the next chunk while there is one before the limit and before the lowest solution,
 scans it whole, and reports. The table is the thread's own: built here, and looked at by nobody else. -/
 def work (task : Task) (shared : IO.Ref Shared) (stop : IO.CancelToken) (limit : Nat) : IO Unit := do
-  let near := nearTable task.secrets.scalars task.secrets.level.firstLength
+  let near := nearTable task.scalars task.firstLength
   let mut current : Option (Nat × Job) := none
   while !(← stop.isSet) do
     let taken ← shared.modifyGet fun st =>
@@ -306,14 +313,14 @@ def Job.sample : Job :=
       output := { value := 98000, scriptPubKey := ByteArray.mk #[0x51, 0x20] ++ filler "winnow pqsb sample output" 32 } }
     Job.make lock.script lock.codeStarts template (nearTable secrets.scalars secrets.level.firstLength) 0).getD fallback
 
-/-- Tries a second on `threads` threads of their own over about `milliseconds`, on `Job.sample`: what this
-machine does, measured, for whoever has to say how long a level takes here. Each thread tries its own
-locktimes and counts them; the tries of all are divided by the time until the last one stopped. -/
-def calibrate (threads : Nat) (milliseconds : Nat) : IO Float := do
+/-- Tries a second on `threads` threads of their own over about `milliseconds`, on the job `sample` makes:
+what this machine does, measured, for whoever has to say how long a level takes here. Each thread tries its
+own locktimes and counts them; the tries of all are divided by the time until the last one stopped. -/
+def calibrateOn (sample : Unit → Job) (threads : Nat) (milliseconds : Nat) : IO Float := do
   let stop ← IO.CancelToken.new
   let began ← IO.monoNanosNow
   let workers ← (List.range threads).mapM fun k => IO.asTask (prio := .dedicated) do
-    let job := Job.sample
+    let job := sample ()
     let mut tried := 0
     let mut passed := 0
     let mut locktime : UInt32 := k.toUInt32 * 0x4000000
@@ -330,6 +337,9 @@ def calibrate (threads : Nat) (milliseconds : Nat) : IO Float := do
     tried := tried + t
   let seconds := ((← IO.monoNanosNow) - began).toFloat / 1e9
   return if seconds > 0 then tried.toFloat / seconds else 0
+
+/-- `calibrateOn` for the lock with pins, on `Job.sample`. -/
+def calibrate (threads : Nat) (milliseconds : Nat) : IO Float := calibrateOn (fun _ => Job.sample) threads milliseconds
 
 end Search
 end Pqsb

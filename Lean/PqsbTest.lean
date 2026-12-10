@@ -53,6 +53,18 @@ is held to `Secp/Sha256.lean`, the transcription the proofs are about:
   `scripts/pqsb-vectors` find, nothing before it, and the same when stopped and taken up again;
 * `calibrate`: the measurement runs and counts something.
 
+The lock with tags over groups (`Winnow/Pqsb/{TagScript,TagSpend,TagSearch}.lean`), the paper's update of
+2026-12-07, held to upstream's implementation (`Vectors/pqsb-tags-vectors.json`, `scripts/pqsb-tags-vectors`):
+
+* `tags: opcodes`: the four opcodes its script adds to the interpreter, and their refusals;
+* `tags: layout`: 2,686 bytes, 201 operations, nine digests, and neither layout's script read as the other's;
+* `tags: rule`: the tags the signer takes, the positions' numbers and the count of arrangements for upstream's
+  21 MultiPins113 vectors and 400 more draws, and the count against all 241,920 orders and aims;
+* `tags: keys`: secrets from a seed, sharing nothing with the lock with pins of the same seed;
+* `tags: vectors`: four scripts byte for byte, and four whole spends: upstream's transaction accepted here and
+  refused when tampered with, and this wallet's own spend the same but for the ordinary signature;
+* `tags: fast`: the search on one, two and six threads finds upstream's transaction and nothing before it.
+
 Run from `Lean/`. Exits 1 on any failure. -/
 
 open Winnow Winnow.Pqsb Lean TestKit
@@ -789,6 +801,299 @@ def calibrate : TM Unit := do
   let rate ← Search.calibrate 2 150
   check "two threads for a moment try something" (rate > 0) s!"{rate}"
 
+/-! ## The lock with tags over groups (`Winnow/Pqsb/{TagScript,TagSpend,TagSearch}.lean`)
+
+Held to upstream's own implementation (`Vectors/pqsb-tags-vectors.json`, written by `scripts/pqsb-tags-vectors`
+from a checkout of EspressoSystems/PQSB): no spend of this layout is on a chain yet. -/
+
+namespace TagsTest
+
+/-- The counted operations of a script: every opcode above OP_16. -/
+def operationsOf (script : ByteArray) : Nat := Id.run do
+  let mut at_ := 0
+  let mut count := 0
+  for _ in [0:script.size] do
+    if at_ ≥ script.size then break
+    let op := (script.data[at_]?.getD 0).toNat
+    if op ≤ 75 then at_ := at_ + 1 + op
+    else if op == 0x4c then at_ := at_ + 2 + (script.data[at_ + 1]?.getD 0).toNat
+    else
+      if op > 0x60 then count := count + 1
+      at_ := at_ + 1
+  return count
+
+def natsOf (j : Json) (k : String) : Array Nat := (j.getObjValAs? (Array Nat) k).toOption.getD #[]
+
+def secretsOf (v : Json) : Option Tags.Secrets := do
+  let level ← Level.ofBits? (natOf v "level")
+  let scalars := (listOf v "scalars").map fun x => Secp.fromBE (ofHex! (x.getStr?.toOption.getD ""))
+  return { level, scalars, key := bytesOf v "key" }
+
+def templateOfVector (v : Json) : Template :=
+  let outpoint := bytesOf v "outpoint"
+  { outpoint := { txid := outpoint.extract 0 32, vout := (readLE outpoint 32 4).toUInt32 }
+    amount := (natOf v "amount").toInt64
+    output := { value := (natOf v "outputValue").toInt64, scriptPubKey := bytesOf v "outputScript" } }
+
+def withWitness (tx : Transaction) (change : Array ByteArray → Array ByteArray) : Transaction :=
+  { tx with inputs := tx.inputs.map fun input => { input with witness := change input.witness } }
+
+open Interpreter in
+def opcodes : TM Unit := do
+  let ok (name : String) (code : String) : IO Unit :=
+    match runScript (ofHex! code) with
+    | .ok () => check name true
+    | .error got => check name false got.describe
+  let no (name : String) (code : String) (failure : Failure) : IO Unit :=
+    match runScript (ofHex! code) with
+    | .ok () => check name false "accepted"
+    | .error got => check name (got == failure) got.describe
+  ok "OP_SUB: 5 − 3 is 2" "555394528851"
+  ok "OP_SUB and OP_ABS: |3 − 5| is 2" "53559490528851"
+  ok "OP_2DUP copies the top two in their order" "51526e9353886d51"
+  ok "OP_3DUP OP_SUB OP_SUB: 1 − (2 − 3) is 2" "5152536f949452886d"
+  no "OP_2DUP on one item" "516e" (.shortStack 1)
+  no "OP_3DUP on two items" "51526f" (.shortStack 2)
+  no "OP_SUB on five bytes" "0500000000015194" (.badNumber 7)
+  no "OP_ABS on five bytes" "05000000000190" (.badNumber 6)
+  no "a difference below zero is no depth for OP_ROLL" "5355947a" (.shortStack 3)
+
+def layout : TM Unit := do
+  let some secrets := Tags.generate (seedOf "tags layout") .l80 | throw "no secrets"
+  let some lock := secrets.lock | throw "no lock"
+  let script := lock.script
+  check "the script is 2,686 bytes and 201 operations" (script.size == Tags.scriptSize && operationsOf script == 201)
+    s!"{script.size} {operationsOf script}"
+  check "a witness has 45 items, the script among them" (Tags.witnessItems == 45)
+  check "the lengths: the level's first, then seven of 59"
+    (Tags.lengths .l64 == #[58, 59, 59, 59, 59, 59, 59, 59] && Tags.lengths .l88 == #[55, 59, 59, 59, 59, 59, 59, 59])
+  check "nine digests, each beginning after an OP_CODESEPARATOR"
+    (lock.codeStarts.size == 9 && lock.codeStarts[0]? == some 0 &&
+      (lock.codeStarts.extract 1 9).all fun start => script.data[start - 1]? == some Script.Op.codeSeparator)
+  check "the script is read back as the lock, at its level" (Tags.recognise script == some lock)
+  check "it is no lock with pins, and a lock with pins is no lock with tags"
+    ((Pqsb.recognise script).isNone &&
+      (((Pqsb.generate (seedOf "tags layout") .l80).bind (·.lock)).map fun pins => (Tags.recognise pins.script).isNone) == some true)
+  check "a script with one byte changed is not read back"
+    ((Tags.recognise (script.set! 2400 (script.get! 2400 ^^^ 1))).isNone && (Tags.recognise (script.set! 5 (script.get! 5 ^^^ 1)) != some lock))
+  check "the paper's tries: 2^11.46, 2^19.46, 2^27.46, 2^35.46"
+    (Level.all.map Tags.logTries == [1146, 1946, 2746, 3546])
+
+def rule : TM Unit := do
+  let file ← readJson "Vectors/pqsb-tags-vectors.json"
+  let mut kept := 0
+  for (set, exact) in [("multipins", true), ("draws", false)] do
+    let vectors := listOf file set
+    let mut wrong := 0
+    for v in vectors do
+      let entries := natsOf v "entries"
+      let count := natOf v "arrangements"
+      let good := match Tags.solveTags Tags.poolSize entries with
+        | none => count == 0
+        | some (tags, w) =>
+          tags == natsOf v "tags" && w == natsOf v "w" && Tags.run Tags.poolSize entries tags == some w &&
+            Tags.placesOf Tags.poolSize w == some (entries, tags) &&
+            (if exact then Tags.arrangements Tags.poolSize entries tags else Tags.arrangements Tags.poolSize entries tags 6) == count
+      if !good then wrong := wrong + 1
+      if set == "draws" && count == 1 then kept := kept + 1
+    check s!"{set}: {vectors.size} choices of eight openings get upstream's tags, numbers and count of arrangements"
+      (wrong == 0 && vectors.size ≥ 21) s!"{wrong} differ"
+  check "upstream's 21 vectors and 400 draws" ((listOf file "multipins").size == 21 && (listOf file "draws").size == 400)
+  -- the paper's 32.74% from 60,000 draws; 400 draws are within a few points of it
+  check s!"about a third of the draws have tags and one arrangement ({kept} of 400)" (100 ≤ kept && kept ≤ 165)
+  -- the count against every order and every aim tried on the pool rule itself
+  let mut tried := 0
+  for v in listOf file "multipins" do
+    let (entries, count) := (natsOf v "entries", natOf v "arrangements")
+    if count == 0 || (tried ≥ 2 && count < 3) then continue
+    tried := tried + 1
+    let tags := natsOf v "tags"
+    let aims := ordersOf tags.toList
+    let accepted := (ordersOf entries.toList).foldl (init := 0) fun total order =>
+      total + (aims.filter fun aim => (Tags.run Tags.poolSize order.toArray aim.toArray).isSome).length
+    check s!"{count} arrangement{if count == 1 then "" else "s"}: the count is what all 241,920 orders and aims give"
+      (accepted == count) s!"{accepted}"
+  check "three counts held to every order" (tried ≥ 3)
+  check "tags that are openings, or the same tag twice, are not taken"
+    ((Tags.run Tags.poolSize #[0, 1, 2, 3, 4, 5, 6, 7] #[0, 8, 9]).isNone && (Tags.run Tags.poolSize #[0, 1, 2, 3, 4, 5, 6, 7] #[8, 8, 9]).isNone)
+  check "numbers that point outside the pool take nothing"
+    ((Tags.placesOf Tags.poolSize #[2, 1, 2, 3, 2, 1, 0, 113]).isNone && (Tags.placesOf Tags.poolSize #[0, 0, 0, 0, 0, 0, 0, 0]).isNone)
+
+def keys : TM Unit := do
+  for level in Level.all do
+    let some secrets := Tags.generate (seedOf "tags keygen") level | throw "no secrets"
+    check s!"level {level.bits}: secrets from a seed are fit to lock a coin" (Tags.checkSetup secrets)
+    check s!"level {level.bits}: the same seed, the same secrets"
+      ((Tags.generate (seedOf "tags keygen") level).map (·.scalars) == some secrets.scalars)
+  let some secrets := Tags.generate (seedOf "tags keygen") .l80 | throw "no secrets"
+  let some pins := Pqsb.generate (seedOf "tags keygen") .l80 | throw "no secrets"
+  check "113 numbers, none of them a number of the lock with pins of the same seed, and another key"
+    (secrets.scalars.size == 113 && secrets.scalars.all (!pins.scalars.contains ·) && secrets.key != pins.key)
+  check "another level, other numbers"
+    ((Tags.generate (seedOf "tags keygen") .l88).map (fun other => other.scalars.all (!secrets.scalars.contains ·)) == some true)
+  check "the cells are in no order of the pool" (secrets.scalars.toList != secrets.scalars.toList.mergeSort)
+  let low := secrets.scalars[0]?.getD 0
+  check "refused: a number twice, two numbers too close, 112 numbers, a number within the reach of zero"
+    (!Tags.checkSetup { secrets with scalars := secrets.scalars.setIfInBounds 1 low } &&
+      !Tags.checkSetup { secrets with scalars := secrets.scalars.setIfInBounds 1 (low + reach) } &&
+      !Tags.checkSetup { secrets with scalars := secrets.scalars.pop } &&
+      !Tags.checkSetup { secrets with scalars := secrets.scalars.setIfInBounds 1 reach })
+  check "no seed of another size" ((Tags.generate (ByteArray.mk #[1, 2, 3]) .l80).isNone)
+
+def vectors : TM Unit := do
+  let file ← readJson "Vectors/pqsb-tags-vectors.json"
+  check "four locks and four spends" ((listOf file "locks").size == 4 && (listOf file "spends").size == 4)
+  for v in listOf file "locks" do
+    let name := s!"upstream's lock of level {natOf v "level"}"
+    let some secrets := secretsOf v | throw s!"{name}: no secrets"
+    let some lock := secrets.lock | throw s!"{name}: no lock"
+    check s!"{name}: the ordinary key and the commitments"
+      (lock.key == bytesOf v "public" && sha256 (lock.commitments.foldl (· ++ ·) .empty) == bytesOf v "commitments")
+    check s!"{name}: the script, byte for byte" (lock.script == bytesOf v "script")
+    check s!"{name}: its operations as upstream counts them" (operationsOf lock.script == natOf v "ops")
+    check s!"{name}: fit to lock a coin, and read back" (Tags.checkSetup secrets && Tags.recognise (bytesOf v "script") == some lock)
+    check s!"{name}: a spend's size at most, as upstream works it out" (Tags.maxVsize secrets.level 34 == natOf v "vsize")
+      s!"{Tags.maxVsize secrets.level 34} {natOf v "vsize"}"
+  let spends := listOf file "spends"
+  let fewest := spends.foldl (fun least v => min least (natOf v "tries")) 100000000
+  for v in spends do
+    let (job, locktime, tries) := ((natOf v "job").toUInt32, (natOf v "locktime").toUInt32, natOf v "tries")
+    let name := s!"a spend of level {natOf v "level"} after {tries} tries"
+    let some secrets := secretsOf v | throw s!"{name}: no secrets"
+    let some lock := secrets.lock | throw s!"{name}: no lock"
+    let template := templateOfVector v
+    check s!"{name}: the script" (sha256 lock.script == bytesOf v "script")
+    let found := Tags.solveTx secrets lock.script lock.codeStarts (template.tx job locktime) template.amount
+    check s!"{name}: the places opened, their signs, the tags and the numbers"
+      (found.map (fun (_, solution) => (solution.opens.map fun m => (Int.ofNat m.place, if m.plus then (1 : Int) else -1),
+          solution.tags, solution.numbers)) ==
+        some ((intsOf v "places").zip (intsOf v "signs"), natsOf v "tags", natsOf v "numbers"))
+    let from_ := if tries == fewest then 0 else tries - min tries 1500
+    check s!"{name}: the plain search finds it, and nothing in the {tries - from_ - 1} tries before"
+      (Tags.searchReference secrets lock template job (firstLocktime + from_.toUInt32) (tries - from_) == some locktime &&
+        (Tags.searchReference secrets lock template job (firstLocktime + from_.toUInt32) (tries - from_ - 1)).isNone)
+    -- upstream's transaction, checked here as a stranger would
+    let theirs ← needE s!"{name}: upstream's transaction is read" unnamed (Transaction.decode (bytesOf v "tx"))
+    match Tags.checkSpend lock theirs template.amount with
+    | .error failure => check s!"{name}: upstream's transaction is accepted" false failure.describe
+    | .ok report =>
+      check s!"{name}: upstream's transaction is accepted, with its places, its tags and one arrangement"
+        (report.gates.map Int.ofNat == intsOf v "places" && report.tagged == natsOf v "tags" && report.arrangements == 1)
+    check s!"{name}: it is within the relay limits" ((theirs.inputs[0]?.map fun input =>
+      Interpreter.standard lock.script input.witness.pop) == some true)
+    check s!"{name}: refused for a coin of one satoshi less" (Tags.checkSpend lock theirs (template.amount - 1)).toOption.isNone
+    check s!"{name}: refused with another locktime" (Tags.checkSpend lock { theirs with locktime := locktime + 1 } template.amount).toOption.isNone
+    check s!"{name}: refused with two tags exchanged, whichever two"
+      ([(1, 2), (2, 3), (1, 3)].all fun (i, j) =>
+        (Tags.checkSpend lock (withWitness theirs fun w => (w.setIfInBounds i (w[j]?.getD .empty)).setIfInBounds j (w[i]?.getD .empty))
+          template.amount).toOption.isNone)
+    check s!"{name}: refused with the tag of an opening of its own, and with another entry's"
+      ((Tags.checkSpend lock (withWitness theirs fun w => w.setIfInBounds 1 (sha256 (w[6]?.getD .empty))) template.amount).toOption.isNone &&
+        (List.range 3).all fun g =>
+          let other := (List.range Tags.poolSize).find? fun place => !(natsOf v "tags").contains place && !(intsOf v "places").contains (Int.ofNat place)
+          (Tags.checkSpend lock (withWitness theirs fun w => w.setIfInBounds (1 + g) (tagOf (secrets.scalars[other.getD 0]?.getD 0)))
+            template.amount).toOption.isNone)
+    check s!"{name}: refused with any one number moved by one, up or down"
+      ((List.range Tags.positions).all fun p =>
+        let at_ := 1 + Tags.groups + 5 * (Tags.positions - 1 - p) + 4
+        let number := (natsOf v "numbers")[p]?.getD 0
+        ([number + 1] ++ (if number > 0 then [number - 1] else [])).all fun moved =>
+          (Tags.checkSpend lock (withWitness theirs fun w => w.setIfInBounds at_ (numberBytes moved)) template.amount).toOption.isNone)
+    check s!"{name}: refused with any one witness item changed in its last byte"
+      ((List.range (Tags.witnessItems - 1)).all fun i =>
+        (Tags.checkSpend lock (withWitness theirs fun w =>
+          let item := w[i]?.getD .empty
+          w.setIfInBounds i (if item.size == 0 then ⟨#[1]⟩ else item.set! (item.size - 1) (item.get! (item.size - 1) ^^^ 1)))
+          template.amount).toOption.isNone)
+    -- this wallet's own spend of the same lock and coin
+    match Tags.sign secrets template job locktime with
+    | .error failure => check s!"{name}: signed here" false failure.describe
+    | .ok signed =>
+      let (ours, others) := ((signed.inputs[0]?.map (·.witness)).getD #[], (theirs.inputs[0]?.map (·.witness)).getD #[])
+      check s!"{name}: signed here, the transaction is upstream's and so is every witness item but the ordinary signature"
+        (signed.txid == theirs.txid && ours.size == Tags.witnessItems && ours.extract 1 ours.size == others.extract 1 others.size)
+      check s!"{name}: signed again, it is the same bytes"
+        ((Tags.sign secrets template job locktime).toOption.map (·.serialized true) == some (signed.serialized true))
+      let size := TransactionBuilder.vsize signed
+      check s!"{name}: its size is within three bytes under the most it can be"
+        (size ≤ Tags.maxVsize secrets.level 34 && size + 3 ≥ Tags.maxVsize secrets.level 34) s!"{size} {Tags.maxVsize secrets.level 34}"
+      let some other := (Tags.generate (seedOf "tags other") secrets.level).bind (·.lock) | throw "no other lock"
+      check s!"{name}: refused as another lock's spend" (Tags.checkSpend other signed template.amount).toOption.isNone
+    check s!"{name}: another locktime is not signed, nor another job"
+      ((Tags.sign secrets template job (locktime + 1)).toOption.isNone && (Tags.sign secrets template (job + 1) locktime).toOption.isNone)
+
+def fast : TM Unit := do
+  let file ← readJson "Vectors/pqsb-tags-vectors.json"
+  -- the tails of a lock with tags: one block each, and the digests of the whole transactions
+  let some first := (listOf file "spends")[0]? | throw "no vectors"
+  let some secrets := secretsOf first | throw "no secrets"
+  let some lock := secrets.lock | throw "no lock"
+  let template := templateOfVector first
+  let near := Search.nearTable secrets.scalars secrets.level.firstLength
+  let some job := Search.Job.make lock.script lock.codeStarts template near 0 | throw "no job"
+  check "both of the first position's preimages end in one block: four compressions a try" (!job.one.two && !job.zero.two)
+  let whole (i : Nat) (locktime : UInt32) : Option ByteArray :=
+    SighashBIP143.sighashAll (template.tx 0 locktime) 0 (lock.script.extract (lock.codeStarts[i]?.getD 0) lock.script.size) template.amount
+  check "the tails give the digests of the whole transactions"
+    ((List.range 300).all fun n =>
+      let locktime := firstLocktime + (n * 7919).toUInt32
+      some (job.one.digest locktime).toBytes == whole 0 locktime && some (job.zero.digest locktime).toBytes == whole 1 locktime)
+  let count := 20000
+  let hits := Search.scanChunk job firstLocktime count
+  let passing := (List.range count).filter fun n =>
+    let locktime := firstLocktime + n.toUInt32
+    match whole 0 locktime, whole 1 locktime with
+    | some z1, some z0 => (matchAt secrets.scalars secrets.level.firstLength (Secp.fromBE z1) (Secp.fromBE z0)).isSome
+    | _, _ => false
+  check s!"no try that passes the first position is refused by the table ({passing.length} of {count} pass, {hits.size} let through)"
+    (passing.length > 0 && passing.all fun n => hits.contains (firstLocktime + n.toUInt32))
+  for v in listOf file "spends" do
+    let some secrets := secretsOf v | throw "a vector that is no lock"
+    let some lock := secrets.lock | throw "a vector that is no lock"
+    let template := templateOfVector v
+    let (job, locktime, tries) := ((natOf v "job").toUInt32, (natOf v "locktime").toUInt32, natOf v "tries")
+    let name := s!"level {secrets.level.bits}, {tries} tries"
+    let from_ := job.toNat * Search.chunksPerJob
+    for threads in [1, 2, 6] do
+      let outcome ← Tags.Search.search secrets lock template threads (← IO.CancelToken.new) (cursor := from_)
+      check s!"{name}: {threads} thread{if threads == 1 then "" else "s"} find upstream's transaction"
+        (outcome == .found job locktime) (reprStr outcome)
+    let solution := from_ + (locktime - firstLocktime).toNat / Search.chunk
+    check s!"{name}: nothing before the chunk of the solution"
+      ((← Tags.Search.search secrets lock template 4 (← IO.CancelToken.new) (cursor := from_) (limit := solution)) == .nothing)
+  -- a lock of this wallet's own making, from a seed: the same spend on any number of threads, and taken up again
+  let some secrets := Tags.generate (seedOf "tags fast") .l72 | throw "no secrets"
+  let some lock := secrets.lock | throw "no lock"
+  let template := templateOf "tags fast" 100000 2000
+  let outcome ← Tags.Search.search secrets lock template 6 (← IO.CancelToken.new)
+  match outcome with
+  | .found job locktime =>
+    let tries := job.toNat * locktimesPerJob + (locktime - firstLocktime).toNat + 1
+    say s!"    a lock from a seed at level 72: try {tries}"
+    for threads in [1, 3] do
+      check s!"a lock from a seed at level 72: {threads} thread{if threads == 1 then "" else "s"} find the same spend as six"
+        ((← Tags.Search.search secrets lock template threads (← IO.CancelToken.new)) == outcome)
+    let solution := job.toNat * Search.chunksPerJob + (locktime - firstLocktime).toNat / Search.chunk
+    check "a lock from a seed at level 72: nothing before the chunk of the solution, and the same from the chunk before it"
+      ((← Tags.Search.search secrets lock template 6 (← IO.CancelToken.new) (limit := solution)) == .nothing &&
+        (← Tags.Search.search secrets lock template 2 (← IO.CancelToken.new) (cursor := solution - min solution 1)) == outcome)
+    check "a lock from a seed at level 72: the plain search takes that transaction and none of the 300 before it"
+      (Tags.searchReference secrets lock template job (locktime - 300) 301 == some locktime)
+    match Tags.sign secrets template job locktime with
+    | .error failure => check "a lock from a seed at level 72: signed and checked" false failure.describe
+    | .ok signed =>
+      check "a lock from a seed at level 72: signed and checked as a stranger would, one arrangement"
+        ((Tags.checkSpend lock signed template.amount).toOption.map (·.arrangements) == some 1)
+  | other => check "a lock from a seed at level 72 is spent" false (reprStr other)
+  let stop ← IO.CancelToken.new
+  stop.set
+  check "a search stopped before it starts is where it was"
+    ((← Tags.Search.search secrets lock template 2 stop (cursor := 7)) == .stopped 7)
+  let rate ← Tags.Search.calibrate 2 150
+  check "two threads for a moment try something" (rate > 0) s!"{rate}"
+
+end TagsTest
+
 def main : IO UInt32 := runMain "pqsb-test" do
   runTest "params" params
   runTest "numbers" numbers
@@ -807,3 +1112,9 @@ def main : IO UInt32 := runMain "pqsb-test" do
   runTest "lookup" lookup
   runTest "fast" fast
   runTest "calibrate" calibrate
+  runTest "tags: opcodes" TagsTest.opcodes
+  runTest "tags: layout" TagsTest.layout
+  runTest "tags: rule" TagsTest.rule
+  runTest "tags: keys" TagsTest.keys
+  runTest "tags: vectors" TagsTest.vectors
+  runTest "tags: fast" TagsTest.fast

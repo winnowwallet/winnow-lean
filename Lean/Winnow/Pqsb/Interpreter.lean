@@ -11,7 +11,8 @@ signatures. A PQSB lock's spend cannot be checked that way. Its script moves com
 compares lengths and checks 37 signatures against ten digests, one for each OP_CODESEPARATOR, and a spend that
 is wrong anywhere shows nine secret numbers for nothing. So before a spend is kept, this runs it.
 
-It is not Bitcoin's interpreter. It knows the opcodes a lock's script has and no others, has no branches, no
+It is not Bitcoin's interpreter. It knows the opcodes the two layouts of a lock's script have (the lock with
+pins, and the lock with tags over groups, which adds OP_2DUP, OP_3DUP, OP_SUB and OP_ABS) and no others, has no branches, no
 second stack and no hash type but SIGHASH_ALL, and refuses everything else: a script it accepts is one Bitcoin
 Core accepts and relays, and a script it refuses may still be valid. What it holds a spend to:
 
@@ -185,6 +186,26 @@ def operation (ctx : Context) (script : ByteArray) (at_ : Nat) (op : UInt8) (s :
     match number? a, number? b with
     | some x, some y => pure { s with stack := stack.push (ofNumber (x + y)) }
     | _, _ => throw (.badNumber at_)
+  else if op == Op.sub then
+    let (a, stack) ← pop at_ s.stack
+    let (b, stack) ← pop at_ stack
+    match number? a, number? b with
+    | some x, some y => pure { s with stack := stack.push (ofNumber (y - x)) }
+    | _, _ => throw (.badNumber at_)
+  else if op == Op.abs then
+    let (a, stack) ← pop at_ s.stack
+    match number? a with
+    | some x => pure { s with stack := stack.push (ofNumber (Int.ofNat x.natAbs)) }
+    | none => throw (.badNumber at_)
+  else if op == Op.twoDup then
+    if h : 2 ≤ s.stack.size then
+      pure ((s.push (s.stack[s.stack.size - 2]'(by omega))).push (s.stack[s.stack.size - 1]'(by omega)))
+    else throw (.shortStack at_)
+  else if op == Op.threeDup then
+    if h : 3 ≤ s.stack.size then
+      pure (((s.push (s.stack[s.stack.size - 3]'(by omega))).push (s.stack[s.stack.size - 2]'(by omega))).push
+        (s.stack[s.stack.size - 1]'(by omega)))
+    else throw (.shortStack at_)
   else if op == Op.ripemd160 then
     let (a, stack) ← pop at_ s.stack
     pure { s with stack := stack.push (ripemd160 a) }

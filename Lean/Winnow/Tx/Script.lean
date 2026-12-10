@@ -43,12 +43,16 @@ def n (value : Nat) : UInt8 := 0x50 + value.toUInt8
 
 /-! The opcodes of a PQSB lock's script (`Winnow/Pqsb`), which the Swift original does not have. -/
 def twoDrop : UInt8 := 0x6d
+def twoDup : UInt8 := 0x6e
+def threeDup : UInt8 := 0x6f
 def over : UInt8 := 0x78
 def pick : UInt8 := 0x79
 def roll : UInt8 := 0x7a
 def size : UInt8 := 0x82
 def equalVerify : UInt8 := 0x88
+def abs : UInt8 := 0x90
 def add : UInt8 := 0x93
+def sub : UInt8 := 0x94
 def ripemd160 : UInt8 := 0xa6
 def hash160 : UInt8 := 0xa9
 def codeSeparator : UInt8 := 0xab

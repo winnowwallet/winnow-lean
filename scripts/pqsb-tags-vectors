@@ -1,0 +1,129 @@
+#!/usr/bin/env python3
+"""Writes Lean/Vectors/pqsb-tags-vectors.json: the lock with tags over groups (SegWit PQSB as updated on
+2026-12-07) as upstream's own implementation makes it, as the oracle for `Winnow.Pqsb.Tags` (pqsb-test).
+
+Unlike scripts/pqsb-vectors, nothing of the lock is written here: this runs the reference implementation of the
+paper's authors, https://github.com/EspressoSystems/PQSB (`pqai-btc-everything/implementation-app/qsb2`, MIT
+licence, (c) 2026 Espresso Systems), from a checkout named on the command line, and writes down what it
+answers. None of its code is copied into this repository.
+
+  multipins   the 21 cross-check vectors of upstream's pqsb-lean/PQSB/MultiPins113.lean, made again by its
+              pqsb-lean/scripts/tag113_vectors.py: eight openings, the tags `solve_tags` takes, the positions'
+              numbers and the count of arrangements
+  draws       400 more draws of eight openings out of 113, the same answers, arrangements counted to 7
+  locks       the script of a lock at each level, from secret numbers made here (a cell each, as upstream's
+              `generate` draws them, but from a label and not from the system's randomness)
+  spends      whole spends: the first transaction, by Winnow's order of tries (sequence 0x80000000 + job, then
+              locktime from 500,000,000), that upstream's `try_tx` takes, with the witness upstream's `witness`
+              builds. Only the ordinary signature differs from Winnow's spend: its secret number is each
+              implementation's own.
+
+  scripts/pqsb-tags-vectors /path/to/PQSB        (from the repository root; a minute or two)
+"""
+import hashlib, importlib.util, json, random, subprocess, sys, tempfile
+from pathlib import Path
+
+if len(sys.argv) != 2: sys.exit(__doc__)
+UP = Path(sys.argv[1]).resolve()
+APP = UP / "pqai-btc-everything/implementation-app"
+sys.path.insert(0, str(APP))
+from qsb2 import ecc, p2wsh_tags as T, predicate as pr      # noqa: E402
+from qsb2.tx import Tx, Input, SEQ_NO_RELATIVE               # noqa: E402
+
+OUT = Path(__file__).resolve().parent.parent / "Lean/Vectors/pqsb-tags-vectors.json"
+S, J, N, H, CAP = "AllBlCllllf", "422", 113, 8, 1
+LIMITS = {64: 58, 72: 57, 80: 56, 88: 55}
+
+
+def sha256(b): return hashlib.sha256(b).digest()
+
+
+def secrets_of(label):
+    """113 secret numbers, each in a cell of its own, and an ordinary key: a function of the label."""
+    L = pr.bounds(59)[1]
+    lo, hi = L + 1, (ecc.N - 1) // 2 - L
+    width = (hi - lo + 1) // N
+    spread = width - 2 * L - 1
+    cells = list(range(N)); random.Random(label).shuffle(cells)
+    draw = lambda j: int.from_bytes(sha256(f"{label} {j} a".encode()) + sha256(f"{label} {j} b".encode()), "big")
+    scalars = [lo + c * width + draw(j) % spread for j, c in enumerate(cells)]
+    key = 1 + int.from_bytes(sha256(f"{label} key".encode()), "big") % (ecc.N - 1)
+    return scalars, key
+
+
+def lock_of(label, level):
+    scalars, key = secrets_of(label)
+    return T.TagLock(scalars, key, (LIMITS[level],) + (59,) * 7, S, J, CAP)
+
+
+def draw_record(entries, most):
+    got = T.solve_tags(N, S, J, entries)
+    if not got: return {"entries": list(entries), "tags": None, "w": None, "arrangements": 0}
+    tags, w = got
+    ts = [tags[g] for g in range(3)]
+    return {"entries": list(entries), "tags": ts, "w": list(w),
+            "arrangements": T.arrangements(N, S, J, list(entries), ts, most)}
+
+
+def multipins():
+    script = UP / "pqsb-lean/scripts/tag113_vectors.py"
+    with tempfile.TemporaryDirectory() as tmp:
+        subprocess.run([sys.executable, str(script), f"{tmp}/v.json", f"{tmp}/v.lean"], check=True,
+                       stdout=subprocess.DEVNULL)
+        vecs = json.load(open(f"{tmp}/v.json"))
+        # the vectors are the ones the published Lean file states
+        published = (UP / "pqsb-lean/PQSB/MultiPins113.lean").read_text()
+        assert open(f"{tmp}/v.lean").read() in published, "the vectors made here are not those of MultiPins113.lean"
+    return [{"entries": v["entries"], "tags": v["tags"], "w": v["w"], "arrangements": v["arrangements"]} for v in vecs]
+
+
+def spend(label, level, job, limit):
+    lock = lock_of(label, level)
+    txid = sha256((label + " coin").encode())[::-1].hex()            # the outpoint's 32 bytes are the hash itself
+    amount, value, out_script = 100000, 98000, b"\x51\x20" + sha256((label + " output").encode())
+    tx = Tx(version=2)
+    tx.inputs.append(Input(txid, 1, sequence=SEQ_NO_RELATIVE | job))
+    tx.outputs.append((value, out_script))
+    for n in range(limit):
+        tx.locktime = 500_000_000 + n
+        sol = lock.try_tx(tx, amount)
+        if sol and lock.items_ok(tx, amount, sol): break
+    else:
+        return None
+    tx.inputs[0].witness = lock.witness(tx, amount, sol)
+    tags, w, left = lock.plan(tuple(j for j, _ in sol))
+    assert left == 1
+    return {"level": level, "scalars": ["%064x" % x for x in lock.s], "key": "%064x" % lock.key,
+            "script": sha256(lock.script).hex(), "outpoint": tx.inputs[0].outpoint().hex(), "amount": amount,
+            "outputValue": value, "outputScript": out_script.hex(), "job": job, "locktime": tx.locktime,
+            "tries": n + 1, "places": [j for j, _ in sol], "signs": [e for _, e in sol],
+            "tags": [tags[g] for g in range(3)], "numbers": list(w), "tx": tx.serialize().hex()}
+
+
+def main():
+    commit = subprocess.run(["git", "-C", str(UP), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+    rng = random.Random("winnow pqsb tags draws")
+    draws = [draw_record(tuple(rng.sample(range(N), H)), 6) for _ in range(400)]
+    locks = []
+    for level in (64, 72, 80, 88):
+        lock = lock_of(f"pqsb tags lock {level}", level)
+        locks.append({"level": level, "scalars": ["%064x" % x for x in lock.s], "key": "%064x" % lock.key,
+                      "public": lock.pub.hex(), "commitments": sha256(b"".join(lock.coms)).hex(),
+                      "script": lock.script.hex(), "ops": lock.ops(), "vsize": lock.spend_vsize(b"\x00" * 34)})
+    spends = []
+    for label, level, job, limit in [("pqsb tags vector 0", 64, 0, 200000), ("pqsb tags vector 1", 64, 0, 200000),
+                                     ("pqsb tags vector 2", 64, 3, 200000), ("pqsb tags vector 72", 72, 0, 1 << 24)]:
+        got = spend(label, level, job, limit)
+        if not got:
+            print(f"{label}: no solution in the tries allowed, left out", flush=True)
+            continue
+        spends.append(got)
+        print(f"{label}: level {level}, job {job}, {got['tries']} tries", flush=True)
+    body = {"source": "scripts/pqsb-tags-vectors", "upstream": "https://github.com/EspressoSystems/PQSB",
+            "commit": commit, "multipins": multipins(), "draws": draws, "locks": locks, "spends": spends}
+    OUT.write_text(json.dumps(body, indent=1) + "\n")
+    kept = sum(1 for d in draws if d["arrangements"] == 1)
+    print(f"{len(body['multipins'])} upstream vectors, {len(draws)} draws ({kept} kept), {len(locks)} locks, {len(spends)} spends")
+
+
+main()

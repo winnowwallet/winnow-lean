@@ -104,7 +104,8 @@ root = "SecpCtTest"
 # PQSB quantum-safe locks (Winnow/Pqsb, Winnow/Keys/PqsbKeys.lean): the script and its interpreter against the two
 # mainnet spends of a lock (Vectors/pqsb-mainnet-spends.json), keys, locks, searches and whole spends against an
 # implementation of its own (scripts/pqsb-vectors), the fast search against the plain one, and the search's
-# SHA-256 against Secp/Sha256.lean. Run from Lean/; CI runs it.
+# SHA-256 against Secp/Sha256.lean; and the lock with tags over groups (Winnow/Pqsb/Tag*.lean) against upstream's
+# implementation (Vectors/pqsb-tags-vectors.json, scripts/pqsb-tags-vectors). Run from Lean/; CI runs it.
 [[lean_exe]]
 name = "pqsb-test"
 root = "PqsbTest"
@@ -117,7 +118,7 @@ name = "pqsb-regtest"
 root = "PqsbRegtest"
 
 # How many tries a second the PQSB signer's search makes on this machine, and what each level of a lock would
-# take at that rate. A measurement, not a test. Run from Lean/.
+# take at that rate, for the lock with pins and the lock with tags. A measurement, not a test. Run from Lean/.
 [[lean_exe]]
 name = "pqsb-bench"
 root = "PqsbBench"

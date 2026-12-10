@@ -95,7 +95,8 @@ The levels above are what is left against someone who can forge it.
 
 ## What Winnow builds
 
-- **One layout**: 9 positions, 79 commitments, 4 pins. The paper's 8-position layouts (levels 87 and 95) are
+- **One layout in the app**: 9 positions, 79 commitments, 4 pins. (The library has a second, the lock with
+  tags over groups of 2026-12-07: see its section below.) The paper's 8-position layouts (levels 87 and 95) are
   left out; its own documents call their bound unreviewed.
 - **A lock is made** from the wallet's account key (`Lean/Winnow/Keys/PqsbKeys.lean`,
   `Lean/Winnow/Pqsb/KeyGen.lean`): two hardened BIP32 steps below it, `0x50515342'` ("PQSB") and the lock's
@@ -251,6 +252,90 @@ the search pauses cleanly and saves its checkpoint before completing it.
 - **Deleting a wallet** leaves its lock file when a lock in it still holds a coin or has a spend no block
   has taken. The file holds no secret, and the wallet restored on the same phone finds its locks as they
   were.
+
+## The lock with tags over groups (2026-12-07)
+
+Three days after the paper, its authors changed the SegWit construction: the lock with pins above is "no
+longer made" upstream, and SegWit PQSB is now a lock whose tags each cover a group of two or three positions.
+The numbers of a group's positions are joined into one (`w7 − w2 + w1`, `|w6 − w3|`, `|w5 − w4|`), the
+joined number takes a further commitment out of the pool, and that commitment has to be opened by its tag,
+with `OP_RIPEMD160`. A forger who moves a group's openings changes its numbers and needs a tag it does not
+have. Three tags bind seven of eight positions and the eighth is forced, so a published spend leaves a forger
+**one** arrangement where the lock with pins leaves 120, and the pool grows from 79 to 113: the signer's
+tries fall by a factor of twenty at the level of the same name.
+
+Winnow has this lock as a second layout in the library, beside the lock with pins, which is unchanged: its
+script bytes, its secrets' derivation, its records, its tests. A lock with pins that is funded is found and
+spent exactly as before.
+
+| | the lock with pins | the lock with tags |
+|---|---|---|
+| positions, commitments | 9, 79 | 8, 113 |
+| tags | 4, one a pinned position | 3, one a group |
+| arrangements a spend may leave | 120 | 1 |
+| script, operations | 1,985 bytes, 201 | 2,686 bytes, 201 |
+| witness items, the script among them | 51 | 45 |
+| a spend to a Taproot output, at most | 1,073 vB | 1,192 vB |
+| lengths of T | first 58, 57, 56, 55 by level, then eight of 59 | the same first, then seven of 59 |
+| expected tries at 64, 72, 80, 88 | 2^15.79, 2^23.79, 2^31.79, 2^39.79 | 2^11.46, 2^19.46, 2^27.46, 2^35.46 |
+| forger's bound a try | 2^-level.09 | 2^-level.00 |
+| SHA-256 compressions a try | 5 | 4 |
+
+- **Where it is**: `Lean/Winnow/Pqsb/TagScript.lean` (the script, the witness, the pool rule, the signer's
+  choice of tags, the count of arrangements), `TagSpend.lean` (secrets from a seed, the verifier, `checkSpend`,
+  `sign`), `TagSearch.lean` (the search: `Search.lean`'s, whose task now names the layout's test of a whole
+  transaction). The interpreter learned four opcodes: `OP_2DUP`, `OP_3DUP`, `OP_SUB`, `OP_ABS`.
+- **Which layout**: the paper's, `AllBlCllllf 422` in upstream's naming, at levels 64, 72, 80 and 88 with a cap
+  of one arrangement. Upstream's documents list two more layouts (levels 79, 87, 95 with a cap of 2, and 77,
+  85, 93 on 82 commitments with a cap of 4); they are not built here.
+- **Secrets**: from the same 32-byte seed as a lock with pins, under hash names of their own
+  (`Winnow/Pqsb/Tags/…`), so the two layouts of one seed share no number and no key.
+- **The spend** is the first transaction in the same order of tries (sequence `0x80000000 + job`, then
+  locktime from 500,000,000) that has an opening at every position, three tags that fit and one arrangement:
+  about a third of the transactions with eight openings have both (the paper counts 32.74% of 60,000 draws;
+  134 of 400 here). The same lock, coin and output give the same spend on any number of threads.
+- **The licence**: upstream published a licence with the update. MIT covers its implementation, its documents
+  under `pqai-btc-everything/` and its two Lean developments; the paper itself and the explorer are expressly
+  left unlicensed. The Lean here is written from the paper's appendix (the script and its depths) and its
+  section on the pool rule; the order in which the signer tries tags follows upstream's `solve_tags` so that
+  both pick the same tags, and that file is credited where it is followed. No upstream code is in this
+  repository. `scripts/pqsb-tags-vectors` runs upstream's implementation from a checkout to write the test
+  vectors.
+
+Established by test (`pqsb-test`, the six `tags:` suites), against upstream at commit `3580b12`:
+
+- four scripts byte for byte, their 201 operations, and upstream's figure for the most a spend can weigh;
+- the tags the signer takes, the positions' numbers and the count of arrangements for the 21 cross-check
+  vectors of upstream's `MultiPins113.lean` and for 400 further draws; the count again against all 241,920
+  orders and aims run through the pool rule;
+- four whole spends upstream made (three of level 64, one of level 72): Winnow's plain search stops at the
+  same transaction and nowhere before it, the fast search finds it on one, two and six threads, Winnow's
+  interpreter and `checkSpend` accept upstream's transaction, and Winnow's own signed transaction has the
+  same identifier and the same witness item for item but the ordinary signature, whose secret number is each
+  implementation's own;
+- each of those spends refused with one satoshi less, another locktime, any two tags exchanged, a tag of one
+  of its own openings or of another entry, any one number moved by one, or any witness item changed.
+
+Not established: no spend of this layout exists on mainnet or Signet (upstream reports six on regtest at level
+80 and publishes none of them), so unlike the lock with pins nothing here is held to a chain, and Winnow's
+`pqsb-regtest` does not yet spend one through Bitcoin Core; levels 80 and 88 are searched at their real
+lengths only by the bench, not by a test; the part of solutions kept and the bounds are the paper's.
+
+Measured with `pqsb-bench` on an Apple M5 Max (18 threads) while the machine was busy with other work (a load
+average of about 20), so both rows are about half of what a quiet run gives (27.7 M tries/s was measured for
+the lock with pins on this machine when idle); the ratio between the rows is what to read:
+
+| | one thread | 18 threads | level 80, on average | level 88, on average |
+|---|---|---|---|---|
+| the lock with pins | 1.05 M tries/s | 12.5 M tries/s | 5.0 min | 21 hours |
+| the lock with tags | 1.37 M tries/s | 16.6 M tries/s | 11 s | 47 min |
+
+A try of the lock with tags runs at about 1.33 times the rate of one of the lock with pins: four
+compressions for five, less a larger table.
+
+Not built yet, and needed before the app offers this lock: a record of the wallet that says which layout a
+lock is (`PqsbLockRecord` recognises only the lock with pins), the app's screens, the backup, and a regtest
+run through Bitcoin Core.
 
 ## Alternatives considered
 
