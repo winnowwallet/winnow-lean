@@ -13,6 +13,21 @@ states, as theorems the kernel checks, that the lifted code computes what the so
 
 Nothing here ships, and neither `Lean/` nor `LeanApp/` requires it.
 
+## What you can and cannot reproduce from a clone
+
+From a clone of this repository alone you can read the Lean statements, the scripts, the round-trip outputs
+under `roundtrip/` and the timing summaries. You cannot build either Lake project or check a lift certificate
+([winnow-lean#167](https://github.com/winnowwallet/winnow-lean/issues/167)):
+
+- the lifted Lean of the attested `Fe.add` and `Fe.sub` and the objects it is checked against are gitignored
+  (`obj/`, `census/`, `WinnowAsm/Generated/`, `X64/SiloAsm/FeAdd*`, `X64/SiloAsm/FeSub*`, `*.elf`, `*.o`), so
+  they have to be made again with the steps below;
+- the x86-64 half needs a checkout of Silo, which is private, machine-checked with the local `lock`-prefix
+  patch, and the Linux build of Lean; the arm64 half needs Xcode and code-verification;
+- no CI builds this branch.
+
+The census files this page cites (`census/*.md`) are not in the repository either ([winnow-lean#168](https://github.com/winnowwallet/winnow-lean/issues/168)).
+
 ## Running it
 
 It needs Xcode, the iOS build's staged C (`PREPARE_ONLY=1 scripts/build-ios Debug` writes
@@ -158,7 +173,8 @@ x86-64 decoder reads a function from the start and stops at the first instructio
 box it stopped on `0xF0` (`lock dec` / `lock sub`, Lean's inlined atomic reference-count decrement) in 35 of
 the 99 curve functions and on SSE in 6 (58 of 99 read whole, 87.1% of their bytes). With the local `0xF0`
 `lock`-prefix support in `MachineChecked/X86/Lift/Instr.lean` (single-threaded memory read-modify-write),
-whole-image decode aborts drop from 9,735 to 337 and `SecpCt` lifts **93 of 99 functions whole (98.6% of
+whole-image decode aborts drop from 9,735 to 337 (the census is not in the repository, and the patch has no
+tests, [winnow-lean#168](https://github.com/winnowwallet/winnow-lean/issues/168)) and `SecpCt` lifts **93 of 99 functions whole (98.6% of
 57,456 bytes)** on the attested `sym` image — leaving only the 6 SSE-vectorized functions (`Fe.ofWord`,
 `Fe.isZero`, `Fe.choose`, `Sc.isZero`, `Sc.neg`, `Sc.negIf`). Compiling `SecpCt` without vector instructions
 (`obj/silo-x64/int`, `-mno-implicit-float -fno-vectorize -fno-slp-vectorize`) lifts **99 of 99 functions
@@ -237,8 +253,8 @@ For the x86-64 half:
   what the theorems say.
 - **One path, two functions, on the attested image; full round-trip & secrecy suites beside it.** `feadd_unique`
   and `fesub_unique` prove the whole-function `m_rc = 1` path on the attested image bytes; see the round-trip,
-  secrecy, and hardening modules below for `Fe.mul` (1,027 instructions, 17-cut modular `bv_decide` proof),
-  `Fe.choose`, `Fe.same`, whole-library `secrecy-audit`, and zero-spill/zeroization proofs.
+  secrecy, and hardening modules below for `Fe.mul` (1,027 instructions; one theorem, Pass 1, about reconstructed
+  Lean), `Fe.choose`, `Fe.same`, the whole-library `secrecy-audit` report, and the zero-spill/zeroization checks.
 - **Cut out, then lifted.** The Lean modules are written from a small ELF holding one function's bytes at its
   own address (`scripts/elf-extract-functions.py`), because the tool writes a program's whole memory into
   Lean. That the small file's bytes are the image's is checked by the script and by nothing in Lean.
@@ -251,31 +267,45 @@ For the x86-64 half:
 Full paper: [`PAPER.md`](./PAPER.md). Compiler design specification and `stage1` implementation results (`@[secret]` requiring `@*` unique ownership + `@&` lending on top of `uniqueness-v2`): [`SECRET_RFC.md`](./SECRET_RFC.md). Blog write-up: [`BLOG.md`](./BLOG.md).
 
 - **Binary secrecy & stack-residue checker (`X64/SiloAsm/Secrecy.lean`, `X64/SiloAsm/SecrecyProofs.lean`, `secrecy-audit`):**
-  10 kernel-checked theorems under `[propext, Classical.choice, Quot.sound]`, including 2-safety non-interference
-  (`evalExpr_pub_eq`, `evalCond_pub_eq`) and binary certificates (`feadd_is_timing_clean`, `fesub_is_timing_clean`,
-  `feadd_spills_two_secret_words`, `fesub_spills_two_secret_words`). Running
-  `X64/.lake/build/bin/secrecy-audit obj/silo-x64/secpct-int.lprog --depth 8` verifies all **27/27** `[ct]`
-  entrypoints `CLEAN`, flags all **3/3** `[control]` entrypoints `LEAK`, and catalogues System V x86-64
+  An abstract-interpretation checker with no soundness theorem. Its 10 kernel-checked theorems (under
+  `[propext, Classical.choice, Quot.sound]`) state what the checker returns on four lifted functions
+  (`feadd_timing_clean`, `fesub_timing_clean`, `feadd_stack_residue`, `fesub_stack_residue`,
+  `fechoose_int_timing_and_residue`, `fesame_control_flagged`), and the same composed with the lift certificates
+  (`feadd_lift_secrecy`, `fesub_lift_secrecy`, `fechoose_int_lift_secrecy`, `fesame_lift_control_flagged`). Running
+  `X64/.lake/build/bin/secrecy-audit obj/silo-x64/secpct-int.lprog --depth 8`, the checker reports all **27/27**
+  `[ct]` entrypoints `CLEAN` (that file is the integer-only build, not the attested code; on the attested image,
+  `secpct.lprog`, it reports 15 `CLEAN` and 12 `INCOMPLETE`, where the lift stops at SSE instructions) and all **3/3** `[control]` entrypoints `LEAK`, and lists System V x86-64
   shared-path stack-spill residue (`2..32` words; tracked in
-  [winnow-lean#157](https://github.com/winnowwallet/winnow-lean/issues/157)).
+  [winnow-lean#157](https://github.com/winnowwallet/winnow-lean/issues/157)). The checker is unproved and known
+  to miss some patterns: it reports clean on five small programs that branch on a secret ([winnow-lean#159](https://github.com/winnowwallet/winnow-lean/issues/159)).
+  `secrecy-audit` exits `0` whatever it reports ([winnow-lean#166](https://github.com/winnowwallet/winnow-lean/issues/166)).
 - **Stage 1 (`Lean -> C -> Lean` Passes 0..4, `scripts/roundtrip_c.py`, `roundtrip/c/summary.md`):**
   Immediate Pass-1 alpha fixed point and Pass-2 raw byte fixed point across `Fe.add`, `Fe.sub`, `Fe.choose`,
-  `Fe.same`, and `Fe.mul`, with **20 kernel equivalence & `rfl` fixed-point theorems** in
+  `Fe.same`, and `Fe.mul`, with **20 theorems** (15 equivalences with the source and 5 `rfl` fixed-point
+  statements between reconstructed passes) in
   `X64/SiloAsm/RoundTripCMatch.lean`.
 - **Stage 2 (`Lean -> C -> x86-64 ELF -> Lprog -> Lean`, 80 binaries, `scripts/roundtrip_x64.py`, `roundtrip/x64/summary.md`):**
   Classifies five multi-pass dynamical regimes (`mask-u64` branchless fixed points, `Fe.choose` period-2 limit
   cycle, `ite-u64 -O3` LCNF-induced secret-branching fixed points with mask domain narrowing, `-O0` linear spill
-  drift, and `Fe.same -O0` $2^k$ branch explosion / `naive-bitvec` `Nat` collapse), backed by **55 kernel
-  equivalence theorems** in `X64/SiloAsm/RoundTripX64Match.lean` (including 17-cut modular `Fe.mul` proofs
-  `feMulMaskO3P1_eq`..`P3_eq`).
-- **Emerald Rapids hardware validation (`roundtrip/tdx2_dudect.c`, `roundtrip/tdx2_results.md`):**
+  drift, and `Fe.same -O0` $2^k$ branch explosion / `naive-bitvec` `Nat` collapse), with **55 theorems** in
+  `X64/SiloAsm/RoundTripX64Match.lean`. They are about Lean text that a Python script (`scripts/lprog_lift_lib.py`)
+  reconstructs from the lifted code, not about the kernel-checked lift; the script is trusted
+  ([winnow-lean#163](https://github.com/winnowwallet/winnow-lean/issues/163)). One of the 55 is for `Fe.mul`: `feMulMaskO3P1_eq`
+  (`-O3`, Pass 1), proved through 16 step lemmas and one reduction lemma. There is none for `Fe.mul` at Passes 2
+  and 3 ([winnow-lean#164](https://github.com/winnowwallet/winnow-lean/issues/164)).
+- **Emerald Rapids hardware timing measurements (`roundtrip/tdx2_dudect.c`, `roundtrip/tdx2_results.md`):**
+  Measured on `tdx2`; the summaries are in `roundtrip/`, the raw data is not yet in the repository
+  ([winnow-lean#165](https://github.com/winnowwallet/winnow-lean/issues/165)).
   28 binaries (208 `(function, rc)` pairs on pinned Intel Xeon Gold 6526Y `CPU 21`), `20,800,000 / 20,800,000`
   bit-exact matches across `m_rc = 1` and `m_rc = 2`, `132 / 132 PASS` (`max |t| <= 2.79 < 4.5`) on all `CLEAN`
   variants, `36 / 36 LEAK` (`|t| = 21.47..477.99`) on `ite-u64`, and `0.0` TSC-tick cost for integer-only field ops.
 - **`libsecp256k1` hardening prototype (`scripts/verify_hardened.py`, `X64/SiloAsm/HardenedProofs.lean`) & `stage1` `@[secret]` compiler (`SECRET_RFC.md`):**
-  Kernel-verified `-O3` x86-64 prototypes for 0-byte inline-asm barrier equality (`HardenedFeCtEq`), zero-spill
-  alloc-before-load + `zero_call_used_regs("used")` addition (`HardenedFeAdd`, `0` stack spills), and
-  `memzero_explicit` vs. Clang `-O3` Dead Store Elimination (`HardenedFeWipe` vs. `HardenedFeWipeDse`), plus full
-  `stage1` compiler implementation on branch `secret-v1` (`0` `isShared` branches, `0` `lock` instructions, `0`
-  SSE instructions, `0` stack spills, and unconditional `4 x 8B` `movq $0` wipe-on-drop) paired with a standalone
-  post-link `Lean -> C -> Asm -> Lean` measurement tool architecture for `LeanNative` and `silo-os`.
+  `-O3` x86-64 prototypes, lifted and checked: 0-byte inline-asm barrier equality (`HardenedFeCtEq`, proved equal
+  to `Fe.same`), alloc-before-load + `zero_call_used_regs("used")` addition (`HardenedFeAdd`, proved equal to
+  `Fe.add`; the checker reports `0` stack spills), and
+  `memzero_explicit` vs. Clang `-O3` Dead Store Elimination (`HardenedFeWipe` vs. `HardenedFeWipeDse`, zeroing
+  stores counted in the lifted code), plus a `stage1` compiler implementation on branch `secret-v1` (on the seven
+  test functions of `SECRET_RFC.md` §6: `0` `isShared` branches, `0` `lock` instructions, `0` SSE instructions,
+  `0` stack spills reported by the checker, and a `4 x 8B` `movq $0` wipe when a whole owned secret is dropped;
+  known gaps are tracked in lean-unique #1 and #2), and a design for a standalone post-link
+  `Lean -> C -> Asm -> Lean` measurement tool for `LeanNative` and `silo-os`.
