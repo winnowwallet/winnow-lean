@@ -2,6 +2,9 @@
 
 Draft — Alex Newman · December 2026
 
+> **Code pointers:** The `zellic-x86` `AsmVerify/` prototype described in this post lives on branch [`asm-verify`](https://github.com/winnowwallet/winnow-lean/tree/asm-verify/AsmVerify).
+> For the standalone multi-ISA (x86-64 ELF + ARM64 Mach-O) DOIT/DIT binary checker and 3-oracle harness, see [`posix4e/lean-bincheck`](https://github.com/posix4e/lean-bincheck).
+
 *Winnow verifies its `secp256k1` scalar and field arithmetic (`SecpCt`) inside Lean 4's kernel, while Silo (`silo-os`) compiles Lean-adjacent wallet logic for AWS Nitro Enclaves on x86-64. Proving source Lean pure and constant-time leaves a second trust boundary unverified: Lean's C emitter (`compiler.reuse`, refcount branches, closed-term globals) and Clang/LLVM's x86-64 lowering (`--target=x86_64-unknown-none-elf`). In standalone Lake package `AsmVerify/`, we close that loop on six cryptographic and secret-handling functions: phantom-indexed `CtWord (pol : OptPolicy)` barriers control Lean and LLVM, `.note.ct_policy` ELF notes carry those contracts into `ZellicX86`'s `#file_image sha256`-pinned binary loader, `lift-asm` lifts straight-line x86-64 back into Lean, and `AsmVerify.Gate` checks **594** theorems under strictly `[propext, Classical.choice, Quot.sound]` — leaving `Lean/` and `LeanApp/` untouched.*
 
 Bitcoin signing hardware and programmatic wallets live or die below the high-level source language.
