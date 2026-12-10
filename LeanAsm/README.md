@@ -173,8 +173,8 @@ x86-64 decoder reads a function from the start and stops at the first instructio
 box it stopped on `0xF0` (`lock dec` / `lock sub`, Lean's inlined atomic reference-count decrement) in 35 of
 the 99 curve functions and on SSE in 6 (58 of 99 read whole, 87.1% of their bytes). With the local `0xF0`
 `lock`-prefix support in `MachineChecked/X86/Lift/Instr.lean` (single-threaded memory read-modify-write),
-whole-image decode aborts drop from 9,735 to 337 (the census is not in the repository, and the patch has no
-tests, [winnow-lean#168](https://github.com/winnowwallet/winnow-lean/issues/168)) and `SecpCt` lifts **93 of 99 functions whole (98.6% of
+whole-image decode aborts drop from 9,735 to 337 (this reproduces, commands in [winnow-lean#168](https://github.com/winnowwallet/winnow-lean/issues/168); the census files are not in the repository, and the patch has no
+tests) and `SecpCt` lifts **93 of 99 functions whole (98.6% of
 57,456 bytes)** on the attested `sym` image — leaving only the 6 SSE-vectorized functions (`Fe.ofWord`,
 `Fe.isZero`, `Fe.choose`, `Sc.isZero`, `Sc.neg`, `Sc.negIf`). Compiling `SecpCt` without vector instructions
 (`obj/silo-x64/int`, `-mno-implicit-float -fno-vectorize -fno-slp-vectorize`) lifts **99 of 99 functions
@@ -273,12 +273,12 @@ Full paper: [`PAPER.md`](./PAPER.md). Compiler design specification and `stage1`
   `fechoose_int_timing_and_residue`, `fesame_control_flagged`), and the same composed with the lift certificates
   (`feadd_lift_secrecy`, `fesub_lift_secrecy`, `fechoose_int_lift_secrecy`, `fesame_lift_control_flagged`). Running
   `X64/.lake/build/bin/secrecy-audit obj/silo-x64/secpct-int.lprog --depth 8`, the checker reports all **27/27**
-  `[ct]` entrypoints `CLEAN` (that file is the integer-only build, not the attested code; on the attested image,
+  `[ct]` entrypoints `CLEAN` (that file is the no-vector build, not the attested code; on the attested image,
   `secpct.lprog`, it reports 15 `CLEAN` and 12 `INCOMPLETE`, where the lift stops at SSE instructions) and all **3/3** `[control]` entrypoints `LEAK`, and lists System V x86-64
   shared-path stack-spill residue (`2..32` words; tracked in
   [winnow-lean#157](https://github.com/winnowwallet/winnow-lean/issues/157)). The checker is unproved and known
   to miss some patterns: it reports clean on five small programs that branch on a secret ([winnow-lean#159](https://github.com/winnowwallet/winnow-lean/issues/159)).
-  `secrecy-audit` exits `0` whatever it reports ([winnow-lean#166](https://github.com/winnowwallet/winnow-lean/issues/166)).
+  `secrecy-audit` exits `0` whatever it reports ([winnow-lean#166](https://github.com/winnowwallet/winnow-lean/issues/166)). With the fail-closed checker of draft pull request [winnow-lean#170](https://github.com/winnowwallet/winnow-lean/pull/170) (not merged), on the no-vector build, it no longer reports all 27 clean: trusting unresolved calls, 16 clean, 8 leak reports and 3 unknown; not trusting them, 3 clean, 22 leak reports and 2 unknown; whether the 8 are real is not known (table in [winnow-lean#159](https://github.com/winnowwallet/winnow-lean/issues/159)).
 - **Stage 1 (`Lean -> C -> Lean` Passes 0..4, `scripts/roundtrip_c.py`, `roundtrip/c/summary.md`):**
   Immediate Pass-1 alpha fixed point and Pass-2 raw byte fixed point across `Fe.add`, `Fe.sub`, `Fe.choose`,
   `Fe.same`, and `Fe.mul`, with **20 theorems** (15 equivalences with the source and 5 `rfl` fixed-point
@@ -307,5 +307,5 @@ Full paper: [`PAPER.md`](./PAPER.md). Compiler design specification and `stage1`
   stores counted in the lifted code), plus a `stage1` compiler implementation on branch `secret-v1` (on the seven
   test functions of `SECRET_RFC.md` §6: `0` `isShared` branches, `0` `lock` instructions, `0` SSE instructions,
   `0` stack spills reported by the checker, and a `4 x 8B` `movq $0` wipe when a whole owned secret is dropped;
-  known gaps are tracked in lean-unique #1 and #2), and a design for a standalone post-link
+  four defects found on `secret-v1` are listed in `SECRET_RFC.md` §6; all are fixed in draft [posix4e/lean4#2](https://github.com/posix4e/lean4/pull/2), not merged), and a design for a standalone post-link
   `Lean -> C -> Asm -> Lean` measurement tool for `LeanNative` and `silo-os`.
