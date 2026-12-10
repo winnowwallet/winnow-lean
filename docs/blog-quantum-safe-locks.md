@@ -1,6 +1,6 @@
 # Quantum-Safe Locks in Winnow
 
-Draft — Alex Newman · December 6, 2026
+Draft — Alex Newman · December 6, 2026 (updated December 9 with the paper's faster lock and a first GPU test)
 
 *Winnow 0.9.40 shipped Espresso Systems' PQSB-SegWit quantum-safe locks on Signet — written clean-room in Lean 4, compatible byte for byte with Espresso's mainnet spends, and running on an iPhone. On 0.9.41, an iPhone searched, signed, CPFP-bumped, and confirmed a full Level 80 PQSB-SegWit spend on Signet (`f8e4c538…`, Signet block `334,048`) in pure Lean 4 and funded our first live Level 80 lock on Bitcoin mainnet (`f8ef3422…`, `250,000` sats, mainnet block `979,064`), while `0.9.42` adds the locked-screen background-search Keychain fix.*
 
@@ -92,6 +92,52 @@ Espresso's repository carries no software licence, so nothing in Winnow is copie
 **Background search on iOS 26.** When you leave the screen during a long search on iOS 26, Winnow requests a `BGContinuedProcessingTask` (`com.btcswift.app.lock-search.*`) to keep searching in the background with live progress, and saves a search checkpoint cleanly if iOS pauses or expires the task so the search resumes without losing work.
 
 Testing this flow end to end on live Signet also turned up two real-world Signet sync bugs along the way — stale peer state across networking restarts (`0.9.39`, `f77d282`) and slow initial peer dialing blocking filter sync and stack recovery (`0.9.40`, `5470746`). Fixing those is what got the wallet cleanly to block `334,017` on Signet.
+
+## Update, December 9: the paper's faster lock, and a first GPU test
+
+On December 7 the paper's authors [changed the SegWit construction](https://x.com/benediktbuenz/status/2130100692375535627). Each tag now covers a group of two or three positions and is checked with `OP_RIPEMD160`, so `HASH160 = RIPEMD160(SHA256(x))` does double duty as a small Winternitz signature. A published spend leaves a forger one arrangement of its openings where the lock with pins leaves 120, and the signer needs about twenty times fewer tries at the same level.
+
+Winnow now has this lock as a second layout in the library, in pure Lean 4, beside the lock with pins. The lock with pins is unchanged: the mainnet lock above is found and spent exactly as before.
+
+| | Lock with pins | Lock with tags |
+|---|---|---|
+| Positions, commitments | 9, 79 | 8, 113 |
+| Arrangements a spend may leave a forger | 120 | 1 |
+| witnessScript | 1,985 bytes | 2,686 bytes |
+| A spend to a Taproot output, at most | 1,073 vB | 1,192 vB |
+| Expected tries at level 80 | 2^31.79 | 2^27.46 |
+| Expected tries at level 88 | 2^39.79 | 2^35.46 |
+| SHA-256 compressions per try | 5 | 4 |
+
+Measured with `pqsb-bench` on an Apple M5 Max, 18 threads, while the machine was busy with other work (so both rows are about half of a quiet run; read the ratio):
+
+| | Tries per second | Level 80, average | Level 88, average |
+|---|---|---|---|
+| Lock with pins | 12.5 M | 5.0 min | 21 hours |
+| Lock with tags | 16.6 M | 11 s | 47 min |
+
+The new layout is held to upstream's implementation at commit `3580b12`: four scripts byte for byte, the tags chosen and the arrangement counts on 421 draws, and four whole spends upstream made, which Winnow's search finds on one, two and six threads and signs to the same transaction identifier.
+
+What it is not yet: no spend of this layout is on any chain, Winnow has not run one through Bitcoin Core on regtest, and the app does not offer it. The wallet's lock record still knows only the lock with pins.
+
+### The same try, written once in Lean, on the GPU
+
+Winnow's rule is that everything is Lean. A graphics processor does not run Lean: a shader has no heap, no recursion and no closures. A PQSB try needs none of them. It is two double SHA-256s, a subtraction and a look in a table, all on 32-bit words.
+
+So the experiment (`Lean/PqsbGpu.lean`) writes the try once, against ten operations on words, and gives those operations twice:
+
+- **As numbers**, the try is an ordinary Lean function. It agrees with the search's own test on 200,000 locktimes.
+- **As text**, each operation writes one line of Metal Shading Language. The result is a 14,115-line shader that nobody wrote by hand. It agrees with the CPU scan on six chunks of 65,536 locktimes, one of them wrapping past 2^32.
+
+On the same busy M5 Max the shader made **435 million tries a second**, about 26 times the CPU search under similar load. A level 80 lock with tags was spent with the GPU proposing: it found try 9,125,717, the same transaction the CPU search finds, signed and checked by the interpreter.
+
+The GPU is trusted for nothing. It answers with the locktimes whose table bit is set, in order; each is tested exactly by the function the CPU search uses, and the spend is the first that passes.
+
+Three things keep this an experiment:
+
+1. **The exact tests are now the bottleneck.** About one try in 579 passes the table and goes to the exact test on the CPU. In the level 80 run the GPU took 0.15 s and the 116,189 exact tests took 0.60 s on 18 threads, about 90 million tries a second end to end. A tighter filter in the kernel is the next step.
+2. **The piece that talks to Metal is not Lean.** It is a 90-line Swift harness (`scripts/pqsb-gpu-host.swift`) that compiles the shader and passes two buffers. It knows nothing of SHA-256 or of locks.
+3. **It has run on one Mac.** No phone GPU has been measured, level 88 has not been run end to end, and one level 80 spend that happened to be found early is not an average.
 
 ## What is established, and why it is still experimental
 

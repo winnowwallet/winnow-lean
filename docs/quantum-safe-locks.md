@@ -333,6 +333,16 @@ the lock with pins on this machine when idle); the ratio between the rows is wha
 A try of the lock with tags runs at about 1.33 times the rate of one of the lock with pins: four
 compressions for five, less a larger table.
 
+**An experiment on the graphics processor** (`Lean/PqsbGpu.lean`, `pqsb-gpu`; not part of the wallet). A try is
+written once in Lean against ten operations on 32-bit words. Run as numbers it is a Lean function, held to
+`Job.passes` on 200,000 locktimes; run as text it writes a Metal shader of 14,115 lines, held to `scanChunk`
+on six chunks. `scripts/pqsb-gpu-host.swift`, a test harness that knows nothing of a lock, hands the shader to
+Metal. The graphics processor only proposes: `Task.solves` decides, so the spend is the same transaction.
+Measured 2026-12-09 on the M5 Max, busy as above: 435 M tries a second through the table, and a level 80 spend
+(try 9,125,717, the CPU search's own) in 0.74 s, of which 0.60 s was 116,189 exact tests on 18 threads: about
+90 M tries a second end to end, so the exact tests are what to make cheaper next. Not measured: a phone, level
+88 end to end, a quiet machine.
+
 Not built yet, and needed before the app offers this lock: a record of the wallet that says which layout a
 lock is (`PqsbLockRecord` recognises only the lock with pins), the app's screens, the backup, and a regtest
 run through Bitcoin Core.
