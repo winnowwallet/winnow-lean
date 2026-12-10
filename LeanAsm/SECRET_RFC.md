@@ -1,6 +1,6 @@
 # `@[secret]`: Confidentiality, Constant-Time Codegen, and Zeroization in the Lean 4 Compiler
 
-Status: design specification / RFC, layered cleanly beside `uniqueness-v2` (`doc/dev/uniqueness.md`).
+Status: design specification / RFC, layered cleanly beside `uniqueness-v2` (`doc/dev/uniqueness.md`). Sections 1 to 5 state the design; section 6 says what the `secret-v1` fork does today and where it falls short of the design.
 Kernel impact: none (zero kernel changes; annotations live in compiler side-tables and erase before kernel type-checking).
 Unannotated code impact: byte-identical C output, zero runtime overhead.
 
@@ -11,7 +11,7 @@ Proofs in Lean 4's kernel establish what a function computes on mathematical val
 1. **No secret-dependent control flow or memory addresses.** Lowering through LCNF (`findJoinPoints`, `Simp/JpCases`, `ExpandResetReuse`) and LLVM (`-O2`/`-O3`) can turn branchless source expressions into conditional jumps (`jcc`), variable-latency instructions (`div`/`rem`), or table lookups indexed by secret bits — and, as our multi-pass round-trip study demonstrates, once an `if`/`cases` split enters LCNF across heap projections, LLVM `-O3` cannot recover branchless `cmov` (`dudect` $|t| = 34\text{--}91$ on Intel Xeon Emerald Rapids).
 2. **No SIMD auto-vectorization behind formal lifters' backs.** At `-O3`, LLVM auto-vectorizes scalar masking loops and limb checks into SSE/NEON instructions unless constrained per function.
 3. **No unwiped register or stack-spill residue.** Under System V x86-64 (only 6 callee-saved GPRs), calling `lean_alloc_ctor` *after* loading or computing secret limbs spills 2 to 32 live secret words onto the stack frame (`[-64(%rsp)]..[-16(%rsp)]`), and 1,027-instruction kernels such as `Fe.mul` spill intermediate limbs under 15-GPR register pressure without zeroing them before `ret`.
-4. **Deterministic heap zeroization before `free`.** Naive `memset(payload, 0, sz)` before `lean_free_small_object` is deleted by Clang `-O3` Dead Store Elimination (verified in `SiloAsm.HardenedProofs.naive_fewipe_dse_eliminated`), and `lean_dec_ref` only frees when `m_rc` reaches `0`, so an unintended second reference silently defers zeroization.
+4. **Deterministic heap zeroization before `free`.** Naive `memset(payload, 0, sz)` before `lean_free_small_object` is deleted by Clang `-O3` Dead Store Elimination (`SiloAsm.HardenedProofs.naive_fewipe_dse_eliminated`: the lifted function has no zeroing stores), and `lean_dec_ref` only frees when `m_rc` reaches `0`, so an unintended second reference silently defers zeroization.
 
 ### Why `@*` stays separate on its own, while `@[secret]` requires and uses `@*`
 
@@ -19,8 +19,8 @@ Proofs in Lean 4's kernel establish what a function computes on mathematical val
 
 - **`@* T` without `@[secret]`** remains pure, general-purpose uniqueness for arrays, `qsort`, `unionfind`, and `silo-os` DMA `Region`s: arbitrary branching is allowed and `free` pays zero wiping or register-scrubbing cost.
 - **`@[secret]` requires `@*` unique ownership (`m_rc == 1`) + `@&` lending (`keepsNothing`) — never `m_rc > 1` reference counting:**
-  - Every heap object of a `@[secret]` type has **at most one owner (`m_rc == 1`)** at every point in its life, enforced directly by `Uniqueness/Check.lean`.
-  - **Lending (`@& T` / `Lend.lean`) replaces reference counting for multi-use reads:** functions like `Fe.mul (a b : @& Fe) : @* Fe`, `Fe.sqr a := Fe.mul a a`, and `Point.add (p q : @& Point) : @* Point` only project scalar limbs (`keepsNothing = true`), so callers lend `@*` values across multiple calls with **zero `inc` and zero `dec`** while retaining `m_rc == 1`!
+  - Every heap object of a `@[secret]` type has **at most one owner (`m_rc == 1`)** at every point in its life; `Uniqueness/Check.lean` rejects sharing a secret (known gap: projecting a field out of a unique secret pair still emits `lean_inc_ref`, lean-unique #2).
+  - **Lending (`@& T` / `Lend.lean`) replaces reference counting for multi-use reads:** functions like `Fe.mul (a b : @& Fe) : @* Fe`, `Fe.sqr a := Fe.mul a a`, and `Point.add (p q : @& Point) : @* Point` only project scalar limbs (`keepsNothing = true`), so callers lend `@*` values across multiple calls with **zero `inc` and zero `dec`** while retaining `m_rc == 1`.
   - Any signature taking or returning a `@[secret]` heap type without `@*` (unique owner) or `@&` (non-escaping borrow) — and any body that tries to share/duplicate a secret, capture it in an escaping closure, or hoist it into a static `m_rc == 0` constant (unless `@pub`) — is **rejected at compile time**.
 
 | Property | `@* T` Alone (`uniqueness-v2`) | `@[secret]` (Requires & Uses `@*` / `@&`) |
@@ -28,8 +28,8 @@ Proofs in Lean 4's kernel establish what a function computes on mathematical val
 | **Core invariant** | Single reference (`m_rc == 1`) | Single reference (`m_rc == 1`, lent via `@&`) *and* constant-time + zeroized |
 | **Primary workloads** | Zero-copy arrays, `qsort`, `unionfind`, DMA `Region`s | Field/scalar/group arithmetic (`Fe`, `Sc`, `Point`), keys, nonces, `SecretBuffer` |
 | **Branching allowed?** | Yes (arbitrary branches on unique data) | No branches/indices on secret values (unless `declassify%`) |
-| **`m_rc > 1` sharing?** | No (`m_rc == 1` enforced statically) | **Forbidden** (`@*` move/in-place or `@&` `keepsNothing` borrow only; `0` `inc` ever) |
-| **Heap free & reuse** | Normal `lean_free_object`; runtime `isShared` kept | **Unconditional `lean_wipe_free_ctor`** (`0` RC checks, `0` `lock subl`) + **`isShared` elided** |
+| **`m_rc > 1` sharing?** | No (`m_rc == 1` enforced statically) | **Forbidden** (`@*` move/in-place or `@&` `keepsNothing` borrow only; the fork still emits `lean_inc_ref` when a field is projected out of a unique secret pair, lean-unique #2) |
+| **Heap free & reuse** | Normal `lean_free_object`; runtime `isShared` kept | **`lean_wipe_free_ctor`** on drop of a whole owned secret (`0` RC checks, `0` `lock subl`, in the cases tested) + **`isShared` elided** |
 
 ---
 
@@ -50,11 +50,11 @@ structure Fe where
 
 Marking an inductive/structure type `@[secret]` records its compile-time constructor layout(s) in `secretTypeExt : SimplePersistentEnvExtension Name NameSet`:
 
-- **Eligibility:** Every constructor of a `@[secret]` inductive type must have fixed compile-time scalar/object size (`CtorInfo.size`, `CtorInfo.usize`, `CtorInfo.ssize`); dynamic variable-capacity containers (`Array`, `ByteArray`, `String`) are rejected on `@[secret]` with a diagnostic pointing to `SecretBuffer` (section 2.4). Recursive fields of `@[secret]` types wipe recursively when released.
-- **Uniqueness requirement (`@[secret]` $\implies$ `@*` / `@&`):** Every parameter of a `@[secret]` heap type must be written `@* T` (unique owner) or `@& T` (lent reader, verified by `Lend.lean` to keep no reference), and every returned `@[secret]` heap value must carry `@* T`. Unannotated shared `(x : Fe)` or `: Fe` signatures are rejected at compile time so `m_rc > 1` never arises on a secret object.
-- **Effect on RC lowering:** Because `Uniqueness/Check.lean` proves `m_rc == 1` at every drop, every `del` and every `dec` on an owned `@[secret]` variable unconditionally lowers to `lean_wipe_free_ctor(o, num_objs, scalar_sz)` — no `if (lean_is_exclusive(o))` branch, no `lean_dec_ref`, and no deferred freeing (section 4.1).
+- **Eligibility:** Every constructor of a `@[secret]` inductive type must have fixed compile-time scalar/object size (`CtorInfo.size`, `CtorInfo.usize`, `CtorInfo.ssize`); dynamic variable-capacity containers (`Array`, `ByteArray`, `String`) are rejected on `@[secret]` with a diagnostic pointing to `SecretBuffer` (section 2.4). Design intent: `@[secret]` fields of a `@[secret]` type are wiped when the parent is released. Today, on drop of a whole owned secret, `EmitC` wipes its direct `@[secret]` child constructors and then the parent cell (`emitSecretSingleWipe`); projecting a field out of a unique secret pair frees the sibling without wiping it (lean-unique #2).
+- **Uniqueness requirement (`@[secret]` $\implies$ `@*` / `@&`):** Every parameter of a `@[secret]` heap type must be written `@* T` (unique owner) or `@& T` (lent reader, verified by `Lend.lean` to keep no reference), and every returned `@[secret]` heap value must carry `@* T`. Unannotated shared `(x : Fe)` or `: Fe` signatures are rejected at compile time, with the intent that `m_rc > 1` never arises on a secret object.
+- **Effect on RC lowering:** The uniqueness checker rejects sharing a secret; in the cases tested, drops of a whole owned secret emit `lean_wipe_free_ctor(o, num_objs, scalar_sz)` with no `if (lean_is_exclusive(o))` branch and no `lean_dec_ref` (section 4.1). Known gaps are tracked in lean-unique #1 and #2.
 - **Effect on constant hoisting:** `extractClosed` and `detectSimpleGround` never hoist a constructor of a `@[secret]` type into a persistent static `m_rc == 0` global (`static const lean_ctor_object`), unless explicitly marked `@pub`, so secret temporaries never become immortal read-only `.rodata`/`.data` objects.
-- **Effect on taint:** Any parameter or projection of a `@[secret]` type carries secret taint inside `@[secret]` functions.
+- **Effect on taint:** Any parameter or projection of a `@[secret]` type carries secret taint inside `@[secret]` functions. Outside them nothing is checked: a non-`@[secret]` function can branch on a field of a secret (lean-unique #1).
 
 ### 2.2 `@[secret]` on functions, `@pub T`, and `declassify%`
 
@@ -76,7 +76,7 @@ def Fe.ctEq (a b : @& Fe) : Bool :=
 - **Fail-closed parameter taint:** Inside a `@[secret]` function, **every parameter defaults to secret** — including raw scalar parameters like `(m : UInt64)` in `Fe.choose` or `(bit : UInt64)` in `CT.mask`. Forgetting an annotation therefore fails closed instead of silently allowing `if m == 0` (the Regime-3 leak).
 - **Public literals, lengths, and `@pub T`:**
   - Compile-time scalar literals (`0`, `64`, `0x1000003d1`) and public container metadata (`SecretBuffer.size`) are **untainted**, so fixed-bound loops (`for i in [:64]`, `0...buf.size`) pass with zero annotation.
-  - Parameters that are genuinely public by protocol specification carry `(n : @pub USize)` or `(pk : @pub PubKey)`. Exactly like `@* T` in `uniqueness-v2` (`uniqueSigExt`), `@pub T` is recorded in `secretSigExt` during elaboration and **stripped from the environment's `Expr` type**. The kernel, tactics, `#check`, and unification see plain `T`.
+  - Parameters that are genuinely public by protocol specification carry `(n : @pub USize)` or `(pk : @pub PubKey)`. Exactly like `@* T` in `uniqueness-v2` (`uniqueSigExt`), `@pub T` is recorded in `secretSigExt` during elaboration and **stripped from the environment's `Expr` type**. The kernel, tactics, `#check`, and unification see plain `T`. `@pub` on a result is not checked today (lean-unique #1).
 - **Explicit declassification (`declassify% "reason" e`):**
   - Mirrors `claim% "name" e` in `uniqueness-v2`: an explicit, grep-auditable marker stating that the value of `e` (typically a 1-bit `Bool` tag/signature/equality verdict) intentionally crosses from secret taint to public control flow.
   - At compile time, `declassify%` untaints its result after inserting a `CT.barrier` on the underlying scalar so LLVM cannot hoist upstream secret branches across the declassification point.
@@ -234,8 +234,8 @@ static inline void lean_wipe_free_ctor(lean_object * o, unsigned num_objs, unsig
 
 Why compile-time `(num_objs, scalar_sz)` + `@*` (`m_rc == 1`) makes this tiny and exact:
 1. As `lean.h` line 624 notes (`"The runtime does not track the size of the scalar size area"`), `lean_free_object` does not know a constructor's scalar byte size without querying allocator page metadata, whereas `ExplicitRC.lean` (`VarInfo.ctorInfo`) already knows the exact `CtorInfo` (`size`, `usize`, `ssize`) of every `@[secret]` structure.
-2. Because `@[secret]` requires `@*` unique ownership (`m_rc == 1` proved statically, `0` `inc` ever emitted), **there is no `if (lean_is_exclusive(o))` fallback to `lean_dec_ref`**! Every `dec` and `del` on an owned `@[secret]` constructor emits `lean_wipe_free_ctor(x, objs, scalarBytes)` directly (and recursively wipes `@*` secret child fields before zeroing the parent cell).
-  - Multi-constructor `@[secret]` inductives emit a small generated tag-switch wipe helper `l_<Type>___wipe(lean_object*)` using each constructor's exact `CtorInfo`.
+2. Because `@[secret]` requires `@*` unique ownership, the design has **no `if (lean_is_exclusive(o))` fallback to `lean_dec_ref`**: a `dec` or `del` on a whole owned `@[secret]` constructor emits `lean_wipe_free_ctor(x, objs, scalarBytes)` directly, and does so in the cases tested. On that path `EmitC` first wipes the direct `@[secret]` child constructors, then the parent cell; other object fields get `lean_dec`, as in the helper above. The projection path does not wipe the sibling (lean-unique #2).
+  - Planned: multi-constructor `@[secret]` inductives emit a small generated tag-switch wipe helper `l_<Type>___wipe(lean_object*)` using each constructor's exact `CtorInfo`.
   - On a `reset` + `reuse` fast path where `c₁` and `c₂` have identical sizes (`mayReuse` already enforces `c₁.size == c₂.size && c₁.usize == c₂.usize && c₁.ssize == c₂.ssize`), every scalar/object slot is immediately overwritten in place by the new constructor's fields — zero extra wipe or allocation needed!
 
 ### 4.2 Three-layer elimination of x86-64 stack-spill and register residue
@@ -243,11 +243,11 @@ Why compile-time `(num_objs, scalar_sz)` + `@*` (`m_rc == 1`) makes this tiny an
 Inside `@[secret]` functions, `ExpandResetReuse.lean` and `EmitC.lean` apply all three layers agreed upon:
 
 1. **Layer 1 — `@*` unique in-place `reset`/`reuse` specialization (`ExpandResetReuse.lean`):**
-   Because every owned `@[secret]` parameter is `@*` unique (`m_rc == 1` proved by `Uniqueness/Check.lean`), `isShared origAllocId` in `reset nFields origAllocId` is statically `false`! `ExpandResetReuse` elides `isShared` and `mkSlowPath` (`lean_alloc_ctor` / `lean_dec_ref`) altogether, emitting only `mkFastPath`. Result: **zero calls** inside in-place `@[secret]` kernels (`Fe.add (a : @& Fe) (b : @* Fe) : @* Fe`), zero RC branches, zero `lock` instructions, and zero call-clobber spills.
+   Because every owned `@[secret]` parameter is `@*` unique (sharing is rejected by `Uniqueness/Check.lean`), `isShared origAllocId` in `reset nFields origAllocId` is statically `false`! `ExpandResetReuse` elides `isShared` and `mkSlowPath` (`lean_alloc_ctor` / `lean_dec_ref`) altogether, emitting only `mkFastPath`. Result: **zero calls** inside in-place `@[secret]` kernels (`Fe.add (a : @& Fe) (b : @* Fe) : @* Fe`), zero RC branches, zero `lock` instructions, and zero call-clobber spills.
 2. **Layer 2 — Hoist fresh constructor allocation ahead of `@&` scalar limb loads (`ToImpure` / `EmitC`):**
    When a `@[secret]` function lends all of its inputs (`Fe.mul (a b : @& Fe) : @* Fe`, `Fe.addFresh (a b : @& Fe) : @* Fe`) and allocates a fresh `@*` scalar-only constructor, `v_out = lean_alloc_ctor(tag, 0, scalar_sz)` is hoisted to function entry **before** the first `sproj` load of `@[secret]` inputs — ensuring zero secret limbs are live in caller-saved registers across `lean_alloc_ctor` (`liveSecretSlotsAtCall = []`, `unwipedSecretSlotsAtRet = []`).
 3. **Layer 3 — Per-function `no-SIMD`, `zero_call_used_regs("used")`, and epilogue stack scrub (`EmitC.lean`):**
-   - Verified directly on Lean's bundled LLVM/Clang (`clang 23.1.0`) for both `x86_64-unknown-linux-gnu` and `aarch64-apple-darwin`, `EmitC.emitDecl` prefixes `@[secret]` C function definitions with `LEAN_SECRET_FN_ATTR`:
+   - Tried on Lean's bundled LLVM/Clang (`clang 23.1.0`) for both `x86_64-unknown-linux-gnu` and `aarch64-apple-darwin`, `EmitC.emitDecl` prefixes `@[secret]` C function definitions with `LEAN_SECRET_FN_ATTR`:
 
      ```c
      #if defined(__clang__) || defined(__GNUC__)
@@ -263,7 +263,7 @@ Inside `@[secret]` functions, `ExpandResetReuse.lean` and `EmitC.lean` apply all
      #endif
      ```
 
-   - **What `target("no-sse,no-mmx")` / `target("+nofp+nosimd")` solves:** disables LLVM auto-vectorization **per `@[secret]` function** rather than requiring global `-mno-implicit-float -fno-vectorize` flags on the whole binary — keeping non-secret code vectorized while ensuring 100% of `@[secret]` functions stay in the integer ISA verified by `machine-checked` (with **0.0 TSC-tick overhead** measured on Intel Xeon Gold 6526Y for `Fe.add`, `Fe.sub`, and `Fe.mul`!).
+   - **What `target("no-sse,no-mmx")` / `target("+nofp+nosimd")` solves:** disables LLVM auto-vectorization **per `@[secret]` function** rather than requiring global `-mno-implicit-float -fno-vectorize` flags on the whole binary — keeping non-secret code vectorized while keeping `@[secret]` functions in the integer ISA that `machine-checked` lifts (with **0.0 TSC-tick overhead** measured on Intel Xeon Gold 6526Y for `Fe.add`, `Fe.sub`, and `Fe.mul`; the raw data is not yet in the repository).
    - **What `zero_call_used_regs("used")` solves:** emits `xorl %ecx, %ecx; ...` (x86-64) or `mov x1, #0; ...` (arm64) before every `ret`, clearing all caller-saved registers that held intermediate limbs.
    - **What outer-wrapper stack scrubbing (`@[secret (scrubStack := N)]` or automatic on high-register-pressure `@[secret]` entrypoints) solves:** for 1,000+-instruction kernels like `Fe.mul` where 15-GPR register pressure spills intermediate 64-bit limbs onto the local stack frame even with zero calls, `EmitC` emits the body as `static __attribute__((noinline)) ... l_fn___body(...)` and wraps `LEAN_EXPORT ... l_fn(...)` with a call to `l_fn___body(...)` followed immediately by `lean_scrub_stack(N)` (64-bit zero stores + inline-asm memory clobber over the just-popped stack frame below `%rsp`).
 
@@ -279,7 +279,7 @@ Because `uniqueness-v2` already solved side-table signature recording (`uniqueSi
 | `Init` primitives | `Init/Data/CT.lean`, `Init/Data/SecretBuffer.lean` | `CT.barrier64`/`mask64`/`select64`/`isZero64` (`rfl` in kernel) + fixed-capacity `SecretBuffer` |
 | Mono taint checker | `Lean/Compiler/LCNF/Secret/Check.lean`, `Passes.lean`, `Simp/JpCases.lean`, `ExtractClosed.lean` | Fail-closed taint check after `saveMono`; block `JpCases` secret splits & constant hoisting of `@[secret]` types |
 | Impure alloc-hoist & RC wipe | `Lean/Compiler/LCNF/ExpandResetReuse.lean`, `ExplicitRC.lean`, `DetectSimpleGround.lean` | `@*` fast-path elision, alloc-before-load on `@[secret]` scalar ctors, `dec`/`del` wipe lowering |
-| C emission & runtime | `Lean/Compiler/LCNF/EmitC.lean`, `include/lean/lean.h`, `runtime/object.cpp` | `LEAN_SECRET_FN_ATTR`, `lean_memzero_explicit`, `lean_wipe_free_ctor`, `lean_dec_ref_secret_ctor`, `lean_scrub_stack`, `SecretBuffer` C shims |
+| C emission & runtime | `Lean/Compiler/LCNF/EmitC.lean`, `include/lean/lean.h`, `runtime/object.cpp` | `LEAN_SECRET_FN_ATTR`, `lean_memzero_explicit`, `lean_wipe_free_ctor`, `lean_scrub_stack`, `SecretBuffer` C shims |
 
 ### Verification & Regression Gates
 
@@ -292,14 +292,14 @@ Because `uniqueness-v2` already solved side-table signature recording (`uniqueSi
 
 ## 6. Stage-1 Compiler Implementation Results (`secret-v1` on `uniqueness-v2`)
 
-Implemented on branch `secret-v1` (worktree `/Users/posix4e/code/lean4-secret` off `uniqueness-v2` at `13de0516`):
+Implemented on branch [`secret-v1`](https://github.com/posix4e/lean4/tree/secret-v1) (off `uniqueness-v2` at `13de0516`). The fork has no CI, and the build and byte-identity counts below are the author's measurements and were not re-run. The test suite was run locally: 5,138 of 5,140 tests pass (one stale expected output, one Lake cache test unexplained). Known gaps are tracked in lean-unique #1 and #2: `@pub` on a result is not checked and a non-`@[secret]` function can branch on a field of a secret (#1); projecting a field out of a unique secret pair emits `lean_inc_ref` and frees the sibling without wiping (#2).
 
 - **Clean compiler bootstrap (`stage0` + `stage1`):** `8,655 / 8,655` build targets succeed with `0` errors and `0` warnings.
 - **Byte-identical C on unannotated code:** `1,371 / 1,371` unannotated `Init`, `Std`, and `Lake` C module bodies match `stage0` (`0` diffs), and all six `uniqueness-v2` regression suites (`unique_check`, `unique_written`, `unique_boundaries`, `unique_example`, `unique_positions`, `unique_prims`) pass.
 - **`@[secret]` positive & negative suites (`tests/elab/secret_check.lean`, `tests/compile/secret_zeroize.lean`):** verifies compile-time rejection of all 7 violation classes (variable-capacity `ByteArray`/`Array` on `@[secret]`, unannotated shared `Fe` without `@*`/`@&`, `@* Fe` duplication, secret `if`/`match` branches, secret `div`/`mod`/`Nat.add`, secret `Array`/`SecretBuffer` indexing, and calls to non-`@[secret]` functions) and both native `-O3` and `--run` interpreter execution of `Fe` + `SecretBuffer`.
-- **Binary-level x86-64 `-O3` verification (`clang -O3` with no CLI vector-disable flags, lifted by `machine-checked` and audited by `secrecy-audit --depth 8`):**
+- **Binary-level x86-64 `-O3` check (`clang -O3` with no CLI vector-disable flags, lifted by `machine-checked` and run through `secrecy-audit --depth 8`).** The `secrecy-audit` column is what that checker reports. The checker has no soundness theorem and is known to miss some patterns ([winnow-lean#159](https://github.com/winnowwallet/winnow-lean/issues/159)), so `CLEAN` there means "nothing flagged", not "proved constant-time":
 
-| Compiled Symbol (`stage1` C $\to$ Clang 23 `-O3` x86-64 ELF) | Bytes | Insns | SSE/XMM | `isShared` / `jcc` | `lock` | Wipe Stores (`movq $0`) | Zeroed GPRs | `secrecy-audit` | Stack Spills (`call` / `ret`) |
+| Compiled Symbol (`stage1` C $\to$ Clang 23 `-O3` x86-64 ELF) | Bytes | Insns | SSE/XMM | `isShared` / `jcc` | `lock` | Wipe Stores (`movq $0`) | Zeroed GPRs | `secrecy-audit` reports | Stack Spills (`call` / `ret`) |
 |---|---:|---:|---:|---:|---:|---:|---:|:---:|---|
 | `l_feAddInPlace` (`@& Fe -> @* Fe -> @* Fe`) | `396` | `126` | **`0`** | **`0`** | **`0`** | `0` | `8` (`%rcx..%r11`) | **`CLEAN`** | **`0`** (`[]` / `[]`, down from `[-64,-56]`) |
 | `l_feAddFresh` (`@& Fe -> @& Fe -> @* Fe`, alloc hoisted) | `427` | `134` | **`0`** | **`0`** | **`0`** | `0` | `8` (`%rcx..%r11`) | **`CLEAN`** | **`0`** (`[]` / `[]`) |
@@ -356,5 +356,5 @@ l_feConsumeWipe:
 
 The compiler (`@[secret]` on `@*`) and the `Lean -> C -> Asm -> Lean` binary lifter/measurement suite belong in **two separate tools connected by a lightweight symbol manifest**:
 
-- **Inside `lean4` (`@[secret]` + `@*`):** enforces source-level contracts (`m_rc == 1` ownership + `@&` lending, fail-closed `.mono` taint checking, unconditional `lean_wipe_free_ctor`, elided `isShared`, hoisted `lean_alloc_ctor`, and `LEAN_SECRET_FN_ATTR`). Lean stops at `.c`.
-- **Standalone binary measurement & audit tool in `LeanNative` / `silo-os` (alongside `verify-app`):** audits and measures the **actual linked Mach-O / ELF binary** produced by Xcode or `build-bare` — catching platform build-flag hazards (missing `-DNDEBUG`, Mach-O vs. ELF register allocation, ABI callee-saved spill differences, `-O3` DSE, `PSTATE.DIT` / `DOIT` initialization) without bundling gigabytes of ARM64/x86-64 ISA semantics into `lean4`. Emitting a small `.secret.json` manifest (or `.note.lean.secret` section) from `EmitC` lets the external `LeanNative` tool auto-discover every `@[secret]` symbol and its parameter shapes in CI.
+- **Inside `lean4` (`@[secret]` + `@*`):** enforces source-level contracts (`m_rc == 1` ownership + `@&` lending, fail-closed `.mono` taint checking, `lean_wipe_free_ctor` on drop of a whole owned secret, elided `isShared`, hoisted `lean_alloc_ctor`, and `LEAN_SECRET_FN_ATTR`). Lean stops at `.c`.
+- **Standalone binary measurement & audit tool in `LeanNative` / `silo-os` (alongside `verify-app`):** audits and measures the **actual linked Mach-O / ELF binary** produced by Xcode or `build-bare` — catching platform build-flag hazards (missing `-DNDEBUG`, Mach-O vs. ELF register allocation, ABI callee-saved spill differences, `-O3` DSE, `PSTATE.DIT` / `DOIT` initialization) without bundling gigabytes of ARM64/x86-64 ISA semantics into `lean4`. Planned: emitting a small `.secret.json` manifest (or `.note.lean.secret` section) from `EmitC` would let the external `LeanNative` tool auto-discover every `@[secret]` symbol and its parameter shapes in CI. No compiler emits either today.
