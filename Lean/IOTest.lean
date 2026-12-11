@@ -2567,10 +2567,8 @@ def reorgUnderSendChecks (n : Node) (pool : PeerPool) (store : HeaderStore) (b :
 
 def nodeChecks (dir : String) (n : Node) : IO Unit := do
   say s!"node: bitcoind regtest pid {n.pid}, p2p {n.p2p}"
-  discard <| n.cli #["createwallet", "w"]
-  let mineAddr ← n.wallet #["getnewaddress"]
+  let mineAddr ← n.ensureBankWallet
   let otherAddr ← n.wallet #["getnewaddress"]
-  n.mine 101 mineAddr
   filterSyncPure n
   -- 1. Handshake
   let c ← PeerConnection.new n.endpoint regtest

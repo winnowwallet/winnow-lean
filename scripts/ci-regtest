@@ -1,20 +1,33 @@
 #!/bin/bash
-# Winnow's tests against a disposable regtest bitcoind of the pinned Bitcoin Core (scripts/install-bitcoin):
-# io-test, backend-test, the multisig differential, card-regtest and the SegWit v0 multisig round trip, or only the
-# suites named. Each starts its own node, so CI's `lean` job runs them as separate lines at the same time
-# (.github/workflows/ci.yml); locally, build them first (README, "Tests").
+# Winnow's regtest integration suites and headless wire journeys against ONE shared disposable regtest bitcoind
+# of the pinned Bitcoin Core (scripts/install-bitcoin):
 #
-#   scripts/ci-regtest [io] [backend] [differential] [cards] [segwit]
+#   scripts/ci-regtest [differential] [segwit] [cards] [backend] [journeys] [io]
+#
+# Passing no arguments runs all five regtest suites on the shared node (`io` runs last because it mines 2,100
+# blocks for multi-batch header sync). Pass `journeys` as well to share the same bitcoind with `scripts/journeys --wire`.
 #
 #   MULTISIG_CASES  the differential's cases (default 9, six of them nested)
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BIN="$("$ROOT/scripts/install-bitcoin")"
 export WINNOW_BITCOIND="$BIN/bitcoind" WINNOW_BITCOIN_CLI="$BIN/bitcoin-cli"
-# bitcoin-cli's banner, not bitcoind's: bitcoind -version writes a settings file in the default data directory,
-# and CI runs three of these lines at once (a race that lost one of them)
 "$WINNOW_BITCOIN_CLI" -version | head -1
-[ $# -gt 0 ] || set -- io backend differential cards segwit
+[ $# -gt 0 ] || set -- differential segwit cards backend io
+
+FIXTURE_TMP="$(mktemp -d "${TMPDIR:-/tmp}/winnow-regtest-shared.XXXXXX")"
+cleanup() {
+  if [ -f "$FIXTURE_TMP/fixture.json" ]; then
+    NODE_PID=$(/usr/bin/python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["pid"])' "$FIXTURE_TMP/fixture.json" 2>/dev/null || true)
+    [ -n "$NODE_PID" ] && kill "$NODE_PID" 2>/dev/null || true
+  fi
+  rm -rf "$FIXTURE_TMP"
+}
+trap cleanup EXIT
+
+"$ROOT/LeanApp/.lake/build/bin/backend-test" --fixture "$FIXTURE_TMP"
+export WINNOW_REGTEST_FIXTURE="$FIXTURE_TMP/fixture.json"
+
 for suite in "$@"; do
   case "$suite" in
     io) echo "▶ io-test"; (cd "$ROOT/Lean" && .lake/build/bin/io-test) ;;
@@ -24,6 +37,7 @@ for suite in "$@"; do
       (cd "$ROOT/Lean" && .lake/build/bin/multisig-differential --cases "${MULTISIG_CASES:-9}") ;;
     cards) echo "▶ card-regtest"; (cd "$ROOT/Lean" && .lake/build/bin/card-regtest) ;;
     segwit) echo "▶ segwit-regtest"; (cd "$ROOT/Lean" && .lake/build/bin/segwit-regtest) ;;
-    *) echo "ci-regtest: no suite $suite (io, backend, differential, cards, segwit)" >&2; exit 2 ;;
+    journeys) echo "▶ journeys --wire"; "$ROOT/scripts/journeys" --wire ;;
+    *) echo "ci-regtest: no suite $suite (differential, segwit, cards, backend, journeys, io)" >&2; exit 2 ;;
   esac
 done
