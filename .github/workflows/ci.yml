@@ -1,18 +1,9 @@
 name: CI
-# The Lean app's checks, by LeanNative's ios-app workflow (LeanNative/leannative, formerly posix4e/elmlean):
-# three jobs on GitHub's own macOS runners (free for a public repository) that start at once: `lean` (the Lean
-# built, every proof checked, every unit suite, plus the regtest suites and unified wire journeys on one shared
-# regtest node), `app` (a single unsharded Debug simulator build running all 5 unified UI journeys and producing
-# `journey-media`), and `release` (the Release builds and the test-mode check).
-# It runs on pull
-# requests that are ready for review and change more than the docs, on every push to main, and by hand. Every
-# run is the same full run: every unit & regtest suite, all 5 unified journeys headlessly and in the simulator,
-# Release builds, and media.
-# release.yml looks for one on the tag's tree that is not a pull request's instead of testing again: main's
-# commit has one once its push run passes; after a push run that failed, or a force-push (which starts no push
-# run), run this by hand before tagging.
-# The LeanNative commit below is the one LeanApp/lake-manifest.json pins; every job fails if they differ. Actions
-# does not follow repository redirects for reusable workflows, so the owner/repo here is the framework's real home.
+# Unified single-job CI: checks out once, builds Lean and LeanApp once, runs all unit tests, the shared-bitcoind
+# regtest suites and headless wire journeys, builds Debug iOS Simulator once (reused by both the 5 unified UI
+# journeys and test-mode-check), generates journey-media + runs Vision OCR journey-qa, and builds Release
+# simulator + unsigned Release device builds. Running everything in one job eliminates 3x Lean rebuilds,
+# 2x Debug Xcode builds, and cross-runner simulator contention.
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
@@ -28,78 +19,234 @@ permissions:
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
+
+env:
+  LEANNATIVE_REV: 0fd53622fe3352d3a643e4b5eb9c14df1cfb01fa
+  LEAN_PACKAGES: Lean LeanApp
+  APP_DIR: LeanApp
+  APP_ROOT: WinnowApp
+  SCHEME: WinnowLean
+  UI_NAME: journey
+  UI_DEVICE_TYPE: iPhone 17 Pro
+  UI_BEFORE: scripts/ui-fixture start
+  UI_AFTER: scripts/ui-fixture stop
+
 jobs:
-  app:
+  ci:
+    name: ci
     # a draft pull request runs nothing until it is ready for review
     if: ${{ !(github.event_name == 'pull_request' && github.event.pull_request.draft) }}
-    uses: LeanNative/leannative/.github/workflows/ios-app.yml@0fd53622fe3352d3a643e4b5eb9c14df1cfb01fa
-    with:
-      leannative: 0fd53622fe3352d3a643e4b5eb9c14df1cfb01fa
-      # GitHub's hosted macOS runner (macos-26: Xcode 26, iOS 26 simulators), the reusable workflow's default; or,
-      # when the repository variable MACOS_RUNNER is set, that label (a self-hosted Mac while GitHub's are backed
-      # up: delete the variable before it goes away, or the jobs wait for it). A fork's pull request always runs
-      # on GitHub's: only a branch of this repository (never a fork, nor a fork since deleted) gets the self-hosted label.
-      runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.MACOS_RUNNER || 'macos-26' }}
-      lean-packages: Lean LeanApp
-      build-targets: |
-        Lean multisig-test ledger-test silent-payment-test card-keys-test card-regtest crypto-test segwit-test secpct-test io-test multisig-differential segwit-regtest census-check fuzz
-        LeanApp records-test multisig-app-test ledger-transport-test backend-test cloud-backup-test device-sync-test journeys
-      app-dir: LeanApp
-      app-root: WinnowApp
-      scheme: WinnowLean
-      # the census list the app bundles: signature verified, health filtered (each job imports it)
-      prepare: scripts/import-census && cp build/census/peers-source.txt "$CI_RESULTS/"
-      tests: |
-        . scripts/check-core
-        . scripts/check-proofs
-        . scripts/check-shell-names
-        . scripts/secp-vectors --check
-        . Lean/.lake/build/bin/census-check build/census/peers.json
-        . CENSUS_CHECK="$PWD/Lean/.lake/build/bin/census-check" python3 -m unittest discover -s scripts/tests -v
-        Lean .lake/build/bin/multisig-test
-        Lean .lake/build/bin/ledger-test
-        Lean .lake/build/bin/silent-payment-test
-        Lean .lake/build/bin/card-keys-test
-        Lean .lake/build/bin/crypto-test
-        Lean .lake/build/bin/segwit-test
-        Lean .lake/build/bin/secpct-test 2000
-        Lean .lake/build/bin/fuzz --iterations 10000 --seed "0x${GITHUB_SHA:0:16}"
-        LeanApp .lake/build/bin/records-test
-        LeanApp .lake/build/bin/multisig-app-test
-        LeanApp .lake/build/bin/ledger-transport-test
-        LeanApp .lake/build/bin/cloud-backup-test
-        LeanApp .lake/build/bin/device-sync-test
-        . scripts/ci-regtest differential segwit cards backend journeys io
-      # the Release build ignores test mode's environment: launched with it, Debug (the control) starts a test-mode
-      # run and journals it, and Release boots into its ordinary storage (LeanNative's test-mode-check)
-      test-mode-env: |
-        WINNOW_E2E=1
-        WINNOW_E2E_RUN=releasecheck
-        WINNOW_E2E_RESET=1
-        WINNOW_E2E_ENTROPY=000102030405060708090a0b0c0d0e0f
-        WINNOW_LEAN_SAMPLE=1
-        WINNOW_LEAN_TRACE=1
-      test-mode-marker: Library/Application Support/BTCSwiftE2E-releasecheck/story-events.jsonl
-      release-marker: Library/Application Support/BTCSwift
-      release-builds: true
-      ui-name: journey
-      # the iPhone on the hosted runner's newest iOS runtime; the website's screenshots are this size
-      ui-device-type: iPhone 17 Pro
-      ui-before: scripts/ui-fixture start
-      ui-after: scripts/ui-fixture stop
-      # the unified journeys are Lean on the Mac (LeanApp/Journeys.lean and LeanApp/Journeys/): the exact same
-      # 5 journeys run headlessly above (`scripts/ci-regtest ... journeys`) and in one unsharded simulator job here
-      # with XCTest's real touches (LeanNative's LNDriver), producing journey-media directly with zero shard builds
-      ui-journey: journeys
-      # the website (winnowwallet/website, scripts/fetch-journey-media) takes this from main's newest successful run:
-      # LeanNative's journey-media, in the layout and names the website reads
-      journey-media: build/journey-media
-      journey-media-args: >-
-        --video videos/wallet-journey.mp4 --journeys LeanApp/Journeys.lean --test-prefix test --field network=regtest
-      after-ui: >-
-        set -euo pipefail;
-        for part in ${PARTS:-$CI_RESULTS/journey}; do
-          "$LEANNATIVE_CI/journey-qa" "$part" --backend heuristic --require-png --require-video --report "$part/journey-qa-report.json";
-        done
-      publish-name: journey-media
-      publish-path: build/journey-media/
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.MACOS_RUNNER || 'macos-26' }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+      - name: PATH, LeanNative pin, and ffmpeg
+        run: |
+          set -euo pipefail
+          for d in /opt/homebrew/bin /usr/local/bin; do
+            case ":$PATH:" in *":$d:"*) continue ;; esac
+            if [ -d "$d" ]; then echo "$d" >> "$GITHUB_PATH"; PATH="$d:$PATH"; fi
+          done
+          {
+            echo "LEANNATIVE_CI=$GITHUB_WORKSPACE/$APP_DIR/.lake/packages/leannative/framework/native/ci"
+            echo "ELMLEAN_CI=$GITHUB_WORKSPACE/$APP_DIR/.lake/packages/leannative/framework/native/ci"
+            echo "CI_RESULTS=$RUNNER_TEMP/leannative-ci/ci"
+          } >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/leannative-ci/ci"
+          found=$(/usr/bin/python3 - "$APP_DIR/lake-manifest.json" <<'PY'
+          import json, sys
+          print(" ".join(p.get("rev", "") for p in json.load(open(sys.argv[1]))["packages"] if p.get("name") == "leannative"))
+          PY
+          )
+          echo "lake-manifest.json: leannative $found; workflow: leannative $LEANNATIVE_REV"
+          [ "$found" = "$LEANNATIVE_REV" ] || { echo "::error::$APP_DIR/lake-manifest.json pins LeanNative at '$found', but ci.yml expects $LEANNATIVE_REV"; exit 1; }
+          if command -v ffmpeg >/dev/null && command -v ffprobe >/dev/null; then
+            echo 0 > "$RUNNER_TEMP/ffmpeg.done"
+          else
+            # shellcheck disable=SC2016
+            nohup bash -c 'HOMEBREW_NO_AUTO_UPDATE=1 brew install ffmpeg > "$RUNNER_TEMP/ffmpeg.log" 2>&1; echo $? > "$RUNNER_TEMP/ffmpeg.done"' \
+              </dev/null >/dev/null 2>&1 &
+          fi
+
+      - name: Cache key
+        id: key
+        env:
+          RUNS_ON: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.MACOS_RUNNER || 'macos-26' }}
+        run: |
+          set -euo pipefail
+          paths=()
+          deps=()
+          specs=()
+          for p in $LEAN_PACKAGES; do
+            paths+=("$p/.lake")
+            deps+=("$p/lean-toolchain" "$p/lake-manifest.json")
+            specs+=("$p/*.lean")
+          done
+          deps_hash=$(cat "${deps[@]}" 2>/dev/null | shasum -a 256 | cut -c1-20)
+          src_hash=$(git ls-files -z -- "${specs[@]}" | xargs -0 shasum -a 256 | shasum -a 256 | cut -c1-20)
+          {
+            echo "key=leannative-$RUNS_ON-$deps_hash-$src_hash"
+            echo 'restore-keys<<KEYS'; echo "leannative-$RUNS_ON-$deps_hash-"; echo "leannative-$RUNS_ON-"; echo KEYS
+            echo 'paths<<PATHS'; printf '%s\n' "${paths[@]}"; echo PATHS
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Restore Lean builds
+        id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.key.outputs.paths }}
+          key: ${{ steps.key.outputs.key }}
+          restore-keys: ${{ steps.key.outputs.restore-keys }}
+
+      - name: elan and Lean toolchain
+        run: |
+          set -euo pipefail
+          if ! command -v elan >/dev/null && [ ! -x "$HOME/.elan/bin/elan" ]; then
+            ELAN_INIT="$(mktemp)"
+            curl -sSfL https://raw.githubusercontent.com/leanprover/elan/58e8d545e33641f66dbcbd22c4283109e71757be/elan-init.sh -o "$ELAN_INIT"
+            printf '4bacca9502cb89736fe63d2685abc2947cfbf34dc87673504f1bb4c43eda9264  %s\n' "$ELAN_INIT" | shasum -a 256 -c -
+            sh "$ELAN_INIT" -y --default-toolchain none --no-modify-path
+            rm -f "$ELAN_INIT"
+          fi
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          ELAN="$(command -v elan || echo "$HOME/.elan/bin/elan")"
+          for p in $LEAN_PACKAGES; do
+            t=$(cat "$p/lean-toolchain")
+            have=$("$ELAN" toolchain list)
+            awk '{print $1}' <<< "$have" | grep -qxF "$t" || "$ELAN" toolchain install "$t"
+          done
+
+      - name: lake build (once for tests, simulator, and release)
+        env:
+          BUILD_TARGETS: |
+            Lean multisig-test ledger-test silent-payment-test card-keys-test card-regtest crypto-test segwit-test secpct-test io-test multisig-differential segwit-regtest census-check fuzz
+            LeanApp records-test multisig-app-test ledger-transport-test backend-test cloud-backup-test device-sync-test journeys
+        run: |
+          set -euo pipefail
+          (cd "$APP_DIR" && lake env true)
+          "$LEANNATIVE_CI/lake-build"
+
+      - name: Save Lean builds
+        if: github.event_name != 'pull_request' && steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.key.outputs.paths }}
+          key: ${{ steps.key.outputs.key }}
+
+      - name: Prepare census
+        run: |
+          set -euo pipefail
+          (scripts/import-census && cp build/census/peers-source.txt "$CI_RESULTS/") 2>&1 | "$LEANNATIVE_CI/progress" "$CI_RESULTS/prepare.log" .
+
+      - name: Lean, unit, shared-regtest, and headless wire journeys
+        env:
+          TESTS: |
+            . scripts/check-core
+            . scripts/check-proofs
+            . scripts/check-shell-names
+            . scripts/secp-vectors --check
+            . Lean/.lake/build/bin/census-check build/census/peers.json
+            . CENSUS_CHECK="$PWD/Lean/.lake/build/bin/census-check" python3 -m unittest discover -s scripts/tests -v
+            Lean .lake/build/bin/multisig-test
+            Lean .lake/build/bin/ledger-test
+            Lean .lake/build/bin/silent-payment-test
+            Lean .lake/build/bin/card-keys-test
+            Lean .lake/build/bin/crypto-test
+            Lean .lake/build/bin/segwit-test
+            Lean .lake/build/bin/secpct-test 2000
+            Lean .lake/build/bin/fuzz --iterations 10000 --seed "0x${GITHUB_SHA:0:16}"
+            LeanApp .lake/build/bin/records-test
+            LeanApp .lake/build/bin/multisig-app-test
+            LeanApp .lake/build/bin/ledger-transport-test
+            LeanApp .lake/build/bin/cloud-backup-test
+            LeanApp .lake/build/bin/device-sync-test
+            . scripts/ci-regtest differential segwit cards backend journeys io
+        run: |
+          set -euo pipefail
+          "$LEANNATIVE_CI/run-tests"
+
+      - name: Simulator build, Debug
+        run: |
+          set -euo pipefail
+          export DERIVED_DATA="$CI_RESULTS/DerivedData"
+          BUILD_LOG="$CI_RESULTS/Debug-iossim.log" "$LEANNATIVE_CI/build-ios" Debug iossim
+          "$LEANNATIVE_CI/check-no-swift" "$CI_RESULTS/Debug-iossim.log" "$DERIVED_DATA/Build/Products/Debug-iphonesimulator/$SCHEME.app"
+
+      - name: Simulator UI journeys (all 5 unified flows)
+        env:
+          UI_PREPARED: '1'
+        run: |
+          set -euo pipefail
+          UI_JOURNEY="$(cd "$APP_DIR" && pwd)/.lake/build/bin/journeys"
+          export UI_JOURNEY
+          DERIVED_DATA="$CI_RESULTS/DerivedData" UI_OUT="$CI_RESULTS/$UI_NAME" "$LEANNATIVE_CI/ui-tests"
+
+      - name: Journey media and Vision OCR QA
+        run: |
+          set -euo pipefail
+          for ((i = 0; i < 1200; i++)); do [ -f "$RUNNER_TEMP/ffmpeg.done" ] && break; sleep 0.5; done
+          if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
+            cat "$RUNNER_TEMP/ffmpeg.log" 2>/dev/null || true
+            HOMEBREW_NO_AUTO_UPDATE=1 brew install ffmpeg >/dev/null
+          fi
+          if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
+            echo "::error::journey-media needs ffmpeg and ffprobe"; exit 1
+          fi
+          rm -rf build/journey-media
+          "$LEANNATIVE_CI/journey-media" "$CI_RESULTS/$UI_NAME" build/journey-media \
+            --video videos/wallet-journey.mp4 --journeys LeanApp/Journeys.lean --test-prefix test --field network=regtest
+          "$LEANNATIVE_CI/journey-qa" "$CI_RESULTS/$UI_NAME" \
+            --backend heuristic --require-png --require-video --report "$CI_RESULTS/$UI_NAME/journey-qa-report.json"
+
+      - name: Simulator build, Release, and test-mode check
+        env:
+          TEST_MODE_ENV: |
+            WINNOW_E2E=1
+            WINNOW_E2E_RUN=releasecheck
+            WINNOW_E2E_RESET=1
+            WINNOW_E2E_ENTROPY=000102030405060708090a0b0c0d0e0f
+            WINNOW_LEAN_SAMPLE=1
+            WINNOW_LEAN_TRACE=1
+          TEST_MODE_MARKER: Library/Application Support/BTCSwiftE2E-releasecheck/story-events.jsonl
+          RELEASE_MARKER: Library/Application Support/BTCSwift
+        run: |
+          set -euo pipefail
+          export DERIVED_DATA="$CI_RESULTS/DerivedData"
+          P="$DERIVED_DATA/Build/Products"
+          BUILD_LOG="$CI_RESULTS/Release-iossim.log" "$LEANNATIVE_CI/build-ios" Release iossim
+          "$LEANNATIVE_CI/check-no-swift" "$CI_RESULTS/Release-iossim.log" "$P/Release-iphonesimulator/$SCHEME.app"
+          "$LEANNATIVE_CI/test-mode-check" "$P/Release-iphonesimulator/$SCHEME.app" "$P/Debug-iphonesimulator/$SCHEME.app"
+
+      - name: Device build, Release (unsigned)
+        run: |
+          set -euo pipefail
+          export DERIVED_DATA="$CI_RESULTS/DerivedData"
+          BUILD_LOG="$CI_RESULTS/Release-ios.log" "$LEANNATIVE_CI/build-ios" Release ios
+          "$LEANNATIVE_CI/check-no-swift" "$CI_RESULTS/Release-ios.log" "$DERIVED_DATA/Build/Products/Release-iphoneos/$SCHEME.app"
+
+      - name: Publish journey-media
+        if: success()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: journey-media
+          path: build/journey-media/
+          if-no-files-found: error
+          retention-days: 90
+          overwrite: true
+
+      - name: Preserve evidence
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ci-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/leannative-ci/ci/
+            !${{ runner.temp }}/leannative-ci/ci/DerivedData/
+            !${{ runner.temp }}/leannative-ci/ci/**/private/
+          if-no-files-found: warn
+          retention-days: 14
