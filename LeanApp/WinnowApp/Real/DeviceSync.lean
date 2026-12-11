@@ -1,4 +1,5 @@
 import WinnowApp.Real.CloudBackup
+import WinnowApp.Real.CloudStateLog
 import WinnowApp.Real.CloudAppState
 import WinnowApp.Real.Multisig
 import Winnow.Wallet.DeviceSync
@@ -136,12 +137,16 @@ structure SyncApp where
   controller : CloudBackupController
   env : Env
   multisig : MultisigApp
+  /-- Optional append-only iCloud stateful log controller (reconciled alongside snapshot backups). -/
+  stateLog : Option CloudStateLogController := none
   /-- Never in test mode (`allowsCloudBackup`). -/
   allows : Bool
   /-- One reader or writer of `device-sync.json` at a time. -/
   lock : Std.Mutex Unit
   /-- The backups opened in this run of the app, by id and save date. -/
   opened : IO.Ref (Array (String × Float × Replica × Nat))
+  /-- State-log head/checkpoint metadata carried by cached opened backups, tagged with `replica.walletID`. -/
+  openedLogMetas : IO.Ref (Array (String × Float × Option String × CloudStateLog.BackupLogMeta))
   /-- The backups that did not open in this run of the app, by id and save date: not fetched again in it. -/
   unopened : IO.Ref (Array (String × Float))
   /-- Moves when the wallet changes or goes (`reset`): what a round read before then is another wallet's. -/
@@ -172,8 +177,9 @@ def unixMs : IO Nat := do
   return ((← Std.Time.Timestamp.now).toNanosecondsSinceUnixEpoch.val / 1_000_000).toNat
 
 def new (controller : CloudBackupController) (env : Env) (multisig : MultisigApp) (allows : Bool)
-    (intervalMs : Nat := 60_000) : IO SyncApp := do
-  return { controller, env, multisig, allows, lock := ← Std.Mutex.new (), opened := ← IO.mkRef #[], unopened := ← IO.mkRef #[], epoch := ← IO.mkRef 0,
+    (intervalMs : Nat := 60_000) (stateLog : Option CloudStateLogController := none) : IO SyncApp := do
+  return { controller, env, multisig, stateLog, allows, lock := ← Std.Mutex.new (), opened := ← IO.mkRef #[],
+           openedLogMetas := ← IO.mkRef #[], unopened := ← IO.mkRef #[], epoch := ← IO.mkRef 0,
            running := ← IO.mkRef false, lastRound := ← IO.mkRef none, lastFound := ← IO.mkRef #[], intervalMs, nowMs := unixMs,
            status := ← IO.mkRef {}, changed := ← IO.mkRef (pure ()), loop := ← IO.mkRef 0, looping := ← IO.mkRef false, noticed := ← IO.mkRef none,
            journaled := ← IO.mkRef none }
@@ -283,18 +289,22 @@ def publish (a : SyncApp) : IO (Option SyncMeta) := do
 /-- The app's Remove took this account: it is removed on the person's other devices too. -/
 def noteAccountRemoved (a : SyncApp) (id : String) : IO Unit := do
   if !a.allows then return
-  a.withView () fun view initial fresh => do
+  let stamp? ← a.withView none fun view initial fresh => do
     let (view, _, _) ← a.stamped view initial fresh
     let entry := (view.account? id).getD { stamps := { id } }
-    return (view.setAccount { entry with stamps := { entry.stamps with removed := fresh } }, ())
+    return (view.setAccount { entry with stamps := { entry.stamps with removed := fresh } }, some fresh)
+  if let (some logCtl, some fresh) := (a.stateLog, stamp?) then
+    discard <| (logCtl.appendEvent (.accountRemove id (Stamp.toLogStamp fresh)) (requireCloud := false)).run
 
 /-- The app's Remove took this signer (`key` as `signerKey` gave it before the removal). -/
 def noteSignerRemoved (a : SyncApp) (key : String) : IO Unit := do
   if !a.allows then return
-  a.withView () fun view initial fresh => do
+  let stamp? ← a.withView none fun view initial fresh => do
     let (view, _, _) ← a.stamped view initial fresh
     let entry := (view.signer? key).getD { stamps := { key } }
-    return (view.setSigner { entry with stamps := { entry.stamps with removed := fresh } }, ())
+    return (view.setSigner { entry with stamps := { entry.stamps with removed := fresh } }, some fresh)
+  if let (some logCtl, some fresh) := (a.stateLog, stamp?) then
+    discard <| (logCtl.appendEvent (.signerRemove key (Stamp.toLogStamp fresh)) (requireCloud := false)).run
 
 /-! ## Reading the other devices' backups -/
 
@@ -304,8 +314,8 @@ wallet box opened for its accounts and signers alone (`CloudWalletBackup.shared`
 not a restore's reading: an older backup holding an account this build does not keep still gives the rest).
 Each account and signer is held to the store's own rules, one that fails left out. The stamps are read from
 the context by themselves. None when the backup is another network's. -/
-def openReplica (a : SyncApp) (id account : String) (network : WinnowApp.Network) :
-    IO (Except Unread (Option Replica × Nat)) := do
+def openReplicaWithLog (a : SyncApp) (id account : String) (network : WinnowApp.Network) :
+    IO (Except Unread (Option Replica × Nat × Option CloudStateLog.BackupLogMeta)) := do
   let key ← match ← (a.controller.keys.load id).run with
     | .ok k => pure k
     | .error (.issue .keychainUnavailable) => return .error .keyMissing
@@ -314,7 +324,7 @@ def openReplica (a : SyncApp) (id account : String) (network : WinnowApp.Network
     | .ok b => pure b
     | .error (.issue .unreadableBackup) => return .error .notOpened
     | .error _ => return .error .notFetched
-  unless backup.network == network.name do return .ok (none, 0)
+  unless backup.network == network.name do return .ok (none, 0, none)
   let shared ← match ← (backup.shared key).run with
     | .ok s => pure s
     | .error _ => return .error .notOpened
@@ -333,7 +343,13 @@ def openReplica (a : SyncApp) (id account : String) (network : WinnowApp.Network
     unless signers.any (·.1 == key) do signers := signers.push (key, r)
   return .ok (some { id, height := shared.lastKnownHeight, anchor := shared.lastKnownBlockHash, walletID := shared.walletID,
                      profileName := CloudAppState.profileOf shared.appState, accounts, signers,
-                     sync := CloudAppState.syncOf shared.appState }, skipped)
+                     sync := CloudAppState.syncOf shared.appState }, skipped, shared.stateLog)
+
+def openReplica (a : SyncApp) (id account : String) (network : WinnowApp.Network) :
+    IO (Except Unread (Option Replica × Nat)) := do
+  match ← a.openReplicaWithLog id account network with
+  | .ok (r, skipped, _) => return .ok (r, skipped)
+  | .error e => return .error e
 
 /-- What a round's reading of the other backups came to. -/
 structure Reading where
@@ -343,6 +359,7 @@ structure Reading where
   listed : Nat := 0
   unread : Array (Float × Unread) := #[]
   skipped : Nat := 0
+  stateLogMetas : Array (Option String × CloudStateLog.BackupLogMeta) := #[]
 
 /-- The other backups of this network, newest first, each opened once per save date. One whose key has not
 arrived, or that iCloud did not hand over, is passed over this time and tried again; one that does not open
@@ -356,6 +373,7 @@ def replicas (a : SyncApp) (network : WinnowApp.Network) (settled : Array (Strin
   let listed := ((← a.controller.store.list network.name).filter (some ·.id != own)).extract 0 maximumSiblings
   let mut reading : Reading := { listed := listed.size }
   let mut cache := (← a.opened.get).filter fun (id, savedAt, _, _) => listed.any fun s => s.id == id && s.savedAt == savedAt
+  let mut metaCache := (← a.openedLogMetas.get).filter fun (id, savedAt, _, _) => listed.any fun s => s.id == id && s.savedAt == savedAt
   let mut unopened := (← a.unopened.get).filter fun (id, savedAt) => listed.any fun s => s.id == id && s.savedAt == savedAt
   for summary in listed do
     if settled.any fun (id, savedAt) => id == summary.id && savedAt == summary.savedAt then continue
@@ -363,20 +381,28 @@ def replicas (a : SyncApp) (network : WinnowApp.Network) (settled : Array (Strin
       reading := { reading with unread := reading.unread.push (summary.savedAt, .notOpened) }
       continue
     if let some (_, _, replica, skipped) := cache.find? fun (id, savedAt, _, _) => id == summary.id && savedAt == summary.savedAt then
+      let metas := match metaCache.find? fun (id, savedAt, _, _) => id == summary.id && savedAt == summary.savedAt with
+        | some (_, _, wid, m) => reading.stateLogMetas.push (wid, m)
+        | none => reading.stateLogMetas
       reading := { reading with found := reading.found.push replica, read := reading.read.push (summary.id, summary.savedAt),
-                                skipped := reading.skipped + skipped }
+                                skipped := reading.skipped + skipped, stateLogMetas := metas }
       continue
-    match ← a.openReplica summary.id account network with
-    | .ok (some replica, skipped) =>
+    match ← a.openReplicaWithLog summary.id account network with
+    | .ok (some replica, skipped, logMeta?) =>
       cache := cache.push (summary.id, summary.savedAt, replica, skipped)
+      let mut metas := reading.stateLogMetas
+      if let some m := logMeta? then
+        metaCache := metaCache.push (summary.id, summary.savedAt, replica.walletID, m)
+        metas := metas.push (replica.walletID, m)
       reading := { reading with found := reading.found.push replica, read := reading.read.push (summary.id, summary.savedAt),
-                                skipped := reading.skipped + skipped }
+                                skipped := reading.skipped + skipped, stateLogMetas := metas }
     -- another network's: nothing to take, now or later
-    | .ok (none, _) => reading := { reading with read := reading.read.push (summary.id, summary.savedAt) }
+    | .ok (none, _, _) => reading := { reading with read := reading.read.push (summary.id, summary.savedAt) }
     | .error why =>
       if why == .notOpened then unopened := unopened.push (summary.id, summary.savedAt)
       reading := { reading with unread := reading.unread.push (summary.savedAt, why) }
   a.opened.set cache
+  a.openedLogMetas.set metaCache
   a.unopened.set unopened
   return reading
 
@@ -719,7 +745,17 @@ def round (a : SyncApp) : CloudM Unit := do
     seen.signers.any (fun e => !e.stamps.isRemoved && !signerKeys.contains e.stamps.key)
   let settled := if lacking then #[] else seen.settled
   let reading ← a.replicas network settled
-  let found := reading.found
+  let mut logReplicas : Array Replica := #[]
+  if let some logCtl := a.stateLog then
+    -- Only feed backup state-log metadata belonging to THIS wallet (never leak another profile's SHRINCS floors)
+    let ownLogMetas := reading.stateLogMetas.filterMap fun (wid, m) => if wid == some wallet then some m else none
+    match ← CloudM.io (logCtl.pollRemote ownLogMetas).run with
+    | .ok report =>
+      logReplicas := report.replicas
+      for al in report.alerts do
+        a.env.journal "devices.stateLogAlert" [("detail", al.describe)]
+    | .error _ => pure ()
+  let found := reading.found ++ logReplicas
   let read := reading.read
   -- the wallet, its place or the network changed while the backups were read
   unless (← a.epoch.get) == began && (← a.place) == some (wallet, network, dir) do return
@@ -836,6 +872,7 @@ def reset (a : SyncApp) : IO Unit := a.locked do
   -- under the lock: a round's writes to the stores are over before they are pointed at another wallet
   a.epoch.modify (· + 1)
   a.opened.set #[]
+  a.openedLogMetas.set #[]
   a.unopened.set #[]
   a.lastFound.set #[]
   a.lastRound.set none

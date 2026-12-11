@@ -1,4 +1,5 @@
 import Winnow.Wallet.Wallet
+import Winnow.Wallet.CloudStateLog
 import Winnow.Crypto.AESGCM
 import Std.Time
 
@@ -60,15 +61,20 @@ def referenceDateNow : IO Float := do
   let ns := (← Std.Time.Timestamp.now).toNanosecondsSinceUnixEpoch.val
   return Float.ofInt ns / 1e9 - 978_307_200
 
-/-- `CloudBackupContents`: what an iCloud backup carries. -/
+/-- `CloudBackupContents`: what an iCloud backup carries. `stateLog` is optional and omitted when
+absent so v1/v2 backup digests and canonical JSON stay byte-for-byte identical. -/
 structure CloudBackupContents where
   bundle : ImportBundle
   appState : Option ByteArray := none
+  stateLog : Option CloudStateLog.BackupLogMeta := none
   deriving Inhabited, BEq
 
 namespace CloudBackupContents
 
-def toJV (c : CloudBackupContents) : JV := obj [("bundle", some c.bundle.toJV), ("appState", c.appState.map ofData)]
+def toJV (c : CloudBackupContents) : JV :=
+  obj [("bundle", some c.bundle.toJV),
+       ("appState", c.appState.map ofData),
+       ("stateLog", c.stateLog.map CloudStateLog.BackupLogMeta.toJV)]
 
 /-- `CloudBackupController.digest`: SHA-256 of the sorted-key JSON of the contents without the words. -/
 def digest (c : CloudBackupContents) : ByteArray :=
@@ -116,58 +122,74 @@ def sealed (key plaintext aad : ByteArray) : WM ByteArray := do
   let some combined := box.combined | throw (.named "incorrectParameterSize")
   return combined
 
-/-- The sealed `State`: `{"appState"?, "bundle"}`. -/
-def stateJV (bundle : ImportBundle) (appState : Option ByteArray) : JV :=
-  obj [("bundle", some bundle.toJV), ("appState", appState.map ofData)]
+/-- The sealed `State`: `{"appState"?, "bundle", "stateLog"?}`. -/
+def stateJV (bundle : ImportBundle) (appState : Option ByteArray)
+    (stateLog : Option CloudStateLog.BackupLogMeta := none) : JV :=
+  obj [("bundle", some bundle.toJV),
+       ("appState", appState.map ofData),
+       ("stateLog", stateLog.map CloudStateLog.BackupLogMeta.toJV)]
 
 def bundleFailure (e : ImportBundle.Failure) : WalletFailure :=
   match e with | .wallet w => .wallet w | .decoding n => .named n
 
 private def make (bundle : ImportBundle) (appState : Option ByteArray) (id : String) (key : ByteArray)
-    (savedAt : Float) (phrase : ByteArray) : WM CloudWalletBackup := do
+    (savedAt : Float) (phrase : ByteArray)
+    (stateLog : Option CloudStateLog.BackupLogMeta := none) : WM CloudWalletBackup := do
   let publicBundle := { bundle with mnemonic := none }
   match ImportBundle.decode publicBundle.serialized with
   | .ok _ => pure ()
   | .error e => throw (bundleFailure e)
   unless (appState.map (·.size)).getD 0 ≤ maximumAppStateBytes do invalid "cloud app data is too large"
-  let state := (write (stateJV publicBundle appState)).toUTF8
+  if let some logMeta := stateLog then
+    let metaBytes := (write logMeta.toJV).toUTF8
+    unless metaBytes.size ≤ CloudStateLog.maximumPayloadBytes do invalid "cloud state log metadata is too large"
+  let state := (write (stateJV publicBundle appState stateLog)).toUTF8
   let wallet ← sealed key state (context id bundle.network (walletPurpose savedAt))
   return { version := 2, id, network := bundle.network, savedAt, sealedPhrase := phrase, sealedWallet := wallet }
 
 /-- `create(bundle:appState:id:key:savedAt:)`: the bundle must carry its words, and import. -/
 def create (bundle : ImportBundle) (key : ByteArray) (appState : Option ByteArray := none) (id : Option String := none)
-    (savedAt : Option Float := none) : WM CloudWalletBackup := do
+    (savedAt : Option Float := none) (stateLog : Option CloudStateLog.BackupLogMeta := none) : WM CloudWalletBackup := do
   let some words := bundle.mnemonic | throw (.wallet .mnemonicUnavailable)
   WM.liftE (·.name) (BIP39.validate words)
   discard <| Wallet.importing bundle validationKeys
   let id ← match id with | some i => pure i | none => WM.io UUIDText.random
   let savedAt ← match savedAt with | some d => pure d | none => WM.io referenceDateNow
   let phrase ← sealed key words.toUTF8 (context id bundle.network "phrase")
-  make bundle appState id key savedAt phrase
+  make bundle appState id key savedAt phrase stateLog
 
-/-- The opened wallet box (`state(key:)`). -/
-def state (b : CloudWalletBackup) (key : ByteArray) : WM (ImportBundle × Option ByteArray) := do
+/-- The opened wallet box, including optional authenticated state-log head/checkpoint metadata. -/
+def stateWithLog (b : CloudWalletBackup) (key : ByteArray) :
+    WM (ImportBundle × Option ByteArray × Option CloudStateLog.BackupLogMeta) := do
   unless b.version == 1 || b.version == 2 do invalid "unsupported cloud backup"
   let data ← aes (AESGCM.openCombined key b.sealedWallet (context b.id b.network (walletPurpose b.savedAt)))
-  let (bundle, appState) ← if b.version == 1 then
+  let (bundle, appState, stateLog) ← if b.version == 1 then
       match ImportBundle.decodeData data with
-      | .ok bundle => pure (bundle, none)
+      | .ok bundle => pure (bundle, none, none)
       | .error e => throw (bundleFailure e)
     else do
       let some text := String.fromUTF8? data | throw (.named "dataCorrupted")
-      let decoded : D (ImportBundle × Option ByteArray) := decodeText text fun v => do
-        let kvs ← asObject v
-        return (← SwiftJSON.key kvs "bundle" ImportBundle.ofJV, ← keyIfPresent kvs "appState" asData)
-      let (bundle, appState) ← match decoded with
+      let decoded : D (ImportBundle × Option ByteArray × Option CloudStateLog.BackupLogMeta) :=
+        decodeText text fun v => do
+          let kvs ← asObject v
+          return (← SwiftJSON.key kvs "bundle" ImportBundle.ofJV,
+                  ← keyIfPresent kvs "appState" asData,
+                  ← keyIfPresent kvs "stateLog" CloudStateLog.BackupLogMeta.ofJV)
+      let (bundle, appState, stateLog) ← match decoded with
         | .ok r => pure r
         | .error e => throw (.named e)
       match ImportBundle.decode bundle.serialized with
       | .ok _ => pure ()
       | .error e => throw (bundleFailure e)
-      pure (bundle, appState)
+      pure (bundle, appState, stateLog)
   unless bundle.network == b.network && bundle.mnemonic.isNone &&
       (appState.map (·.size)).getD 0 ≤ maximumAppStateBytes do
     invalid "cloud backup identity does not match"
+  return (bundle, appState, stateLog)
+
+/-- The opened wallet box (`state(key:)`). -/
+def state (b : CloudWalletBackup) (key : ByteArray) : WM (ImportBundle × Option ByteArray) := do
+  let (bundle, appState, _) ← b.stateWithLog key
   return (bundle, appState)
 
 /-- What a person's other device takes from a backup: its accounts and signers, each read by itself. `state`
@@ -187,6 +209,8 @@ structure Shared where
   unread : Nat := 0
   /-- The backup's wallet, as its descriptor names it (public). Not checked here against anything. -/
   descriptor : Option String := none
+  /-- Authenticated state-log head/checkpoint metadata carried inside the v2 wallet box, when present. -/
+  stateLog : Option CloudStateLog.BackupLogMeta := none
   deriving Inhabited
 
 /-- The id of the wallet the backup is of (the fingerprint its descriptor names, as `Wallet.id`), when the
@@ -213,8 +237,9 @@ def shared (b : CloudWalletBackup) (key : ByteArray) : WM Shared := do
   let read : D (Bool × Shared) := decodeText text fun v => do
     let top ← asObject v
     -- version 1 sealed the bundle alone
-    let (kvs, appState) ← if b.version == 1 then pure (top, none) else do
-      pure (← SwiftJSON.key top "bundle" asObject, ← keyIfPresent top "appState" asData)
+    let (kvs, appState, stateLog) ← if b.version == 1 then pure (top, none, none) else do
+      let logMeta := (← keyIfPresent top "stateLog" fun v => pure (CloudStateLog.BackupLogMeta.ofJV v).toOption).join
+      pure (← SwiftJSON.key top "bundle" asObject, ← keyIfPresent top "appState" asData, logMeta)
     let network ← SwiftJSON.key kvs "network" asString
     let own := network == b.network && (lookup kvs "mnemonic").all (· == .null) &&
       (appState.map (·.size)).getD 0 ≤ maximumAppStateBytes
@@ -234,20 +259,20 @@ def shared (b : CloudWalletBackup) (key : ByteArray) : WM Shared := do
       | some (.str h) => ((Wire.dataOfHex? h).filter (·.size == 32)).map ByteArray.reverse
       | _ => none
     return (own, { lastKnownHeight := ← SwiftJSON.key kvs "lastKnownHeight" asUInt32, lastKnownBlockHash, accounts, signers := kept, appState,
-                   unread := lostAccounts + lostSigners + (signers.size - kept.size), descriptor })
+                   unread := lostAccounts + lostSigners + (signers.size - kept.size), descriptor, stateLog })
   match read with
   | .ok (true, shared) => return shared
   | .ok (false, _) => invalid "cloud backup identity does not match"
   | .error e => throw (.named e)
 
-/-- `updating(bundle:appState:key:savedAt:)`: the same wallet (network and descriptor), the phrase box
-kept as it is, the app data kept unless replaced. -/
+/-- `updating(bundle:appState:key:savedAt:stateLog:)`: the same wallet (network and descriptor), the phrase box
+kept as it is, the app data and state-log metadata kept unless replaced. -/
 def updating (b : CloudWalletBackup) (bundle : ImportBundle) (key : ByteArray) (appState : Option ByteArray := none)
-    (savedAt : Option Float := none) : WM CloudWalletBackup := do
-  let (previous, previousAppState) ← b.state key
+    (savedAt : Option Float := none) (stateLog : Option CloudStateLog.BackupLogMeta := none) : WM CloudWalletBackup := do
+  let (previous, previousAppState, previousStateLog) ← b.stateWithLog key
   unless bundle.network == b.network && bundle.descriptor == previous.descriptor do throw (.wallet .descriptorMismatch)
   let savedAt ← match savedAt with | some d => pure d | none => WM.io referenceDateNow
-  make bundle (appState <|> previousAppState) b.id key savedAt b.sealedPhrase
+  make bundle (appState <|> previousAppState) b.id key savedAt b.sealedPhrase (stateLog <|> previousStateLog)
 
 /-- `restoredBundle(key:)`: the bundle with its words back, validated by a full import. -/
 def restoredBundle (b : CloudWalletBackup) (key : ByteArray) : WM ImportBundle := do
@@ -263,6 +288,10 @@ def restoredBundle (b : CloudWalletBackup) (key : ByteArray) : WM ImportBundle :
 have none. -/
 def restoredAppState (b : CloudWalletBackup) (key : ByteArray) : WM (Option ByteArray) := do
   return (← b.state key).2
+
+/-- Authenticated state-log head/checkpoint metadata inside the v2 wallet box; older copies have none. -/
+def restoredStateLog (b : CloudWalletBackup) (key : ByteArray) : WM (Option CloudStateLog.BackupLogMeta) := do
+  return (← b.stateWithLog key).2.2
 
 def toJV (b : CloudWalletBackup) : JV :=
   .obj #[("version", ofInt b.version), ("id", .str b.id), ("network", .str b.network), ("savedAt", ofDouble b.savedAt),

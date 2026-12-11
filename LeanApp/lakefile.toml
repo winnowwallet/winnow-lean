@@ -67,6 +67,14 @@ root = "CloudBackupTest"
 name = "device-sync-test"
 root = "DeviceSyncTest"
 
+# Append-only encrypted iCloud stateful log and SHRINCS store-then-sign state protection
+# (Winnow/Wallet/CloudStateLog.lean, WinnowApp/Real/CloudStateLog.lean): single- and multi-device
+# hash chains, rollback/equivocation detection, counter monotonicity, checkpoints, and v1/v2 backup
+# compatibility. Run from LeanApp/; CI runs it.
+[[lean_exe]]
+name = "cloud-state-log-test"
+root = "CloudStateLogTest"
+
 # The UI journeys: Journeys.lean (the twelve, as named steps) over Journeys/Screens.lean (what a person does on
 # each screen) and Journeys/Host.lean (the fixture's node and Core as a co-signer); run on the Mac by
 # LeanNative's ui-tests as UI_JOURNEY (scripts/journeys; CI: ios-app.yml's ui-journey) and headless by

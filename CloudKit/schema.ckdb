@@ -1,9 +1,21 @@
-// Hand-maintained schema. Wallet contents are encrypted before becoming an asset.
+// Hand-maintained schema. Wallet contents and state-log entries are encrypted before becoming assets.
 // No public database permissions: the app uses only privateCloudDatabase.
 DEFINE SCHEMA
     RECORD TYPE WalletBackup (
         "___recordID" REFERENCE QUERYABLE,
         network STRING QUERYABLE,
+        savedAt TIMESTAMP SORTABLE,
+        payload ASSET
+    );
+
+    RECORD TYPE WalletStateLogEntry (
+        "___recordID" REFERENCE QUERYABLE,
+        network STRING QUERYABLE,
+        walletID STRING QUERYABLE,
+        deviceID STRING QUERYABLE,
+        seq INT64 QUERYABLE SORTABLE,
+        prevHash STRING QUERYABLE,
+        entryHash STRING QUERYABLE,
         savedAt TIMESTAMP SORTABLE,
         payload ASSET
     );

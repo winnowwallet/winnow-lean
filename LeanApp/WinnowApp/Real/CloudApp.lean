@@ -1,5 +1,6 @@
 import WinnowApp.Real.Full
 import WinnowApp.Real.CloudBackup
+import WinnowApp.Real.CloudStateLog
 import WinnowApp.Real.DeviceSync
 import LeanNative.Native.EffectScope
 
@@ -39,6 +40,8 @@ open RecordsReal
 /-- What the app's iCloud flows hold beside the controller (AppModel's cloud properties). -/
 structure CloudApp where
   controller : CloudBackupController
+  /-- Append-only encrypted iCloud stateful log controller (wallet sync + SHRINCS store-then-sign). -/
+  stateLog : CloudStateLogController
   env : Env
   host : RecordsHost
   multisig : MultisigApp
@@ -69,9 +72,10 @@ structure CloudApp where
 
 namespace CloudApp
 
-def new (controller : CloudBackupController) (env : Env) (host : RecordsHost) (multisig : MultisigApp) (follow : SyncApp)
+def new (controller : CloudBackupController) (stateLog : CloudStateLogController) (env : Env)
+    (host : RecordsHost) (multisig : MultisigApp) (follow : SyncApp)
     (allows : Bool) (authenticate : String → IO Unit) : IO CloudApp := do
-  return { controller, env, host, multisig, follow, allows, authenticate, attempted := ← IO.mkRef [], preparing := ← IO.mkRef none,
+  return { controller, stateLog, env, host, multisig, follow, allows, authenticate, attempted := ← IO.mkRef [], preparing := ← IO.mkRef none,
            preparation := ← LeanNative.Native.EffectScope.new, preparationTask := ← IO.mkRef none, restoreNotice := ← IO.mkRef none, wasActive := ← IO.mkRef false, inBackground := ← IO.mkRef false, labels := ← IO.mkRef #[] }
 
 def directory (a : CloudApp) : IO (Option System.FilePath) := do return (← a.env.get).dir.map System.FilePath.mk
@@ -80,7 +84,12 @@ def network (a : CloudApp) : IO (Option WinnowApp.Network) := do return (← a.e
 
 /-- `cloudBackups.configure(directory: storageDirectory(), walletID: walletID)`. -/
 def configureCurrent (a : CloudApp) : IO Unit := do
-  a.controller.configure (← a.directory) (← a.walletID)
+  let dir ← a.directory
+  let wid ← a.walletID
+  a.controller.configure dir wid
+  let s ← a.controller.get
+  a.stateLog.configure ((← a.network).map (·.name)) wid dir
+    (a.allows && s.automaticEnabled) (s.configuration.bind (·.account))
 
 /-- At most this many of the newest saved backups are opened to say which wallet each is of. -/
 def maximumLabelled : Nat := 30
@@ -142,6 +151,7 @@ def cloudAppState (a : CloudApp) (bundle : ImportBundle) : IO CloudAppState := d
   let named ← match (← a.env.get).dir with
     | some dir => readProfileName dir
     | none => pure none
+  let stateLogHead ← if a.allows then a.stateLog.currentHead else pure none
   let state : CloudAppState := {
     network := bundle.network, descriptor := bundle.descriptor, people := ← RM.toIO st.people.backup,
     receiveLabels := ← RM.toIO labels.backup, ownDisplayName := settings.ownDisplayName,
@@ -150,7 +160,8 @@ def cloudAppState (a : CloudApp) (bundle : ImportBundle) : IO CloudAppState := d
     advancedMode := true,
     -- when each account and signer of this bundle last changed, for the person's other devices
     sync,
-    profileName := named.map (·.1), profileNameStamp := named.map (·.2) }
+    profileName := named.map (·.1), profileNameStamp := named.map (·.2),
+    stateLogHead }
   RM.toIO (state.validate bundle)
   return state
 
@@ -187,7 +198,8 @@ def cloudContents (a : CloudApp) (words walletID : String) : CloudM CloudBackupC
   let network ← a.network
   let (bundle, state) ← a.consistentBundleAndState (some words)
   unless (← a.walletID) == some walletID && (← a.network) == network do throw .cancelled
-  return { bundle, appState := some state.encoded }
+  let stateLog ← if a.allows then a.stateLog.backupLogMeta else pure none
+  return { bundle, appState := some state.encoded, stateLog }
 
 /-- `scheduleCloudBackup()`: after a refresh, while active, for the open wallet. -/
 def scheduleBackup (a : CloudApp) : IO Unit := do
@@ -199,7 +211,8 @@ def scheduleBackup (a : CloudApp) : IO Unit := do
     unless (← a.walletID) == some w.id && (← a.network) == network do throw .cancelled
     let (bundle, state) ← a.consistentBundleAndState
     unless (← a.walletID) == some w.id && (← a.network) == network do throw .cancelled
-    return { bundle, appState := some state.encoded }
+    let stateLog ← a.stateLog.backupLogMeta
+    return { bundle, appState := some state.encoded, stateLog }
 
 /-- `prepareCloudBackup(words:account:)`: stage the encrypted copy (only ciphertext) while the
 authentication that read the words is valid. Never fails the caller. -/
@@ -317,6 +330,7 @@ def walletChanged (a : CloudApp) : IO Unit := do
   discard <| a.preparation.invalidateWithoutWaiting
   a.preparing.set none
   a.controller.configure none none
+  a.stateLog.configure none none none false
   a.follow.reset
 
 /-- `setAutomaticCloudBackup(_:)` (Settings → Backup → iCloud backup). -/
@@ -325,6 +339,7 @@ def setAutomatic (a : CloudApp) (enabled : Bool) : IO Unit := do
   a.configureCurrent
   match ← (a.controller.setAutomatic enabled).run with
   | .ok () =>
+    a.stateLog.setCloudEnabled (a.allows && enabled)
     if enabled then
       a.attempted.modify (·.erase walletID)
       a.schedulePreparation
@@ -386,9 +401,20 @@ def restore (a : CloudApp) (n : WinnowApp.Network) (dir id : String) : CloudM Cl
     | some state => a.applyAppState state
     | none => a.restoreNotice.set (some "This older backup restores your wallet and key, but does not contain saved people or address labels.")
     a.configureCurrent
+    a.stateLog.setPinnedAccount (some restoration.account)
+    if let some logMeta := restoration.contents.stateLog then
+      discard <| a.stateLog.absorbBackupMeta logMeta
+    -- Poll the live iCloud state log before enabling stateful signing on a restored device;
+    -- if polling fails while active SHRINCS keys exist, fail safe to stateless SLH-DSA.
+    match ← (a.stateLog.pollRemote).run with
+    | .ok report =>
+      if report.unreadFailed > 0 || report.unreadKeysMissing > 0 then
+        a.stateLog.markAllShrincsCompromisedOnStaleRestore
+    | .error _ => a.stateLog.markAllShrincsCompromisedOnStaleRestore
     let resume : CloudM Unit := do
       let current ← a.cloudAppState bundle
-      a.controller.resume { bundle, appState := some current.encoded } restoredID restoration.account
+      let stateLog ← a.stateLog.backupLogMeta
+      a.controller.resume { bundle, appState := some current.encoded, stateLog } restoredID restoration.account
     match ← resume.run with
     | .ok () => pure ()
     | .error e => a.controller.reportFailure e)
@@ -493,8 +519,15 @@ Keychain on the phone; memory versions in tests). `allows` is false in test mode
 def Backend.realWithCloud (deps : Real.Deps) (ledger : IO Real.LedgerSession := Real.noLedger)
     (store : Real.CloudBackupStore) (keys : Real.CloudBackupKeys) (allows : Bool := true)
     (authenticate : String → IO Unit := fun _ => pure ()) (scheduleDelayMs : Nat := 5_000)
-    (devicesIntervalMs : Nat := 60_000) : IO (Backend × Real.Env × Real.CloudApp) := do
+    (devicesIntervalMs : Nat := 60_000) (logStore : Option Real.CloudStateLogStore := none) :
+    IO (Backend × Real.Env × Real.CloudApp) := do
   let controller ← Real.CloudBackupController.new store keys scheduleDelayMs
+  let resolvedLogStore ← match logStore <|> store.stateLog with
+    | some s => pure s
+    | none => do
+      let mem ← Real.MemoryStateLogStore.new
+      pure mem.store
+  let stateLog ← Real.CloudStateLogController.new resolvedLogStore keys
   let appRef ← IO.mkRef (none : Option Real.CloudApp)
   let deps := { deps with hooks := { deps.hooks with walletChanged := do
     if let some a ← appRef.get then a.walletChanged } }
@@ -507,8 +540,8 @@ def Backend.realWithCloud (deps : Real.Deps) (ledger : IO Real.LedgerSession := 
   let ctx := host.ctx env
   let base := multisig.install env (ctx.install env.backend)
   let base := { base with records := host.withStore {} fun _ => ctx.records }
-  let follow ← Real.SyncApp.new controller env multisig allows devicesIntervalMs
-  let app ← Real.CloudApp.new controller env host multisig follow allows authenticate
+  let follow ← Real.SyncApp.new controller env multisig allows devicesIntervalMs (stateLog := some stateLog)
+  let app ← Real.CloudApp.new controller stateLog env host multisig follow allows authenticate
   follow.changed.set app.scheduleBackup
   appRef.set (some app)
   return (app.install base, env, app)
