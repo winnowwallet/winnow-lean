@@ -2190,7 +2190,7 @@ def flow (dir : String) (n : Node) : IO Unit := do
   let keysA ← IO.mkRef ({} : Keys.InMemorySecrets)
   -- the phone's Ledger: the simulated device, seeded from 0xC3 (`Tests/Support/TestKeys.swift`'s third master)
   let (ledgerMaster, _) ← testSigner 0xC3
-  let device ← IO.mkRef (Ledger.Simulator.new ledgerMaster .regtest)
+  let device ← IO.mkRef (Ledger.Simulator.new ledgerMaster .regtest).atHome
   let (a, envA, msA) ← Backend.realWithMultisig (deps keysA) (Real.simulatedLedger device)
   let dirA := s!"{dir}/A/BTCSwift/regtest"
   IO.FS.createDirAll dirA

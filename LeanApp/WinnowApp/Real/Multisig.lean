@@ -110,6 +110,9 @@ structure MultisigApp where
   (`SyncApp` keeps both). -/
   elsewhere : IO.Ref (Array UInt32)
   answered : IO.Ref (Array UInt32)
+  /-- The firmware a Ledger's home screen last gave this phone, and when (seconds since 2001): what
+  `pairLedger` needs before it reads a key from the Bitcoin app, which cannot say what OS it runs on. -/
+  firmwareChecked : IO.Ref (Option (Ledger.DeviceFirmware × Float))
 
 /-- Without a connector, every Ledger operation fails as a Ledger the phone cannot reach. -/
 def noLedger : IO LedgerSession :=
@@ -118,7 +121,7 @@ def noLedger : IO LedgerSession :=
 def MultisigApp.new (keys : StoreKeyVault) (ledger : IO LedgerSession := noLedger) : IO MultisigApp := do
   return { host := ← MultisigHost.new keys, signers := ← SignerHost.new keys, overviewCache := ← IO.mkRef none,
            env := ← IO.mkRef none, draftCache := ← IO.mkRef #[], ledger := ← IO.mkRef ledger,
-           elsewhere := ← IO.mkRef #[], answered := ← IO.mkRef #[] }
+           elsewhere := ← IO.mkRef #[], answered := ← IO.mkRef #[], firmwareChecked := ← IO.mkRef none }
 
 namespace MultisigApp
 
@@ -690,27 +693,78 @@ def signerFingerprint (key : String) (network : Tx.BitcoinNetwork) : String :=
 def signerKeysText (r : SignerRecord) (network : Tx.BitcoinNetwork) : String :=
   " · ".intercalate (r.keys.toList.map (signerFingerprint · network))
 
+/-- How a Ledger's key stands, from the firmware on its record judged by today's table (a floor raised
+since the key was read makes the record outdated). -/
+def ledgerStanding (firmware : Option SignerFirmware) : LedgerStanding :=
+  match firmware with
+  | none => .unchecked
+  | some f =>
+    match Ledger.Firmware.verdictOf f.targetID f.os with
+    | .outdated floor => .outdated floor.text
+    | .unlisted | .unreadable => .unjudged
+    | .current => if f.keyPredates then .predates else .checked
+
+def firmwareText (f : SignerFirmware) : String := Ledger.Firmware.describe { targetID := f.targetID, os := f.os }
+
 def signerInfo (r : SignerRecord) (network : Tx.BitcoinNetwork) (elsewhere : Array UInt32 := #[]) : SignerInfo :=
   { id := r.id, isLedger := r.isLedger, name := r.name, keys := r.keys.toList, keysText := signerKeysText r network,
-    elsewhere := r.isLedger && r.masterFingerprint.any elsewhere.contains }
+    elsewhere := r.isLedger && r.masterFingerprint.any elsewhere.contains
+    standing := ledgerStanding r.firmware, firmware := r.firmware.map firmwareText }
 
 /-- `text.split(whereSeparator: \.isWhitespace)`: the keys of a pasted share. -/
 def splitKeys (text : String) : List String :=
   let isSpace (c : Char) := Keys.Unicode.isWhitespaceOrNewline c && c.toNat != 0x200B
   (text.split isSpace).toList.map (·.toString) |>.filter (!·.isEmpty)
 
+/-- How long a home screen's firmware answer stands for the key read after it: long enough to open the
+Bitcoin app and tap Pair again, short enough that it is the same sitting. The phone cannot tell that the
+Ledger that then gives the key is the one that gave the firmware; the person holding both can. -/
+def firmwareCheckSeconds : Float := 900
+
+/-- The Bitcoin app is open and no home screen has answered lately. -/
+def firmwareFirstText : String :=
+  "Winnow reads the Ledger's firmware version before its key. Close the Bitcoin app so the Ledger shows its home screen, then tap Pair."
+
+/-- The firmware passed; the key needs the Bitcoin app. -/
+def firmwareCheckedOpenAppText (f : Ledger.DeviceFirmware) : String :=
+  s!"{(Ledger.Firmware.verdict f).sentence f} Now open the Bitcoin app on the Ledger (Bitcoin Test on signet) and tap Pair again."
+
 /-- `pairLedger(name:)`: reads the Ledger's signer key over Bluetooth and files it under `name` among this
 phone's signers, for the account builder and the Join screen's member share. Nothing is registered on
-the Ledger until an account uses it. Pairing the same Ledger again renames it. -/
+the Ledger until an account uses it. Pairing the same Ledger again renames it.
+
+Not from upstream: the firmware is read first, from the Ledger's home screen (`Winnow.Ledger.Firmware`),
+and a Ledger known to be too old gives no key. On a real Ledger this is two taps: the home screen answers
+the first, the Bitcoin app the second. -/
 def pairLedger (env : Env) (a : MultisigApp) (name : String) : IO SignerRecord := do
   unless (DisplayName.normalized name).isSome do
     failText (SignerStorageError.invalidState "a signer needs a short, single-line name").description
   let network ← currentNetwork env
-  let (expression, fingerprint) ← a.withSession fun session => runOn session (Ledger.Multisig.signerExpression network)
+  let now ← referenceDateNow
+  let (firmware, expression, fingerprint) ← a.withSession fun session => do
+    -- the firmware first: from the home screen now, or as the home screen gave it a little while ago
+    let firmware ← match ← runOn session Ledger.Client.readFirmware with
+      | .home f =>
+        let verdict := Ledger.Firmware.verdict f
+        env.journal "ledger.firmwareRead" [("firmware", Ledger.Firmware.describe f), ("accepted", toString verdict.allowsPairing)]
+        unless verdict.allowsPairing do failText (verdict.sentence f)
+        a.firmwareChecked.set (some (f, now))
+        pure f
+      | .inApp .. =>
+        match ← a.firmwareChecked.get with
+        | some (f, checkedAt) =>
+          if checkedAt ≤ now && now - checkedAt ≤ firmwareCheckSeconds then pure f else failText firmwareFirstText
+        | none => failText firmwareFirstText
+    -- then the key, which only the Bitcoin app gives
+    match ← (Ledger.Program.runIO session.exchange (Ledger.Multisig.signerExpression network)).run with
+    | .ok (expression, fingerprint) => pure (firmware, expression, fingerprint)
+    | .error .appNotOpen => failText (firmwareCheckedOpenAppText firmware)
+    | .error e => failText e.description
   let id ← uuidString
-  let addedAt ← referenceDateNow
   a.ledgerAnswered fingerprint
-  let record ← a.withSigners fun s => s.addLedger a.signers.keys a.signers.writeData name expression fingerprint id addedAt
+  let read : SignerFirmware := { targetID := firmware.targetID, os := firmware.os, checkedAt := now }
+  let record ← a.withSigners fun s =>
+    s.addLedger a.signers.keys a.signers.writeData name expression fingerprint id now (some read)
   env.journal "signer.ledgerPaired" [("id", record.id), ("fingerprint", Wallet.hex8 fingerprint)]
   return record
 
@@ -1266,6 +1320,11 @@ def info (r : MultisigAccountRecord) (network : Tx.BitcoinNetwork) (signers : Ar
         | some n => s!"{n} · {fp}"
         | none => fp
       needsLedgerRegistration := r.ledger.isNone && taproot.any Ledger.Multisig.namesALedgerKey
+      ledgerCaution := r.ledger.bind fun l =>
+        -- a Ledger this phone holds no record of was never checked here
+        let firmware := (signers.find? fun s => s.isLedger && s.masterFingerprint == some l.masterFingerprint).bind (·.firmware)
+        let standing := ledgerStanding firmware
+        if standing.needsAttention then some (standing.caption (firmware.map firmwareText)) else none
       isNested := account.isNested, membersHeader, memberLines
       signerExpressions := (taproot.map (·.signerExpressions.toList)).getD []
       threshold := account.threshold.toNat, signerCount := account.signers.size

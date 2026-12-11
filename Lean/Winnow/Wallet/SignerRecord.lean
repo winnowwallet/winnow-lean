@@ -14,6 +14,38 @@ form (`SwiftDouble.jsonText`). -/
 namespace Winnow
 open SwiftJSON
 
+/-- What a Ledger's home screen said of its firmware when this phone read the signer's key (not from
+upstream; `Winnow.Ledger.Firmware` judges it). A record without one was paired before Winnow asked. -/
+structure SignerFirmware where
+  /-- Ledger's target id: the model. -/
+  targetID : UInt32
+  /-- The OS version as the device wrote it. -/
+  os : String
+  /-- `Date`: seconds since 2001-01-01 00:00 UTC. -/
+  checkedAt : Float
+  /-- The key was already filed, unchecked, when the firmware was first read: what the Ledger ran while
+  it used the key before then is not known. -/
+  keyPredates : Bool := false
+  deriving Inhabited, BEq
+
+namespace SignerFirmware
+
+def toJV (f : SignerFirmware) : JV :=
+  obj [("targetID", some (ofInt f.targetID.toNat)), ("os", some (.str f.os)), ("checkedAt", some (ofDouble f.checkedAt)),
+    ("keyPredates", if f.keyPredates then some (.bool true) else none)]
+
+def ofJV (v : JV) : D SignerFirmware := do
+  let kvs ← asObject v
+  let targetID ← key kvs "targetID" asUInt32
+  let os ← key kvs "os" asString
+  let checkedAt ← key kvs "checkedAt" asDouble
+  let keyPredates ← keyIfPresent kvs "keyPredates" asBool
+  -- a version is short text; a longer one is not something a Ledger wrote
+  unless os.length ≤ 32 do dataCorrupted
+  return { targetID, os, checkedAt, keyPredates := keyPredates.getD false }
+
+end SignerFirmware
+
 inductive SignerRecord.Kind where
   /-- A Ledger paired over Bluetooth: its one key, at its BIP87 path. -/
   | ledger
@@ -32,6 +64,9 @@ structure SignerRecord where
   masterFingerprint : Option UInt32 := none
   /-- `Date`: seconds since 2001-01-01 00:00 UTC. -/
   addedAt : Float
+  /-- A Ledger's firmware as read when its key was (omitted when absent, so a record without one is the
+  record older versions and the Swift app wrote and read). -/
+  firmware : Option SignerFirmware := none
   deriving Inhabited, BEq
 
 namespace SignerRecord
@@ -57,7 +92,7 @@ def Kind.ofJV (v : JV) : D Kind := do
 def toJV (r : SignerRecord) : JV :=
   obj [("id", some (.str r.id)), ("kind", some (.str r.kind.rawValue)), ("name", some (.str r.name)),
     ("keys", some (.arr (r.keys.map .str))), ("masterFingerprint", r.masterFingerprint.map (ofInt ·.toNat)),
-    ("addedAt", some (ofDouble r.addedAt))]
+    ("addedAt", some (ofDouble r.addedAt)), ("firmware", r.firmware.map (·.toJV))]
 
 /-- The synthesized decoder, in declaration order. -/
 def ofJV (v : JV) : D SignerRecord := do
@@ -68,7 +103,8 @@ def ofJV (v : JV) : D SignerRecord := do
   let keys ← key kvs "keys" (asArray asString)
   let masterFingerprint ← keyIfPresent kvs "masterFingerprint" asUInt32
   let addedAt ← key kvs "addedAt" asDouble
-  return { id, kind, name, keys, masterFingerprint, addedAt }
+  let firmware ← keyIfPresent kvs "firmware" SignerFirmware.ofJV
+  return { id, kind, name, keys, masterFingerprint, addedAt, firmware }
 
 def networkRawValue : Tx.BitcoinNetwork → String
   | .mainnet => "mainnet" | .signet => "signet" | .regtest => "regtest"

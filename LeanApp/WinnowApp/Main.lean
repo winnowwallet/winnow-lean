@@ -226,7 +226,8 @@ def chooseBackend (fx : Effects Host) (mode : Option E2E.Mode := none) : IO Unit
           | .ok master =>
             -- a test locked to regtest gets a device that shows regtest addresses
             let network := (mode.bind (·.forcedNetwork)).map Real.Network.tx |>.getD .signet
-            let device ← IO.mkRef (Winnow.Ledger.Simulator.new master network)
+            -- on its home screen, where a person leaves it to be paired; they open the Bitcoin app when asked
+            let device ← IO.mkRef (Winnow.Ledger.Simulator.new master network).atHome
             pure (Real.simulatedLedger device)
           | .error _ => pure Real.noLedger
         | .error _ => pure Real.noLedger

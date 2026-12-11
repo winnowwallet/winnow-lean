@@ -691,7 +691,12 @@ def multisigAccountSections (m : Model) (id : String) : List H :=
            (match a.recovery with | some r => [.identified Ids.multisigRecovery (.labeled "Recovery" r)] | none => []) ++
            (match a.ledgerName with
             | some l => [.identified Ids.multisigLedgerFingerprint (.labeled "Ledger" l)]
-            | none => if a.needsLedgerRegistration then ledgerRegisterRows m a.id else []))] ++
+            | none => if a.needsLedgerRegistration then ledgerRegisterRows m a.id else []) ++
+           (match a.ledgerCaution with
+            | some c =>
+              [ .identified Ids.multisigLedgerCaution (warningRow c)
+              , .identified Ids.ledgerMoveButton (navLink "Move to a new Ledger key" (some (.signer .openLedgerMove))) ]
+            | none => []))] ++
       (match a.membersHeader with
        | some header =>
          [.section header ""

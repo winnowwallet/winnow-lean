@@ -1,4 +1,5 @@
 import Winnow.Ledger.Multisig
+import Winnow.Ledger.Firmware
 
 /-! # A software stand-in for Ledger's Bitcoin app
 
@@ -29,6 +30,12 @@ inductive Decision where
   | approve | reject
   deriving Inhabited, BEq, Repr
 
+/-- What the device shows: its home screen, which answers for the firmware and refuses the Bitcoin
+app's commands, or the Bitcoin app, which cannot say what OS it runs on. -/
+inductive Screen where
+  | home | bitcoin
+  deriving Inhabited, BEq, Repr
+
 end Simulator
 
 /-- `LedgerSimulator`. -/
@@ -46,6 +53,15 @@ structure Simulator where
   Test" app do (`tb1…`); regtest for a device built for regtest (`bcrt1…`, as Ledger's regtest build of
   the app shows), which a regtest node's tests need. -/
   network : Tx.BitcoinNetwork := .signet
+  /-- A device starts with the Bitcoin app open, as upstream's simulator always is. -/
+  screen : Simulator.Screen := .bitcoin
+  /-- On its home screen, the person opens the Bitcoin app when a command for it arrives (the test's
+  stand-in for "now open the Bitcoin app"). Off, the home screen refuses the command as a device does. -/
+  opensAppWhenAsked : Bool := true
+  /-- What the home screen says of the device: a Nano X on the first OS the firmware check accepts. -/
+  firmware : DeviceFirmware := { targetID := 0x3300_0004, os := "2.6.0" }
+  /-- The Bitcoin app's version, as the app itself reports it. -/
+  appVersion : String := "2.4.0"
   deriving Inhabited
 
 namespace Simulator
@@ -54,6 +70,16 @@ def new (master : HDKey) (network : Tx.BitcoinNetwork := .signet) : Simulator :=
   { master, registrationKey := sha256 ("winnow-ledger-simulator".toUTF8 ++ master.publicKey), network }
 
 def setDecision (s : Simulator) (decision : Decision) : Simulator := { s with decision }
+
+/-- The device on its home screen (`opens`: whether its person opens the Bitcoin app when asked). -/
+def atHome (s : Simulator) (opens : Bool := true) : Simulator := { s with screen := .home, opensAppWhenAsked := opens }
+
+def openBitcoin (s : Simulator) : Simulator := { s with screen := .bitcoin }
+
+def withFirmware (s : Simulator) (firmware : DeviceFirmware) : Simulator := { s with firmware }
+
+/-- The Bitcoin app's name: "Bitcoin" on mainnet, "Bitcoin Test" elsewhere. -/
+def appName (s : Simulator) : String := if s.network == .mainnet then "Bitcoin" else "Bitcoin Test"
 
 /-- Why a command stopped: it needs the client's answer to `request` (status 0xE000), or it fails
 with a status word. -/
@@ -321,6 +347,20 @@ def sign (body : ByteArray) : H ByteArray := do
       let _ ← ask (ByteArray.mk #[0x10] ++ yielded)
   return .empty
 
+def lengthPrefixed (text : String) : ByteArray := ByteArray.mk #[text.utf8ByteSize.toUInt8] ++ text.toUTF8
+
+/-- The OS's two commands: what is running (anywhere), and the firmware (home screen only). -/
+def system (s : Simulator) (apdu : ByteArray) : Option (Except UInt16 ByteArray) :=
+  if apdu[0]! == 0xB0 && apdu[1]! == 0x01 then
+    let (name, version) := if s.screen == .home then (Client.homeScreenName, s.firmware.os) else (s.appName, s.appVersion)
+    some (.ok (ByteArray.mk #[0x01] ++ lengthPrefixed name ++ lengthPrefixed version ++ ByteArray.mk #[0x01, 0x00]))
+  else if apdu[0]! == 0xE0 && apdu[1]! == 0x01 then
+    if s.screen == .home then
+      some (.ok (u32BE s.firmware.targetID ++ lengthPrefixed s.firmware.os ++ ByteArray.mk #[0x04, 0, 0, 0, 0]
+        ++ lengthPrefixed "2.30"))
+    else some (.error 0x6E00)
+  else none
+
 def handle (apdu : ByteArray) : H ByteArray := do
   unless apdu[0]! == 0xE1 do fail 0x6E00
   unless apdu[3]! == 1 do fail 0x6A86
@@ -337,6 +377,14 @@ def handle (apdu : ByteArray) : H ByteArray := do
 def exchange (s : Simulator) (apdu : ByteArray) : Simulator × ByteArray := Id.run do
   unless apdu.size ≥ 5 && apdu.size == 5 + apdu[4]!.toNat do return (s, statusBytes 0x6A87)
   let mut s := s
+  match s.system apdu with
+  | some (.ok reply) => return ({ s with command := none }, reply ++ statusBytes 0x9000)
+  | some (.error status) => return ({ s with command := none }, statusBytes status)
+  | none => pure ()
+  if s.screen == .home then
+    -- the home screen knows no app's commands; a person asked to opens the Bitcoin app
+    if s.opensAppWhenAsked then s := { s with screen := .bitcoin }
+    else return ({ s with command := none }, statusBytes 0x6E00)
   if apdu[0]! == 0xF8 && apdu[1]! == 0x01 then
     if s.command.isNone then return (s, statusBytes 0x6D00)
     s := { s with answers := s.answers.push (apdu.extract 5 apdu.size) }
