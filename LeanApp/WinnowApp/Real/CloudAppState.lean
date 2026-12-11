@@ -40,6 +40,8 @@ structure CloudAppState where
   name any device gave it is the one every device shows. -/
   profileName : Option String := none
   profileNameStamp : Option Nat := none
+  /-- Optional state-log head carried alongside the backup context (omitted when none for byte-for-byte v1/v2 compat). -/
+  stateLogHead : Option CloudStateLog.LogHead := none
   deriving Inhabited
 
 namespace CloudAppState
@@ -52,7 +54,8 @@ def same (a b : CloudAppState) : Bool :=
   a.version == b.version && a.network == b.network && a.descriptor == b.descriptor && a.people == b.people &&
     sortedLabels a.receiveLabels == sortedLabels b.receiveLabels && a.ownDisplayName == b.ownDisplayName &&
     a.advancedMode == b.advancedMode && a.signers == b.signers && a.sync == b.sync &&
-    a.profileName == b.profileName && a.profileNameStamp == b.profileNameStamp
+    a.profileName == b.profileName && a.profileNameStamp == b.profileNameStamp &&
+    a.stateLogHead == b.stateLogHead
 
 instance : BEq CloudAppState := ⟨same⟩
 
@@ -61,7 +64,8 @@ def toJV (c : CloudAppState) : JV :=
     ("people", some c.people.toJV), ("receiveLabels", some (PeopleStore.labelsJV c.receiveLabels)),
     ("ownDisplayName", some (.str c.ownDisplayName)), ("advancedMode", some (.bool c.advancedMode)),
     ("signers", c.signers.map (.arr ∘ Array.map SignerRecord.toJV)), ("sync", c.sync.map DeviceSync.SyncMeta.toJV),
-    ("profileName", c.profileName.map .str), ("profileNameStamp", c.profileNameStamp.map ofInt)]
+    ("profileName", c.profileName.map .str), ("profileNameStamp", c.profileNameStamp.map ofInt),
+    ("stateLogHead", c.stateLogHead.map CloudStateLog.LogHead.toJV)]
 
 def ofJV (v : JV) : D CloudAppState := do
   let kvs ← asObject v
@@ -72,7 +76,15 @@ def ofJV (v : JV) : D CloudAppState := do
            signers := ← keyIfPresent kvs "signers" (asArray SignerRecord.ofJV),
            sync := (← keyIfPresent kvs "sync" fun v => pure (DeviceSync.SyncMeta.ofJV v).toOption).join,
            profileName := (← keyIfPresent kvs "profileName" fun v => pure (asString v).toOption).join,
-           profileNameStamp := (← keyIfPresent kvs "profileNameStamp" fun v => pure ((asInt v).toOption.map Int.toNat)).join }
+           profileNameStamp := (← keyIfPresent kvs "profileNameStamp" fun v => pure ((asInt v).toOption.map Int.toNat)).join,
+           stateLogHead := (← keyIfPresent kvs "stateLogHead" fun v => pure (CloudStateLog.LogHead.ofJV v).toOption).join }
+
+/-- The state-log head alone, from a context as it was sealed. -/
+def stateLogHeadOf (data : Option ByteArray) : Option CloudStateLog.LogHead := do
+  let text ← String.fromUTF8? (← data)
+  let read : D (Option CloudStateLog.LogHead) := decodeText text fun v => do
+    return (lookup (← asObject v) "stateLogHead").bind fun s => (CloudStateLog.LogHead.ofJV s).toOption
+  read.toOption.join
 
 /-- The wallet's name and its stamp, from a context as it was sealed (`syncOf`'s reading). -/
 def profileOf (data : Option ByteArray) : Option (String × Nat) := do

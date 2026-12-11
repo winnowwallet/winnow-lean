@@ -88,10 +88,14 @@ has no separate word entry. Winnow scans forward from a backup's recorded
 height, so words alone do not reconstruct its past transaction history.
 
 Automatic iCloud backup is enabled by default when available. It saves an
-encrypted copy containing this phone's signing secret and wallet state. A
+encrypted copy containing this phone's signing secret and wallet state, alongside
+an append-only, hash-chained encrypted state log (`WalletStateLogEntry`) that
+tracks wallet updates across devices and enforces store-then-sign monotonicity
+and rollback/equivocation fail-safe for post-quantum BIP SHRINCS keys. A
 successful save date confirms an upload. Keep the manual file and words as
-well. The
-[backup guide](docs/import.html) explains the formats and their limits.
+well. The [backup guide](docs/import.html) explains the formats and their limits,
+and [CloudKit/README.md](CloudKit/README.md#append-only-stateful-log) and
+[docs/shrincs.md](docs/shrincs.md) cover the stateful log and SHRINCS design.
 
 Multisig accounts and paired Ledgers follow you between your devices through
 those backups. While Winnow is open, each device reads the encrypted backups
@@ -124,7 +128,8 @@ device means that device alone can sign for both.
 ## Layout
 
 - `Lean/`: the wallet in Lean 4 (`Winnow/`): keys, transactions, PSBTs, descriptors, k-of-n
-  multisig accounts, silent payments, the Ledger signer, the wallet, compact-filter sync, peers, mempool windows and the broadcaster, over libuv TCP.
+  multisig accounts, silent payments, BIP SHRINCS post-quantum hash-based signatures (`Winnow/Shrincs/`, draft BIP; see [docs/shrincs.md](docs/shrincs.md)),
+  the append-only encrypted iCloud state log (`Winnow/Wallet/CloudStateLog.lean`), the Ledger signer, the wallet, compact-filter sync, peers, mempool windows and the broadcaster, over libuv TCP.
   `SecpCt/` is secp256k1 as it runs, the only implementation: field, points, keys, tweaks, BIP340 and ECDSA on
   machine words, doing the same work whatever a secret is. `Secp/` is what it is proved against: the curve as
   specified and signing as the BIPs give it, with bytes, SHA-256 and DER beside them. `WinnowCore.lean` is the core library, the part of `Winnow/` that
@@ -272,7 +277,7 @@ goes. Every run is the same, full run:
 
 | job | what |
 |---|---|
-| `lean` | builds `Lean/` and `LeanApp/` (every proof) and the test executables, imports the census list, then runs at the same time: `scripts/check-core`, `scripts/secp-vectors --check`, census-check on that list, the scripts' tests, multisig-test, ledger-test, silent-payment-test, card-keys-test, crypto-test, segwit-test, secpct-test, fuzz, records-test, multisig-app-test, ledger-transport-test, cloud-backup-test, device-sync-test, and `scripts/ci-regtest`'s five suites as five lines, each against its own disposable regtest bitcoind: io-test, backend-test, multisig-differential (9 cases, six of them nested), card-regtest and segwit-regtest; and every journey headless, the twenty (LeanNative's `wire-journey`), with `coverage.json` among the evidence |
+| `lean` | builds `Lean/` and `LeanApp/` (every proof) and the test executables, imports the census list, then runs at the same time: `scripts/check-core`, `scripts/check-proofs`, `scripts/check-shell-names`, `scripts/secp-vectors --check`, `scripts/shrincs-vectors --check`, census-check on that list, the scripts' tests, multisig-test, ledger-test, silent-payment-test, card-keys-test, crypto-test, segwit-test, secpct-test, shrincs-test, fuzz, records-test, multisig-app-test, ledger-transport-test, cloud-backup-test, device-sync-test, cloud-state-log-test, and `scripts/ci-regtest`'s five suites as five lines, each against its own disposable regtest bitcoind: io-test, backend-test, multisig-differential (9 cases, six of them nested), card-regtest and segwit-regtest; and every journey headless, the twenty (LeanNative's `wire-journey`), with `coverage.json` among the evidence |
 | `app` (three at once) | the same build and census import; Debug for the simulator, checked for Swift; eighteen of the journeys split across the three, six each (`ui-journey-shards`; `scripts/ui-fixture` as the hooks); the three that fail on purpose, `torOnly`, `peerFailures`, `reorgBackToPending` and the three control journeys run headless only |
 | `media` | once both parts pass, the website's media from their evidence (LeanNative's `journey-media`: one video, the journeys in order) |
 | `release` | the same build and census import; Debug and Release for the simulator and Release for devices, each checked for Swift, and that Release ignores test mode (LeanNative's `test-mode-env`) |

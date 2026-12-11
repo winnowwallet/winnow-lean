@@ -27,11 +27,19 @@ The implementation is in Lean:
 
 - [CloudWalletBackup](../Lean/Winnow/Wallet/CloudWalletBackup.lean) encodes and
   authenticates the encrypted envelope.
+- [CloudStateLog](../Lean/Winnow/Wallet/CloudStateLog.lean) defines the
+  append-only hash-chained stateful log entries, AES-256-GCM AAD envelopes,
+  chain verification, deterministic replay, multi-device merge, rollback and
+  equivocation detection, and compacted checkpoints.
 - [CloudBackup](../LeanApp/WinnowApp/Real/CloudBackup.lean) is the controller: it
   owns preferences, preparation, retries, account binding and successful-save
   state. The CloudKit store (private records) and the separate wrapping-key
   store come in as interfaces: on the phone LeanNative's shell capabilities
   `cloudkit.*` and `keychain.*`, in tests memory versions.
+- [Real/CloudStateLog](../LeanApp/WinnowApp/Real/CloudStateLog.lean) is the
+  stateful-log controller: it owns the per-wallet local state file
+  (`cloud-state-log.json`), serializes appends, enforces store-then-sign before
+  stateful SHRINCS signing, polls peer log streams and writes checkpoints.
 - [CloudAppState](../LeanApp/WinnowApp/Real/CloudAppState.lean) is the app
   context inside the encrypted copy, and
   [CloudApp](../LeanApp/WinnowApp/Real/CloudApp.lean) the app's side: when a
@@ -68,11 +76,13 @@ mismatch cannot advance the successful-save date. Backup records have independen
 IDs, one per device; the wallet itself is not synchronized between devices. Its
 multisig accounts and signers are: see [Your other devices](#your-other-devices).
 
-Version 2 includes authenticated app context. Version 1 remains readable and
-lacks that context; an automatic update can upgrade it without rereading the
-phrase. The envelope is bounded to 32 MiB and app context to 10 MiB, with tighter
-structural bounds in individual stores. Validation precedes changes to wallet
-or Keychain state.
+Version 2 includes authenticated app context and, when a wallet has state-log
+entries, optional authenticated state-log head and checkpoint metadata
+(`stateLog`). Backups without `stateLog` omit the field and keep byte-for-byte
+identical v2 digests. Version 1 remains readable and lacks both; an automatic
+update can upgrade it without rereading the phrase. The envelope is bounded to
+32 MiB and app context to 10 MiB, with tighter structural bounds in individual
+stores. Validation precedes changes to wallet or Keychain state.
 
 Disabling automatic updates keeps the existing cloud copy. Deleting the local
 wallet also leaves that copy.
@@ -183,6 +193,64 @@ on regtest, where the second finds a coin paid after the first one's backup by
 its own scan and a payment gathers its signatures across both. Real iCloud
 between two real devices has not been tried by any test.
 
+## Append-only stateful log
+
+Beside the snapshot `WalletBackup` record, each device maintains an append-only,
+hash-chained encrypted state log in CloudKit's private database
+(`WalletStateLogEntry`), keyed by `(network, walletID, deviceID)`. Each device's
+stream is strictly ordered by `seq : UInt64` starting at `0` without wraparound;
+`prevHash` is 32 zero bytes at `seq = 0` and the 32-byte canonical SHA-256
+`entryHash` of entry `seq - 1` thereafter.
+
+Every `SealedLogEntry` is sealed with AES-256-GCM under the wallet's
+synchronizable iCloud Keychain wrapping key. Canonical JSON additional
+authenticated data binds `(version, network, walletID, deviceID, seq, prevHash)`
+(`Winnow cloud state log v1|…`), so an attacker with CloudKit write access
+cannot forge, reorder, splice or alter entry metadata without failing
+authentication. Decoders enforce explicit bounds on entry size (1 MiB envelope,
+512 KiB payload), batch length, tracked keys and identifiers before accepting
+any record.
+
+Events carried in the log (`StateLogEvent`) cover wallet receive/change address
+advances, profile renames, multisig account and signer lifecycle updates
+(bridged into `DeviceSync` via `Replica.ofStateLog` and `reconcileWithStateLog`),
+compacted checkpoints, and BIP SHRINCS stateful signing state
+(`shrincsKeyRegister`, `shrincsReserveCounter`, `shrincsMarkExhausted`). See
+[docs/shrincs.md](../docs/shrincs.md) for the SHRINCS construction and state
+management rules.
+
+- **Store-then-sign.** `CloudStateLogController.reserveShrincsCounter` serializes
+  reservations under a mutex and durably commits `shrincsReserveCounter`
+  atomically to local storage (`cloud-state-log.json`) and, when automatic
+  iCloud backup is enabled, to CloudKit *before* returning a counter to
+  `Winnow.Shrincs.sign`. If either durable commit fails, stateful signing is
+  refused. If an existing `cloud-state-log.json` fails to decode or mismatches
+  its wallet identity, `loadOrCreate` fails closed (`.settingsUnreadable`)
+  instead of resetting state.
+- **Multi-device merge, rollback and equivocation.** `pollRemote` verifies both
+  the device's own remote stream (catching truncation, missing middle entries or
+  tampered links) and peer streams against locally observed `(deviceID, seq,
+  entryHash)` heads. SHRINCS counters merge monotonically by `max`, and
+  exhaustion dominates every counter. Any detected rollback (`seq < obs.seq`),
+  truncation, broken link, or equivocation/fork (`seq = obs.seq` with a
+  different `entryHash`, including behind a checkpoint) records an
+  `IntegrityAlert` and permanently marks all tracked SHRINCS keys compromised,
+  forcing the stateless SLH-DSA fallback rather than risking one-time key reuse.
+  Backup snapshots (`BackupLogMeta`) may lag behind live streams, so their heads
+  are merged forward without firing false rollbacks while still catching
+  equivocation and anchoring live-stream rollback checks; peer backup metadata
+  is filtered to the open wallet's ID.
+- **Restore safety.** After restoring a wallet backup carrying `stateLog`,
+  `CloudApp.restore` binds the account and polls the live remote state log. If
+  polling fails or leaves peer entries unread while active SHRINCS keys exist,
+  those keys are marked compromised so a static backup cannot reuse post-backup
+  counters.
+- **Checkpoints.** `createCheckpoint` appends a `StateLogCheckpoint` entry
+  carrying `(compactedThroughSeq, compactedThroughHash)`, all known device heads,
+  wallet/account/signer floors and every SHRINCS counter, exhaustion and
+  compromise flag, allowing local history to be pruned without losing
+  monotonicity or rollback detection.
+
 ## Apple setup
 
 The app entitlement names `iCloud.com.btcswift.app`. Associate that container
@@ -190,10 +258,13 @@ with the `com.btcswift.app` App ID and refresh signing profiles through automati
 signing. Provisioning and production schema deployment are Apple account
 operations; an unsigned build does not establish their completion.
 
-[schema.ckdb](schema.ckdb) is authored schema source. Import it into development,
+[schema.ckdb](schema.ckdb) is authored schema source and defines both
+`WalletBackup` and `WalletStateLogEntry`. Import it into development,
 then deploy through [CloudKit Console](https://icloud.developer.apple.com/).
-Listing records requires the `___recordID` query index, network query index and
-save-date sort index. The app uses the private database; do not grant public
+Listing backup records requires the `___recordID` query index, `network` query
+index and `savedAt` sort index; the stateful log additionally requires query
+indexes on `walletID`, `deviceID`, `seq`, `prevHash` and `entryHash` and a sort
+index on `seq`. The app uses the private database; do not grant public
 database access.
 
 With an authorized management token stored securely in the local Keychain:
@@ -216,9 +287,15 @@ a line of CI's `lean` job) is the Swift app's CloudWalletBackupTests,
 CloudAppStateTests, CloudBackupTests and AutomaticCloudBackupTests in Lean. It
 checks encrypted round trips, updates that keep the phrase box, tampering, wrong
 keys, bounded decoding and the upgrade from version 1, and it reads backups the
-Swift app wrote (`Lean/Vectors/cloud-backup.json`). The controller's tests use
-in-memory cloud and key stores. See the [testing guide](../docs/testing.md) for
-commands and CI evidence.
+Swift app wrote (`Lean/Vectors/cloud-backup.json`). `cloud-state-log-test`
+([LeanApp/CloudStateLogTest.lean](../LeanApp/CloudStateLogTest.lean), also in
+CI's `lean` job) checks single- and multi-device hash chains, AAD tamper
+rejection, SHRINCS store-then-sign counter advance and stateless fallback,
+commit failures, crash-before-sign, corrupt-file fail-closed handling, replay
+idempotence, rollback/truncation/equivocation detection, checkpoint compaction,
+v1/v2 backup compatibility, online/offline restore safety and shell wire
+encoding. The controllers' tests use in-memory cloud and key stores. See the
+[testing guide](../docs/testing.md) for commands and CI evidence.
 
 Actual CloudKit transport, provisioning, account behavior and wrapping-key
 synchronization require physical-device validation. End-to-end two-device

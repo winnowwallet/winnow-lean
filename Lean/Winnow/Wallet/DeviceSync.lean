@@ -1,5 +1,6 @@
 import Winnow.Wallet.MultisigAccount
 import Winnow.Wallet.SignerRecord
+import Winnow.Wallet.CloudStateLog
 
 /-! # Accounts and signers that follow a person between devices: the rules
 
@@ -492,5 +493,120 @@ def decideSigners (here : Array LocalSigner) (known : Array SignerMeta) (replica
     if let some s := r.sync then
       for m in s.signers do keys := add keys m.key
   return keys.map fun key => decideSigner key (here.find? (·.key == key)) (known.find? (·.key == key)) replicas
+
+/-! ## Integration with the append-only iCloud stateful log (`CloudStateLog`) -/
+
+def Stamp.toLogStamp (s : Stamp) : CloudStateLog.LogStamp :=
+  { time := s.time, originator := s.device }
+
+def Stamp.ofLogStamp (s : CloudStateLog.LogStamp) : Stamp :=
+  { time := s.time, device := s.originator }
+
+/-- Convert materialized state-log account stamps into `DeviceSync.AccountMeta`. -/
+def accountMetaOfLogState (a : CloudStateLog.AccountLogState) : AccountMeta :=
+  { id := a.id
+    added := Stamp.ofLogStamp a.added
+    removed := Stamp.ofLogStamp a.removed
+    name := Stamp.ofLogStamp a.nameStamp
+    ledger := Stamp.ofLogStamp a.ledgerStamp
+    draft := Stamp.ofLogStamp a.draftStamp }
+
+/-- Convert materialized state-log signer stamps into `DeviceSync.SignerMeta`. -/
+def signerMetaOfLogState (s : CloudStateLog.SignerLogState) : SignerMeta :=
+  { key := s.signerKey
+    added := Stamp.ofLogStamp s.added
+    removed := Stamp.ofLogStamp s.removed
+    name := Stamp.ofLogStamp s.nameStamp }
+
+/-- Project a verified `CloudStateLog.StateLogProjection` into a `DeviceSync.Replica` so
+    multisig accounts, signers, stamps, and profile names flow cleanly into `decideAccounts`
+    and `decideSigners`. -/
+def Replica.ofStateLog (id : String) (walletID : Option String) (originator : Nat)
+    (proj : CloudStateLog.StateLogProjection) : Replica :=
+  let accounts : Array MultisigAccountRecord :=
+    (proj.accounts.filterMap fun a =>
+      if a.isRemoved then none else a.materializedRecord).toArray
+  let signers : Array (String × SignerRecord) :=
+    (proj.signers.filterMap fun s =>
+      if s.isRemoved then none else s.materializedRecord.map (s.signerKey, ·)).toArray
+  let accountMetas : Array AccountMeta := (proj.accounts.map accountMetaOfLogState).toArray
+  let signerMetas : Array SignerMeta := (proj.signers.map signerMetaOfLogState).toArray
+  let (height, anchor) := proj.accounts.foldl (fun (bestH, bestA) a =>
+    if a.height > bestH then (a.height, a.anchor) else (bestH, bestA)) (0, none)
+  let profileName := proj.profileName.map fun n => (n, proj.profileNameStamp.time)
+  { id
+    height
+    anchor
+    walletID
+    profileName
+    accounts
+    signers
+    sync := some { device := originator, accounts := accountMetas, signers := signerMetas } }
+
+/-- Outcome of reconciling peer state-log streams and backup head metadata with existing
+    snapshot-based `DeviceSync` replicas. -/
+structure StateLogReconcileResult where
+  /-- Updated merged projection carrying all SHRINCS floors, device heads, and integrity alerts. -/
+  projection : CloudStateLog.StateLogProjection
+  /-- Any rollback, equivocation/fork, truncation, or broken-chain alerts detected in this pass. -/
+  alerts : List CloudStateLog.IntegrityAlert := []
+  /-- Combined replicas (existing backup snapshots + verified state-log projections) for `decideAccounts`/`decideSigners`. -/
+  replicas : Array Replica := #[]
+  deriving Inhabited
+
+/-- Verify peer state-log chains and backup head metadata against `localProj`, merge all verified
+    state-log projections monotonically, fail safe on rollback/equivocation (marking SHRINCS keys
+    compromised), and emit combined `Replica`s for `decideAccounts` / `decideSigners`. -/
+def reconcileWithStateLog (network walletID : String)
+    (localProj : CloudStateLog.StateLogProjection)
+    (peerStreams : Array (String × List CloudStateLog.StateLogEntry))
+    (backupMetas : Array CloudStateLog.BackupLogMeta := #[])
+    (existingReplicas : Array Replica := #[]) : StateLogReconcileResult := Id.run do
+  let mut proj := localProj
+  let mut alerts : List CloudStateLog.IntegrityAlert := []
+  let addAlert (p : CloudStateLog.StateLogProjection) (als : List CloudStateLog.IntegrityAlert)
+      (al : CloudStateLog.IntegrityAlert) :
+      CloudStateLog.StateLogProjection × List CloudStateLog.IntegrityAlert :=
+    (p.applyIntegrityAlert al, if als.contains al then als else als ++ [al])
+  -- 1. Verify and replay each peer device's append-only log stream (replaying only unseen entries)
+  let mut logReplicas : Array Replica := #[]
+  for (peerDeviceID, entries) in peerStreams do
+    let (nextProj, alert?) := proj.replayVerifiedChain network walletID peerDeviceID entries
+    proj := nextProj
+    match alert? with
+    | some al =>
+      if !alerts.contains al then alerts := alerts ++ [al]
+    | none =>
+      -- Cross-check live stream against any backup-carried head for this device: catches a live
+      -- CloudKit rollback behind a newer backup snapshot or equivocation at the backup's head seq
+      for logMeta in backupMetas do
+        if logMeta.deviceID == peerDeviceID then
+          if let some lastEntry := entries.reverse.head? then
+            if let some al := CloudStateLog.checkHeadAgainstObserved logMeta.head lastEntry.seq lastEntry.entryHash then
+              let (p', als') := addAlert proj alerts al
+              proj := p'; alerts := als'
+            if let some al := CloudStateLog.checkPrefixAgainstObserved logMeta.head entries then
+              let (p', als') := addAlert proj alerts al
+              proj := p'; alerts := als'
+      if !entries.isEmpty then
+        let streamProj := CloudStateLog.StateLogProjection.empty.replayEntries entries
+        let tag := peerDeviceID.foldl (fun acc c => (acc * 131 + c.toNat) % (2 ^ 50)) 0
+        logReplicas := logReplicas.push
+          (Replica.ofStateLog s!"log:{peerDeviceID}" (some walletID) tag streamProj)
+  -- 2. Merge backup-carried log heads (tolerating lagging snapshots while catching same-seq equivocation)
+  --    and absorb any carried checkpoints monotonically
+  for logMeta in backupMetas do
+    let (heads, headAlerts) := CloudStateLog.StateLogProjection.mergeHeads proj.knownHeads [logMeta.head]
+    proj := { proj with knownHeads := heads }
+    for al in headAlerts do
+      let (p', als') := addAlert proj alerts al
+      proj := p'; alerts := als'
+    if let some cp := logMeta.checkpoint then
+      let beforeCount := proj.alerts.length
+      proj := proj.applyEvent (.checkpoint cp)
+      if proj.alerts.length > beforeCount then
+        for al in proj.alerts do
+          if !alerts.contains al then alerts := alerts ++ [al]
+  return { projection := proj, alerts, replicas := existingReplicas ++ logReplicas }
 
 end Winnow.DeviceSync

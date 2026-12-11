@@ -847,11 +847,209 @@ private def deviceSync : Target := {
       | _ => throw (IO.userError "an account already here was taken or kept against a removal it could follow")
     return true }
 
+/-! ## BIP SHRINCS verification and the encrypted iCloud stateful log -/
+
+private def be16 (n : Nat) : ByteArray :=
+  ⟨#[(n >>> 8).toUInt8, n.toUInt8]⟩
+
+private def packShrincsCase (pk ctx msg sig : ByteArray) : ByteArray :=
+  pk ++ be16 ctx.size ++ be16 msg.size ++ ctx ++ msg ++ sig
+
+private def shrincsUxmss6Pk : ByteArray :=
+  ofHex! "759a6b5e090187b5ec68cd47e03b7339b001fdf281e15e0cdf8f43c54ebc8a9608aaad9493ab2c607c3c3addfa746b6b"
+
+private def shrincsUxmss6Sig0 : ByteArray :=
+  ofHex! ("fe55f078fbfd9e955c5694188410153bfc01001e1522d750744ebc8c5785ccadd4d1dd3f8e652960626968ad34515b10"
+    ++ "7b07f46c2b248267a44de762027bb66afb562008df41518ce105c7c1fbd6a49ef7527330bb6c85934a647927eda2d0ad"
+    ++ "1e322083f16a595e3eaa1a574e53959980763bac4b4f2b4583cbd9f8ec561e667075e82fd8966d0cf5f78bfc4fd034b9"
+    ++ "aee6643c290b68f6bdcb947382b79572a6d3986daba1b39099518c5b2486d0f00275f20bfba52cdf32c1cc6467f0441a"
+    ++ "11117f81439fded7113317d23c54bc67a1c73f22137253acfe3032d0a9478befe87d2cc4dbadb80803495d6793f32a0c"
+    ++ "d36e569a6a340ee73f053b02e2505dda4f483017bb6114af97e5e939a495ef845679e7c85e0cf83d3dca72d063840fd6"
+    ++ "ae7dd60455f842b78d2bb03c343734ab4842c0098c5abb1c14563db8765697cad0a46d3f3de400c523ed87320f68a021"
+    ++ "ac2967f06529c54845beb393a19405058c77bc8aafc6f78f287c84f4c6ac94c8831f687b1c7630ebbfdcb029839555a4"
+    ++ "52d9d4b572093b01fabfe7d5eef34e6f5c42ec2b424bb43fbb72df427854520cfbd350c530f0d8a38fc65147f2d99b94"
+    ++ "851506a18d945e2ce8b1f9ea88e7302a2b2d4a9a24282a53eb8b3138008b1d51dd882d8f7a8c55d4b20d2419cbad05f6"
+    ++ "54ed11dafda3a8de972d762eb76fa24c9bbce569fb57da18d5cca0a2d97fddc0eb802bff94661003592f16297d3464d0"
+    ++ "6b7c1e78a0f4ab34e092ef22c812fc21b94f5ba5")
+
+private def shrincsCtxPk : ByteArray :=
+  ofHex! "975d513c0dc3c194e69fcf58dddcdac8695961eb672d2c7587134e28b794576f623c563884941ddca463aaa3bca92370"
+
+private def shrincsCtxSig : ByteArray :=
+  ofHex! ("fd345327e77069762ed673d7a885444d7401002ab3865b582321b6c3efd5b60b2f422a4ca7b5e964baa83c86e3d03fcb"
+    ++ "397d9e8537caa6e13ef068b6219eb2b48cc255ac5427f3bacc445b97d52a99c5b29ad50b8fa37d01bd80424e04193f95"
+    ++ "3435713c31035846423cf7f04faebfe0807729e5da539a2a6d6e6764f223bf6b67a0141c92cc6f4c6c6cedac9e47123d"
+    ++ "dd06d20f9248a60b9074a43cd6e0028de08b6400b75d4d350790be55d3f532e813e9b6a67bd9328aeb7e6fa109c554c9"
+    ++ "79a799a2bd441f6161bdd060931359e283ed944383a8fdde01cfd181d10b00cce4eed50210dd8ce56761295f2d424b01"
+    ++ "e7c08520232cd5767bb969590dc4cb7d823ff012bfda4325b18457579c150ab71a4664cdcb46b4829af685b5705e467d"
+    ++ "688642a4799ebd73870170e980ca6d5e358f9081df91d5eda4a6642f383b41cfcacdf2e761b42961b319994e11efd2b7"
+    ++ "9b245ef3ce33bc90a32001162efae5180e376bc1c7bc9fe4485a57bd1ffa0d2fa3e9fd0386dde5b942faa67e84c6f784"
+    ++ "ee5ba8c11cb2a0f745b1904148e7b5ee7667d7c110b736890e58ebe988e02b1422fdafaea203db0b6f061e0947c8f96d"
+    ++ "0ca85d4100b1b1a6200e30bb10aa5aa38a37a355c4812a4f86504def9c74393f68bc14114798e0d4015681390e324fb4"
+    ++ "2a316ae8fce5ff0959526f9e1302f62ffd1e3ae8304a3c6b498e5957f743fcf8950cebf5ef607d48f69207a091ef8f72"
+    ++ "0fef30a5def7a622e4a0faf74569a06d88e2338519ef08c48894dcd742db3c2b19fc3f94")
+
+private def shrincsVerify : Target := {
+  name := "shrincs-verify"
+  seeds := #[
+    .empty,
+    packShrincsCase shrincsUxmss6Pk .empty (utf8 "hello") shrincsUxmss6Sig0,
+    packShrincsCase shrincsCtxPk (utf8 "bitcoin-tx") (utf8 "spend-utxo") shrincsCtxSig,
+    packShrincsCase shrincsUxmss6Pk .empty (utf8 "hello") (⟨#[Winnow.Shrincs.FXMSS_HEIGHT_U8]⟩ ++ zeros Winnow.Shrincs.SPHX_SIGNATURE_SIZE),
+    packShrincsCase shrincsUxmss6Pk (zeros 256) (utf8 "hello") shrincsUxmss6Sig0]
+  check := fun rng data => do
+    if data.size < 52 then
+      require (!Winnow.Shrincs.verify data (data.extract 1 data.size) data data) "SHRINCS verified a short malformed input"
+      return false
+    let pubkey := data.extract 0 48
+    let ctxLen := (data[48]!.toNat <<< 8) ||| data[49]!.toNat
+    let msgLen := (data[50]!.toNat <<< 8) ||| data[51]!.toNat
+    let ctxEnd := min data.size (52 + ctxLen)
+    let ctx := data.extract 52 ctxEnd
+    let msgEnd := min data.size (ctxEnd + msgLen)
+    let msg := data.extract ctxEnd msgEnd
+    let sig := data.extract msgEnd data.size
+    let evaluated : Bool :=
+      if pubkey.size == Winnow.Shrincs.SHRINCS_PUBKEY_SIZE && ctx.size ≤ Winnow.Shrincs.SHRINCS_MAX_CTX_SIZE && !sig.isEmpty then
+        let ind := sig[0]!
+        if ind == Winnow.Shrincs.FXMSS_HEIGHT_U8 then
+          sig.size == Winnow.Shrincs.SHRINCS_SL_SIGNATURE_SIZE
+        else
+          let leafDepth := Winnow.Shrincs.FXMSS_HEIGHT - ind.toNat
+          let leafIdxSize := Winnow.Shrincs.ceildiv (min leafDepth Winnow.Shrincs.FXMSS_INDEX_BITS) 8
+          let leafIdxNat := Winnow.Shrincs.fromBytesBE (sig.extract 17 (17 + leafIdxSize))
+          let expectedLen := 1 + 16 + leafIdxSize + 2 + Winnow.Shrincs.WOTS_C_CHAINS_SIZE + leafDepth * 16
+          sig.size == expectedLen && (leafDepth ≥ Winnow.Shrincs.FXMSS_INDEX_BITS || leafIdxNat < (1 <<< leafDepth))
+      else
+        false
+    if Winnow.Shrincs.verify msg sig ctx pubkey then
+      require evaluated "SHRINCS verified an input outside structural bounds"
+      let wrongCtx := if ctx.size < Winnow.Shrincs.SHRINCS_MAX_CTX_SIZE then ctx.push 0x42 else ctx.extract 0 254
+      require (!Winnow.Shrincs.verify msg sig wrongCtx pubkey) "SHRINCS verified under a different context"
+      let pkBit ← index rng (48 * 8)
+      let badPk := pubkey.set! (pkBit / 8) (pubkey[pkBit / 8]! ^^^ (1 <<< (pkBit % 8)).toUInt8)
+      require (!Winnow.Shrincs.verify msg sig ctx badPk) "SHRINCS verified with a flipped pubkey bit"
+      let sigBit ← index rng (sig.size * 8)
+      let badSig := sig.set! (sigBit / 8) (sig[sigBit / 8]! ^^^ (1 <<< (sigBit % 8)).toUInt8)
+      require (!Winnow.Shrincs.verify msg badSig ctx pubkey) "SHRINCS verified with a flipped signature bit"
+      return true
+    else
+      return evaluated }
+
+private def fuzzLogKey : ByteArray := sha256 (utf8 "winnow fuzz cloud state log key")
+private def fuzzLogNonce : ByteArray := (sha256 (utf8 "winnow fuzz cloud state log nonce")).extract 0 12
+
+private def cloudStateLogSeeds : Array ByteArray :=
+  let e0 := CloudStateLog.mkGenesisEntry "mainnet" "wallet-fuzz" "device-a" 1_700_000_000_000
+    (.shrincsKeyRegister shrincsUxmss6Pk (ofHex! "0006") "primary")
+  let e1 := (CloudStateLog.mkNextEntry e0 1_700_000_001_000
+    (.shrincsReserveCounter shrincsUxmss6Pk 0 1 false)).getD e0
+  let e2 := (CloudStateLog.mkNextEntry e1 1_700_000_002_000
+    (.shrincsMarkExhausted shrincsUxmss6Pk "manual")).getD e1
+  let proj := CloudStateLog.StateLogProjection.empty.replayEntries [e0, e1]
+  let cp := proj.makeCheckpoint e1.seq e1.entryHash
+  let logMeta : CloudStateLog.BackupLogMeta :=
+    { deviceID := "device-a", headSeq := e1.seq, headHash := e1.entryHash, checkpoint := some cp }
+  let enc (e : CloudStateLog.StateLogEntry) : ByteArray := (CloudStateLog.encodeEntry e).toOption.getD .empty
+  let sealEnc (e : CloudStateLog.StateLogEntry) : ByteArray :=
+    ((CloudStateLog.sealEntryWithNonce fuzzLogKey fuzzLogNonce e).bind CloudStateLog.encodeSealedEntry).toOption.getD .empty
+  #[.empty,
+    utf8 ("".pushn '[' 16000),
+    enc e0, enc e1, enc e2,
+    sealEnc e0, sealEnc e1,
+    utf8 (SwiftJSON.write e0.event.toJV),
+    utf8 (SwiftJSON.write e1.event.toJV),
+    utf8 (SwiftJSON.write (CloudStateLog.StateLogEvent.checkpoint cp).toJV),
+    utf8 (SwiftJSON.write proj.toJV),
+    utf8 (SwiftJSON.write logMeta.toJV)]
+
+private def cloudStateLog : Target := {
+  name := "cloud-state-log"
+  seeds := cloudStateLogSeeds
+  tokens := jsonTokens ++ #["\"version\"", "\"network\"", "\"mainnet\"", "\"signet\"", "\"regtest\"",
+    "\"walletID\"", "\"deviceID\"", "\"recordName\"", "\"seq\"", "\"prevHash\"", "\"entryHash\"",
+    "\"timestampMs\"", "\"event\"", "\"ciphertext\"", "\"kind\"", "\"shrincsKeyRegister\"",
+    "\"shrincsReserveCounter\"", "\"shrincsMarkExhausted\"", "\"walletAddressAdvance\"",
+    "\"profileRename\"", "\"checkpoint\"", "\"pubkey\"", "\"sfStructure\"", "\"reservedCounter\"",
+    "\"nextCounter\"", "\"exhaustedAfter\"", "\"exhausted\"", "\"compromised\"", "\"shrincsKeys\"",
+    "\"knownHeads\"", "\"headSeq\"", "\"headHash\""].map String.toUTF8
+  check := fun _ data => do
+    let mut took := false
+    if let .ok entry := CloudStateLog.decodeEntry data then
+      took := true
+      require (entry.version == CloudStateLog.currentVersion) "state log entry with wrong version"
+      require (entry.prevHash.size == 32 && entry.entryHash.size == 32) "state log entry with wrong hash length"
+      require (entry.seq != 0 || entry.prevHash == CloudStateLog.zeroHash) "genesis state log entry with non-zero prevHash"
+      require (CloudStateLog.recomputeEntryHash entry == entry.entryHash) "state log entry hash mismatch"
+      let .ok bytes := CloudStateLog.encodeEntry entry
+        | throw (IO.userError "decoded state log entry failed to re-encode")
+      let .ok again := CloudStateLog.decodeEntry bytes
+        | throw (IO.userError "re-encoded state log entry failed to decode")
+      require (again == entry) "state log entry canonical round trip changed it"
+      let .ok sealed := CloudStateLog.sealEntryWithNonce fuzzLogKey fuzzLogNonce entry
+        | throw (IO.userError "decoded state log entry failed to seal")
+      let .ok opened := CloudStateLog.openEntry fuzzLogKey sealed
+        | throw (IO.userError "sealed state log entry failed to open")
+      require (opened == entry) "sealed state log entry round trip changed it"
+      require (!(CloudStateLog.openEntry fuzzLogKey { sealed with seq := sealed.seq + 1 }).isOk)
+        "openEntry accepted tampered AAD seq"
+    if let .ok sealed := CloudStateLog.decodeSealedEntry data then
+      took := true
+      require (sealed.version == CloudStateLog.currentVersion) "sealed log entry with wrong version"
+      require (sealed.prevHash.size == 32 && sealed.entryHash.size == 32) "sealed log entry with wrong hash length"
+      require (sealed.seq != 0 || sealed.prevHash == CloudStateLog.zeroHash) "genesis sealed log entry with non-zero prevHash"
+      require (sealed.ciphertext.size ≤ CloudStateLog.maximumEntryBytes) "sealed log entry exceeds size bound"
+      let .ok bytes := CloudStateLog.encodeSealedEntry sealed
+        | throw (IO.userError "decoded sealed log entry failed to re-encode")
+      let .ok again := CloudStateLog.decodeSealedEntry bytes
+        | throw (IO.userError "re-encoded sealed log entry failed to decode")
+      require (again == sealed) "sealed log entry canonical round trip changed it"
+      if let .ok opened := CloudStateLog.openEntry fuzzLogKey sealed then
+        require (opened.seq == sealed.seq && opened.prevHash == sealed.prevHash && opened.entryHash == sealed.entryHash
+            && opened.walletID == sealed.walletID && opened.deviceID == sealed.deviceID)
+          "opened entry disagreed with sealed envelope header"
+        let badPrev := { sealed with prevHash := sealed.prevHash.set! 0 (sealed.prevHash[0]! ^^^ 1) }
+        require (!(CloudStateLog.openEntry fuzzLogKey badPrev).isOk) "openEntry accepted tampered AAD prevHash"
+    let text := lossy data
+    if let .ok ev := SwiftJSON.decodeText text CloudStateLog.StateLogEvent.ofJV then
+      took := true
+      let .ok again := SwiftJSON.decodeText (SwiftJSON.write ev.toJV) CloudStateLog.StateLogEvent.ofJV
+        | throw (IO.userError "state log event canonical form did not parse")
+      require (again == ev) "state log event canonical round trip changed it"
+      let entry := CloudStateLog.mkGenesisEntry "mainnet" "wallet-fuzz" "device-a" 1000 ev
+      if let .ok enc := CloudStateLog.encodeEntry entry then
+        let .ok dec := CloudStateLog.decodeEntry enc
+          | throw (IO.userError "constructed genesis entry failed decodeEntry")
+        require (dec == entry) "constructed genesis entry round trip changed it"
+        let (proj, _) := CloudStateLog.StateLogProjection.empty.replayVerifiedChain "mainnet" "wallet-fuzz" "device-a" [dec]
+        require (proj.headOf "device-a" == some dec.head || !proj.alerts.isEmpty) "verified replay neither advanced head nor recorded alert"
+    if let .ok proj := SwiftJSON.decodeText text CloudStateLog.StateLogProjection.ofJV then
+      took := true
+      require (proj.shrincsKeys.length ≤ CloudStateLog.maximumShrincsKeys) "projection exceeded SHRINCS key bound"
+      require (proj.knownHeads.length ≤ CloudStateLog.maximumKnownHeads) "projection exceeded knownHeads bound"
+      let .ok again := SwiftJSON.decodeText (SwiftJSON.write proj.toJV) CloudStateLog.StateLogProjection.ofJV
+        | throw (IO.userError "projection canonical form did not parse")
+      require (again == proj) "projection canonical round trip changed it"
+      let merged := CloudStateLog.StateLogProjection.merge proj proj
+      for k in proj.shrincsKeys do
+        match merged.shrincsKey? k.pubkey with
+        | none => throw (IO.userError "projection self-merge dropped a SHRINCS key")
+        | some mk =>
+          require (mk.nextCounter ≥ k.nextCounter && (!k.exhausted || mk.exhausted) && (!k.compromised || mk.compromised))
+            "projection self-merge lowered counter or cleared exhaustion"
+    if let .ok logMeta := SwiftJSON.decodeText text CloudStateLog.BackupLogMeta.ofJV then
+      took := true
+      let .ok again := SwiftJSON.decodeText (SwiftJSON.write logMeta.toJV) CloudStateLog.BackupLogMeta.ofJV
+        | throw (IO.userError "backup log meta canonical form did not parse")
+      require (again == logMeta) "backup log meta canonical round trip changed it"
+    return took }
+
 private def targets : Array Target :=
   #[psbt, descriptor, transaction, block, messages, framing, filter, address, importBundle, census, dnsJSON,
     fundingSources, controlBlock, personPaste, silentPaymentAddress, addressProgram, silentPaymentKeys,
     persistedPeers, rangeScan, broadcastStore, walletState, ledgerFrames, ledgerCommands,
-    ecdsaDer, ecdsaVerify, ecdsaSign, schnorrSign, constantTimeArithmetic, segwitDescriptor, segwitSpend, deviceSync]
+    ecdsaDer, ecdsaVerify, ecdsaSign, schnorrSign, constantTimeArithmetic, segwitDescriptor, segwitSpend, deviceSync,
+    shrincsVerify, cloudStateLog]
 
 /-- `winnowwallet/winnow-stitch`'s way in: the check of the target called `name` on `data` (`TestKit.Fuzz.foreign`). -/
 @[export winnow_fuzz_check]

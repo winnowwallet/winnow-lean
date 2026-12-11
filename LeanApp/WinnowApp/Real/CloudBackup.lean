@@ -68,12 +68,35 @@ def CloudM.toIO {α} (x : CloudM α) : IO α := do
   | .ok a => pure a
   | .error e => throw (IO.userError e.description)
 
+def cloudStateLogRecordType : String := "WalletStateLogEntry"
+
+/-- Summary metadata returned when listing `WalletStateLogEntry` records from CloudKit. -/
+structure CloudStateLogSummary where
+  recordName : String
+  network : String
+  walletID : String
+  deviceID : String
+  seq : UInt64
+  prevHash : ByteArray
+  entryHash : ByteArray
+  savedAt : Float
+  deriving Inhabited, BEq
+
+/-- Append-only CloudKit record store for encrypted `WalletStateLogEntry` records. -/
+structure CloudStateLogStore where
+  account : CloudM String
+  list : (network walletID : String) → CloudM (Array CloudStateLogSummary)
+  append : Winnow.CloudStateLog.SealedLogEntry → (account : String) → CloudM Unit
+  load : (recordName account : String) → CloudM Winnow.CloudStateLog.SealedLogEntry
+
 /-- `ICloudBackupStoring`. -/
 structure CloudBackupStore where
   account : CloudM String
   list : (network : String) → CloudM (Array CloudBackupSummary)
   save : CloudWalletBackup → (account : String) → CloudM Unit
   load : (id account : String) → CloudM CloudWalletBackup
+  /-- Optional paired append-only state-log store (`WalletStateLogEntry` records) on the same iCloud backend. -/
+  stateLog : Option CloudStateLogStore := none
 
 /-- `ICloudBackupKeyStoring`: a random 256-bit wrapping key per backup id. -/
 structure CloudBackupKeys where
@@ -266,7 +289,7 @@ def prepare (c : CloudBackupController) (contents : CloudBackupContents) (wallet
   if s.busy || s.configuredWalletID != some walletID then CloudM.throwIssue .backupFailed
   let id ← UUIDText.random
   let key ← c.keys.create id
-  let backup ← CloudM.liftWM (CloudWalletBackup.create contents.bundle key contents.appState (some id))
+  let backup ← CloudM.liftWM (CloudWalletBackup.create contents.bundle key contents.appState (some id) (stateLog := contents.stateLog))
   let saved : CloudConfiguration := { walletID, account, backup, digest := contents.digest, pendingUpload := some true }
   persist saved path
   c.modify fun s => { s with configuration := some saved, issue := none }
@@ -286,7 +309,7 @@ def updateWith (c : CloudBackupController) (token : Nat) (export_ : CloudM Cloud
   c.modify fun s => { s with busy := true }
   try
     let key ← c.keys.load saved.backup.id
-    let backup ← CloudM.liftWM (saved.backup.updating contents.bundle key contents.appState)
+    let backup ← CloudM.liftWM (saved.backup.updating contents.bundle key contents.appState (stateLog := contents.stateLog))
     let mut saved := saved
     if saved.account.isNone then
       saved := { saved with account := some (← c.store.account) }
@@ -372,7 +395,8 @@ def restoreContents (c : CloudBackupController) (id : String) : CloudM Restorati
   let key ← c.keys.load id
   let bundle ← CloudM.liftWM (backup.restoredBundle key)
   let appState ← CloudM.liftWM (backup.restoredAppState key)
-  return { contents := { bundle, appState }, account }
+  let stateLog ← CloudM.liftWM (backup.restoredStateLog key)
+  return { contents := { bundle, appState, stateLog }, account }
 
 def restore (c : CloudBackupController) (id : String) : CloudM ImportBundle := do
   return (← c.restoreContents id).contents.bundle
@@ -428,6 +452,91 @@ def cloudClientError (e : Client.Error) : CloudError :=
   else if e.kind == .malformed || e.name == "tooLarge" then .issue .unreadableBackup
   else if cloudTransientErrors.contains e.name then .issue .offline
   else .issue .backupFailed
+
+open LeanNative.Native in
+/-- Private-database CloudKit store for `WalletStateLogEntry` records over `Client.CloudKit`. -/
+def shellCloudStateLogStore (ask : Ask) : CloudStateLogStore :=
+  let container := some cloudContainer
+  let call {α} (r : Client.Request α) : CloudM (Client.Result α) := CloudM.io (callAsk ask r)
+  let account : CloudM String := do
+    match ← call (Client.CloudKit.account container) with
+    | .error e => throw (cloudClientError e)
+    | .ok { status := .available, user := some user } => pure user
+    | .ok { status := .noAccount, .. } | .ok { status := .restricted, .. } => CloudM.throwIssue .signedOut
+    | .ok _ => CloudM.throwIssue .offline
+  { account
+    list := fun network walletID => do
+      discard account
+      let query : Client.CloudKit.Query :=
+        { type := cloudStateLogRecordType
+          equals := [("network", .str network), ("walletID", .str walletID)]
+          sortBy := some "seq"
+          ascending := true
+          keys := some ["network", "walletID", "deviceID", "seq", "prevHash", "entryHash", "savedAt"]
+          limit := some 500
+          container := container }
+      let q ← call (Client.CloudKit.query query)
+      let records ← match q with
+        | .ok r => pure r.records
+        | .error e => throw (cloudClientError e)
+      let found := records.filterMap fun record => do
+        let net ← match record.field? "network" with | some (.str s) => some s | _ => none
+        let wid ← match record.field? "walletID" with | some (.str s) => some s | _ => none
+        guard (net == network && wid == walletID)
+        let did ← match record.field? "deviceID" with | some (.str s) => some s | _ => none
+        let seq ← match record.field? "seq" with
+          | some (.num n) =>
+            if n.exponent == 0 && n.mantissa ≥ 0 && n.mantissa.toNat < UInt64.size then
+              some n.mantissa.toNat.toUInt64
+            else none
+          | some (.str s) => (s.toNat?.filter (· < UInt64.size)).map Nat.toUInt64
+          | _ => none
+        let prevHex ← match record.field? "prevHash" with | some (.str s) => some s | _ => none
+        let entryHex ← match record.field? "entryHash" with | some (.str s) => some s | _ => none
+        let prevHash ← (ofHex? prevHex).filter (·.size == 32)
+        let entryHash ← (ofHex? entryHex).filter (·.size == 32)
+        let savedAt := match record.field? "savedAt" with | some (.date d) => d - 978_307_200 | _ => 0
+        return ({ recordName := record.name, network := net, walletID := wid, deviceID := did,
+                  seq, prevHash, entryHash, savedAt } : CloudStateLogSummary)
+      return found.qsort fun a b => if a.deviceID == b.deviceID then a.seq < b.seq else a.deviceID < b.deviceID
+    append := fun entry expected => do
+      unless (← account) == expected do CloudM.throwIssue .accountChanged
+      let data ← match Winnow.CloudStateLog.encodeSealedEntry entry with
+        | .ok b => pure b
+        | .error e => throw (.failed e.describe)
+      let savedDate : Float := entry.timestampMs.toNat.toFloat / 1000.0
+      let record : Client.CloudKit.Save :=
+        { type := cloudStateLogRecordType
+          name := entry.recordName
+          fields := [
+            ("network", .str entry.network),
+            ("walletID", .str entry.walletID),
+            ("deviceID", .str entry.deviceID),
+            ("seq", .num (Lean.JsonNumber.fromInt (Int.ofNat entry.seq.toNat))),
+            ("prevHash", .str (hex entry.prevHash)),
+            ("entryHash", .str (hex entry.entryHash)),
+            ("savedAt", .date savedDate)
+          ]
+          asset := some data
+          assetField := some "payload"
+          container := container }
+      match ← call (Client.CloudKit.save record) with
+      | .ok _ => pure ()
+      | .error e => throw (cloudClientError e)
+      unless (← account) == expected do CloudM.throwIssue .accountChanged
+    load := fun recordName expected => do
+      unless (← account) == expected do CloudM.throwIssue .accountChanged
+      let loaded ← call (Client.CloudKit.load recordName (maxBytes := some Winnow.CloudStateLog.maximumEntryBytes)
+        (assetField := some "payload") (container := container))
+      let data ← match loaded with
+        | .ok (_, some data) => pure data
+        | .ok (_, none) => CloudM.throwIssue .unreadableBackup
+        | .error e => throw (cloudClientError e)
+      let entry ← match Winnow.CloudStateLog.decodeSealedEntry data with
+        | .ok e => pure e
+        | .error _ => CloudM.throwIssue .unreadableBackup
+      unless entry.recordName == recordName && (← account) == expected do CloudM.throwIssue .accountChanged
+      return entry }
 
 open LeanNative.Native in
 /-- One record per device's backup, in the private database; never the public one. Through
@@ -493,7 +602,8 @@ def shellCloudStore (ask : Ask) : CloudBackupStore :=
         | .ok b => pure b
         | .error _ => CloudM.throwIssue .unreadableBackup
       unless backup.id == id && (← account) == expected do CloudM.throwIssue .accountChanged
-      return backup }
+      return backup
+    stateLog := some (shellCloudStateLogStore ask) }
 
 open LeanNative.Native in
 /-- The wrapping keys: a synchronizable iCloud Keychain item per backup id (raw 32 bytes), kept apart from
@@ -520,6 +630,50 @@ a key beside its ciphertext protects nothing. -/
 
 def directoryCloudAccount : String := "test-mode-account"
 
+def directoryCloudStateLogStore (dir : System.FilePath) : CloudStateLogStore :=
+  let logDir := dir / "statelog"
+  let path (recordName : String) : System.FilePath := logDir / s!"{recordName}.logentry"
+  let read (file : System.FilePath) : IO (Option Winnow.CloudStateLog.SealedLogEntry) := do
+    try
+      let data ← IO.FS.readBinFile file
+      return (Winnow.CloudStateLog.decodeSealedEntry data).toOption
+    catch _ => return none
+  { account := pure directoryCloudAccount
+    list := fun network walletID => do
+      let mut found : Array CloudStateLogSummary := #[]
+      for entry in ← (try logDir.readDir catch _ => pure #[]) do
+        unless entry.fileName.endsWith ".logentry" do continue
+        let some e ← read entry.path | continue
+        if e.network == network && e.walletID == walletID then
+          found := found.push {
+            recordName := e.recordName
+            network := e.network
+            walletID := e.walletID
+            deviceID := e.deviceID
+            seq := e.seq
+            prevHash := e.prevHash
+            entryHash := e.entryHash
+            savedAt := e.timestampMs.toNat.toFloat / 1000.0 - 978_307_200.0
+          }
+      return found.qsort fun a b => if a.deviceID == b.deviceID then a.seq < b.seq else a.deviceID < b.deviceID
+    append := fun entry _ => do
+      IO.FS.createDirAll logDir
+      let dst := path entry.recordName
+      if ← dst.pathExists then
+        match ← read dst with
+        | some existing =>
+          if existing == entry then return
+          else CloudM.throwIssue .backupFailed
+        | none => CloudM.throwIssue .backupFailed
+      let bytes ← match Winnow.CloudStateLog.encodeSealedEntry entry with
+        | .ok b => pure b
+        | .error e => throw (.failed e.describe)
+      Winnow.IO.writeAtomic dst bytes
+    load := fun recordName _ => do
+      match ← read (path recordName) with
+      | some e => pure e
+      | none => CloudM.throwIssue .unreadableBackup }
+
 def directoryCloudStore (dir : System.FilePath) : CloudBackupStore :=
   let path (id : String) : System.FilePath := dir / s!"{id}.backup"
   let read (file : System.FilePath) : IO (Option CloudWalletBackup) := do
@@ -541,7 +695,8 @@ def directoryCloudStore (dir : System.FilePath) : CloudBackupStore :=
     load := fun id _ => do
       match ← read (path id) with
       | some b => pure b
-      | none => CloudM.throwIssue .unreadableBackup }
+      | none => CloudM.throwIssue .unreadableBackup
+    stateLog := some (directoryCloudStateLogStore dir) }
 
 def directoryCloudKeys (dir : System.FilePath) : CloudBackupKeys :=
   let path (id : String) : System.FilePath := dir / s!"{id}.key"
@@ -556,6 +711,97 @@ def directoryCloudKeys (dir : System.FilePath) : CloudBackupKeys :=
       Winnow.IO.writeAtomic (path id) key
       return key }
 
+/-- In-memory append-only state-log store with adversarial fault-injection hooks for tests. -/
+structure MemoryStateLogStore where
+  records : IO.Ref (Array Winnow.CloudStateLog.SealedLogEntry)
+  failingAppend : IO.Ref Bool
+  failingLoad : IO.Ref Bool
+  accountName : IO.Ref String
+  accountUnavailable : IO.Ref Bool
+  appendAttempts : IO.Ref Nat
+  appends : IO.Ref Nat
+
+namespace MemoryStateLogStore
+
+def new (account : String := "first-account") : IO MemoryStateLogStore := do
+  return {
+    records := ← IO.mkRef #[]
+    failingAppend := ← IO.mkRef false
+    failingLoad := ← IO.mkRef false
+    accountName := ← IO.mkRef account
+    accountUnavailable := ← IO.mkRef false
+    appendAttempts := ← IO.mkRef 0
+    appends := ← IO.mkRef 0
+  }
+
+def store (m : MemoryStateLogStore) : CloudStateLogStore where
+  account := do
+    if ← m.accountUnavailable.get then CloudM.throwIssue .signedOut
+    m.accountName.get
+  list := fun network walletID => do
+    if ← m.accountUnavailable.get then CloudM.throwIssue .signedOut
+    let rs := (← m.records.get).filter fun e => e.network == network && e.walletID == walletID
+    let summaries := rs.map fun e =>
+      ({ recordName := e.recordName
+         network := e.network
+         walletID := e.walletID
+         deviceID := e.deviceID
+         seq := e.seq
+         prevHash := e.prevHash
+         entryHash := e.entryHash
+         savedAt := Float.ofNat e.timestampMs.toNat / 1000.0 - 978_307_200.0 } : CloudStateLogSummary)
+    return summaries.qsort fun a b => if a.deviceID == b.deviceID then a.seq < b.seq else a.deviceID < b.deviceID
+  append := fun entry expected => do
+    m.appendAttempts.modify (· + 1)
+    if ← m.accountUnavailable.get then CloudM.throwIssue .signedOut
+    unless expected == (← m.accountName.get) do CloudM.throwIssue .accountChanged
+    if ← m.failingAppend.get then CloudM.throwIssue .offline
+    let existing ← m.records.get
+    match existing.find? (·.recordName == entry.recordName) with
+    | some prev =>
+      if prev == entry then return
+      else CloudM.throwIssue .backupFailed
+    | none =>
+      m.records.modify (·.push entry)
+      m.appends.modify (· + 1)
+  load := fun recordName expected => do
+    if ← m.accountUnavailable.get then CloudM.throwIssue .signedOut
+    unless expected == (← m.accountName.get) do CloudM.throwIssue .accountChanged
+    if ← m.failingLoad.get then CloudM.throwIssue .offline
+    match (← m.records.get).find? (·.recordName == recordName) with
+    | some e => pure e
+    | none => CloudM.throwIssue .unreadableBackup
+
+def count (m : MemoryStateLogStore) : IO Nat := do return (← m.records.get).size
+
+def entriesForDevice (m : MemoryStateLogStore) (deviceID : String) :
+    IO (Array Winnow.CloudStateLog.SealedLogEntry) := do
+  return ((← m.records.get).filter (·.deviceID == deviceID)).qsort (·.seq < ·.seq)
+
+/-- Adversarial hook: mutate a stored CloudKit record in place. -/
+def tamperRecord (m : MemoryStateLogStore) (recordName : String)
+    (f : Winnow.CloudStateLog.SealedLogEntry → Winnow.CloudStateLog.SealedLogEntry) : IO Unit :=
+  m.records.modify fun rs => rs.map fun r => if r.recordName == recordName then f r else r
+
+/-- Adversarial hook: silently roll back (truncate) a device's stream to entries with `seq ≤ maxSeq`. -/
+def rollbackDevice (m : MemoryStateLogStore) (deviceID : String) (maxSeq : UInt64) : IO Unit :=
+  m.records.modify fun rs => rs.filter fun r => r.deviceID != deviceID || r.seq ≤ maxSeq
+
+/-- Adversarial hook: delete all CloudKit records belonging to `deviceID`. -/
+def dropDevice (m : MemoryStateLogStore) (deviceID : String) : IO Unit :=
+  m.records.modify fun rs => rs.filter (·.deviceID != deviceID)
+
+/-- Adversarial hook: replace a record at `(entry.deviceID, entry.seq)` with an equivocating entry. -/
+def injectEquivocation (m : MemoryStateLogStore) (entry : Winnow.CloudStateLog.SealedLogEntry) : IO Unit :=
+  m.records.modify fun rs =>
+    (rs.filter fun r => !(r.deviceID == entry.deviceID && r.seq == entry.seq)).push entry
+
+/-- Compaction pruning hook: delete entries strictly below `minSeq` for `deviceID`. -/
+def pruneBefore (m : MemoryStateLogStore) (deviceID : String) (minSeq : UInt64) : IO Unit :=
+  m.records.modify fun rs => rs.filter fun r => r.deviceID != deviceID || r.seq ≥ minSeq
+
+end MemoryStateLogStore
+
 /-- Memory versions for tests (`MemoryCloudBackups`, `MemoryCloudKeys`). -/
 structure MemoryCloud where
   records : IO.Ref (Array CloudWalletBackup)
@@ -567,13 +813,26 @@ structure MemoryCloud where
   /-- `holdNextSave`: the next save waits for this promise after it stored the record. -/
   hold : IO.Ref (Option (IO.Promise Unit))
   holding : IO.Ref Bool
+  /-- Paired in-memory state-log store sharing the same simulated CloudKit account state. -/
+  stateLog : MemoryStateLogStore
 
 namespace MemoryCloud
 
 def new : IO MemoryCloud := do
-  return { records := ← IO.mkRef #[], failing := ← IO.mkRef false, accountName := ← IO.mkRef "first-account",
-           accountUnavailable := ← IO.mkRef false, saveAttempts := ← IO.mkRef 0, saves := ← IO.mkRef 0,
-           hold := ← IO.mkRef none, holding := ← IO.mkRef false }
+  let accountName ← IO.mkRef "first-account"
+  let accountUnavailable ← IO.mkRef false
+  let stateLog : MemoryStateLogStore := {
+    records := ← IO.mkRef #[]
+    failingAppend := ← IO.mkRef false
+    failingLoad := ← IO.mkRef false
+    accountName
+    accountUnavailable
+    appendAttempts := ← IO.mkRef 0
+    appends := ← IO.mkRef 0
+  }
+  return { records := ← IO.mkRef #[], failing := ← IO.mkRef false, accountName,
+           accountUnavailable, saveAttempts := ← IO.mkRef 0, saves := ← IO.mkRef 0,
+           hold := ← IO.mkRef none, holding := ← IO.mkRef false, stateLog }
 
 def store (m : MemoryCloud) : CloudBackupStore where
   account := do
@@ -595,6 +854,7 @@ def store (m : MemoryCloud) : CloudBackupStore where
     match (← m.records.get).find? (·.id == id) with
     | some b => pure b
     | none => CloudM.throwIssue .unreadableBackup
+  stateLog := some m.stateLog.store
 
 def count (m : MemoryCloud) : IO Nat := return (← m.records.get).size
 

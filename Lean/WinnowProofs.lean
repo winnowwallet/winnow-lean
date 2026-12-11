@@ -1,3 +1,5 @@
+import Winnow.Proofs.Shrincs
+import Winnow.Proofs.CloudStateLog
 import Winnow.Proofs.Gate
 
 /-! # `WinnowProofs`: Build-time proof target for Winnow

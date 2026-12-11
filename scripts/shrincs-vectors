@@ -1,0 +1,763 @@
+#!/usr/bin/env python3
+"""Generates and checks Lean/Vectors/shrincs-vectors.json for Winnow.Shrincs (shrincs-test).
+
+Matches BIP SHRINCS (`bitcoin/bips#2407`, `impl/shrincs.py`) byte-for-byte, including:
+- All 6 official keygen vectors (verifying the official `keygen.csv` SHA-256 fingerprint)
+- All 6 official valid signature vectors (verifying the official `signatures_valid.csv` fingerprint)
+- Additional valid vectors (hedged stateless, contexts including 255-byte max, UXMSS/BXMSS boundary
+  leaves, depth-255 final leaf, and stateless fallback past stateful capacity)
+- `base_2b` bit-decomposition vectors, all 12 ADRS encodings, and negative/tampered/edge verify cases
+
+Usage:
+  scripts/shrincs-vectors                                # generate Lean/Vectors/shrincs-vectors.json
+  scripts/shrincs-vectors --check                        # verify file matches regenerated vectors
+  scripts/shrincs-vectors --shrincs-bip PATH --check     # cross-check directly against impl/shrincs.py
+"""
+import argparse
+import csv
+import hashlib
+import io
+import json
+import os
+import sys
+from binascii import hexlify, unhexlify
+from pathlib import Path
+from typing import Optional
+
+OUT = Path(__file__).resolve().parent.parent / "Lean/Vectors/shrincs-vectors.json"
+
+OFFICIAL_KEYGEN_CSV_FP = "bb95274a3fdcca72c7743fe0f4336827e62bab92f8a048320edacfc0548f672a"
+OFFICIAL_SIGS_CSV_FP = "d63891b6bbc7076b8e7b2b7e8c8e6a8ed346d45f1b2f77c2d37f49a9e21c364a"
+
+
+# ---------------------------------------------------------------------------
+# Standalone BIP SHRINCS reference engine (Python stdlib, midstate-cached)
+# ---------------------------------------------------------------------------
+
+WOTS_C_CHAIN_BITS = 4
+WOTS_TW_CHAIN_BITS = 4
+SPHX_LAYER_COUNT = 5
+SPHX_XMSS_HEIGHT = 9
+SPHX_FORS_HEIGHT = 13
+SPHX_FORS_COUNT = 10
+FXMSS_HEIGHT = 255
+BXMSS_MAX_DEPTH = 64
+FXMSS_INDEX_BITS = 64
+
+FXMSS_SHAPE_UNBALANCED = 0
+FXMSS_SHAPE_BALANCED = 1
+
+SL_WOTS_TW_HASH = 0
+SL_WOTS_TW_PK = 1
+SL_XMSS_TREE = 2
+SL_FORS_TREE = 3
+SL_FORS_ROOTS = 4
+SL_WOTS_TW_PRF = 5
+SL_FORS_PRF = 6
+SF_WOTS_C_HASH = 16
+SF_WOTS_C_PK = 17
+SF_FXMSS_TREE = 18
+SF_WOTS_C_PRF = 21
+SF_WOTS_C_GRIND = 22
+
+
+def ceildiv(a: int, b: int) -> int:
+    return (a + b - 1) // b
+
+
+WOTS_TW_CHAIN_COUNT1 = ceildiv(128, WOTS_TW_CHAIN_BITS)
+WOTS_TW_CHECKSUM_MAX = WOTS_TW_CHAIN_COUNT1 * (2**WOTS_TW_CHAIN_BITS - 1)
+WOTS_TW_CHAIN_COUNT2 = 1 + sum(
+    1 for n in range(1, WOTS_TW_CHAIN_COUNT1) if 2 ** (WOTS_TW_CHAIN_BITS * n) <= WOTS_TW_CHECKSUM_MAX
+)
+WOTS_TW_CHAIN_COUNT = WOTS_TW_CHAIN_COUNT1 + WOTS_TW_CHAIN_COUNT2
+WOTS_TW_CHAINS_SIZE = WOTS_TW_CHAIN_COUNT * 16
+WOTS_C_CHAIN_COUNT = ceildiv(128, WOTS_C_CHAIN_BITS)
+WOTS_C_CHAINS_SIZE = WOTS_C_CHAIN_COUNT * 16
+WOTS_C_CONSTANT_SUM = ceildiv(
+    (WOTS_C_CHAIN_COUNT - 1) * (2**WOTS_C_CHAIN_BITS - 1)
+    + 2**WOTS_C_CHAIN_BITS
+    - 2 ** (WOTS_C_CHAIN_BITS * WOTS_C_CHAIN_COUNT - 128),
+    2,
+)
+SPHX_XMSS_SIGNATURE_SIZE = WOTS_TW_CHAINS_SIZE + 16 * SPHX_XMSS_HEIGHT
+HYPERTREE_SIGNATURE_SIZE = SPHX_LAYER_COUNT * SPHX_XMSS_SIGNATURE_SIZE
+FXMSS_SIGNATURE_SIZE_MIN = 2 + WOTS_C_CHAINS_SIZE + 16
+FXMSS_SIGNATURE_SIZE_MAX = 2 + WOTS_C_CHAINS_SIZE + 16 * FXMSS_HEIGHT
+SHRINCS_SF_SIGNATURE_SIZE_MIN = 1 + 16 + 1 + FXMSS_SIGNATURE_SIZE_MIN
+SHRINCS_SF_SIGNATURE_SIZE_MAX = 1 + 16 + 8 + FXMSS_SIGNATURE_SIZE_MAX
+FORS_DIGEST_SIZE = ceildiv(SPHX_FORS_COUNT * SPHX_FORS_HEIGHT, 8)
+FORS_SIGNATURE_SIZE = 16 * SPHX_FORS_COUNT * (SPHX_FORS_HEIGHT + 1)
+SPHX_TREE_INDEX_BITS = SPHX_XMSS_HEIGHT * (SPHX_LAYER_COUNT - 1)
+SPHX_DIGEST_TREE_INDEX_SIZE = ceildiv(SPHX_TREE_INDEX_BITS, 8)
+SPHX_DIGEST_LEAF_INDEX_SIZE = ceildiv(SPHX_XMSS_HEIGHT, 8)
+SPHX_DIGEST_PREFIX_SIZE = FORS_DIGEST_SIZE + SPHX_DIGEST_TREE_INDEX_SIZE + SPHX_DIGEST_LEAF_INDEX_SIZE
+SPHX_SIGNATURE_SIZE = 16 + FORS_SIGNATURE_SIZE + HYPERTREE_SIGNATURE_SIZE
+SHRINCS_SL_SIGNATURE_SIZE = 1 + SPHX_SIGNATURE_SIZE
+
+
+def to_bytes(x: int, n: int) -> bytes:
+    return x.to_bytes(n, "big")
+
+
+def from_bytes(s: bytes) -> int:
+    return int.from_bytes(s, "big")
+
+
+def base_2b(x: bytes, b: int, out_len: int) -> list[int]:
+    baseb = [0] * out_len
+    j = 0
+    bits = 0
+    total = 0
+    for out in range(out_len):
+        for _ in range(ceildiv(b - bits if b > bits else 0, 8)):
+            total = (total << 8) + (x[j] if j < len(x) else 0)
+            j += 1
+            bits += 8
+        bits -= b
+        baseb[out] = total >> bits
+        total %= 1 << bits
+    return baseb
+
+
+def pack_adrs(height: int, index: int, adrs_type: int, w1: int = 0, w2: int = 0, w3: int = 0) -> bytes:
+    return (
+        height.to_bytes(1, "big")
+        + index.to_bytes(8, "big")
+        + adrs_type.to_bytes(1, "big")
+        + w1.to_bytes(4, "big")
+        + w2.to_bytes(4, "big")
+        + w3.to_bytes(4, "big")
+    )
+
+
+def sha256(msg: bytes) -> bytes:
+    return hashlib.sha256(msg).digest()
+
+
+def hmac_sha256(key: bytes, msg: bytes) -> bytes:
+    padded = key + b"\x00" * (64 - len(key))
+    ipad = bytes(b ^ 0x36 for b in padded)
+    opad = bytes(b ^ 0x5C for b in padded)
+    return sha256(opad + sha256(ipad + msg))
+
+
+class StandaloneShrincs:
+    """Fast stdlib BIP SHRINCS implementation using SHA-256 midstate caching."""
+
+    @staticmethod
+    def _mid(pk_seed: bytes):
+        return hashlib.sha256(pk_seed + b"\x00" * 48)
+
+    @staticmethod
+    def _h16(mid, data: bytes) -> bytes:
+        h = mid.copy()
+        h.update(data)
+        return h.digest()[:16]
+
+    @classmethod
+    def wots_tw_chain(cls, mid, node: bytes, start: int, stop: int, layer: int, tree: int, kp: int, ci: int) -> bytes:
+        prefix = layer.to_bytes(1, "big") + tree.to_bytes(8, "big") + bytes([SL_WOTS_TW_HASH]) + kp.to_bytes(4, "big") + ci.to_bytes(4, "big")
+        for j in range(start, stop):
+            node = cls._h16(mid, prefix + j.to_bytes(4, "big") + node)
+        return node
+
+    @classmethod
+    def wots_c_chain(cls, mid, node: bytes, start: int, stop: int, nh: int, ni: int, ci: int) -> bytes:
+        prefix = nh.to_bytes(1, "big") + ni.to_bytes(8, "big") + bytes([SF_WOTS_C_HASH]) + b"\x00\x00\x00\x00" + ci.to_bytes(4, "big")
+        for j in range(start, stop):
+            node = cls._h16(mid, prefix + j.to_bytes(4, "big") + node)
+        return node
+
+    @staticmethod
+    def wots_tw_indexes(msg: bytes) -> list[int]:
+        msg_idx = base_2b(msg, WOTS_TW_CHAIN_BITS, WOTS_TW_CHAIN_COUNT1)
+        checksum = WOTS_TW_CHECKSUM_MAX - sum(msg_idx)
+        cs = [(checksum >> (WOTS_TW_CHAIN_BITS * (WOTS_TW_CHAIN_COUNT2 - 1 - i))) & 0xF for i in range(WOTS_TW_CHAIN_COUNT2)]
+        return msg_idx + cs
+
+    @classmethod
+    def wots_tw_pk(cls, mid, sk_seed: bytes, layer: int, tree: int, kp: int) -> bytes:
+        tips = bytearray()
+        for i in range(WOTS_TW_CHAIN_COUNT):
+            sk = cls._h16(mid, pack_adrs(layer, tree, SL_WOTS_TW_PRF, kp, i, 0) + sk_seed)
+            tips.extend(cls.wots_tw_chain(mid, sk, 0, 15, layer, tree, kp, i))
+        return cls._h16(mid, pack_adrs(layer, tree, SL_WOTS_TW_PK, kp, 0, 0) + bytes(tips))
+
+    @classmethod
+    def wots_tw_sign(cls, mid, msg: bytes, sk_seed: bytes, layer: int, tree: int, kp: int) -> bytes:
+        indexes = cls.wots_tw_indexes(msg)
+        sig = bytearray()
+        for i in range(WOTS_TW_CHAIN_COUNT):
+            sk = cls._h16(mid, pack_adrs(layer, tree, SL_WOTS_TW_PRF, kp, i, 0) + sk_seed)
+            sig.extend(cls.wots_tw_chain(mid, sk, 0, indexes[i], layer, tree, kp, i))
+        return bytes(sig)
+
+    @classmethod
+    def wots_tw_pk_from_sig(cls, mid, sig: bytes, msg: bytes, layer: int, tree: int, kp: int) -> bytes:
+        indexes = cls.wots_tw_indexes(msg)
+        tips = bytearray()
+        for i in range(WOTS_TW_CHAIN_COUNT):
+            tips.extend(cls.wots_tw_chain(mid, sig[i * 16 : (i + 1) * 16], indexes[i], 15, layer, tree, kp, i))
+        return cls._h16(mid, pack_adrs(layer, tree, SL_WOTS_TW_PK, kp, 0, 0) + bytes(tips))
+
+    @classmethod
+    def wots_c_map(cls, mid, digest: bytes, nh: int, ni: int, ctr: int) -> Optional[list[int]]:
+        prefix = nh.to_bytes(1, "big") + ni.to_bytes(8, "big") + bytes([SF_WOTS_C_GRIND]) + digest + b"\x00" * 8
+        hashed = cls._h16(mid, prefix + ctr.to_bytes(2, "big"))
+        indexes = base_2b(hashed, WOTS_C_CHAIN_BITS, WOTS_C_CHAIN_COUNT)
+        return indexes if sum(indexes) == WOTS_C_CONSTANT_SUM else None
+
+    @classmethod
+    def wots_c_grind(cls, mid, digest: bytes, nh: int, ni: int) -> tuple[int, list[int]]:
+        prefix = nh.to_bytes(1, "big") + ni.to_bytes(8, "big") + bytes([SF_WOTS_C_GRIND]) + digest + b"\x00" * 8
+        for ctr in range(65536):
+            hashed = cls._h16(mid, prefix + ctr.to_bytes(2, "big"))
+            s = sum((b >> 4) + (b & 0xF) for b in hashed)
+            if s == WOTS_C_CONSTANT_SUM:
+                return ctr, base_2b(hashed, WOTS_C_CHAIN_BITS, WOTS_C_CHAIN_COUNT)
+        raise RuntimeError("WotsCGrindExhausted")
+
+    @classmethod
+    def wots_c_pk(cls, mid, sk_seed: bytes, nh: int, ni: int, shape: int, depth: int) -> bytes:
+        w1 = (shape << 24) | (depth << 16)
+        tips = bytearray()
+        for i in range(WOTS_C_CHAIN_COUNT):
+            sk = cls._h16(mid, pack_adrs(nh, ni, SF_WOTS_C_PRF, w1, i, 0) + sk_seed)
+            tips.extend(cls.wots_c_chain(mid, sk, 0, 15, nh, ni, i))
+        return cls._h16(mid, pack_adrs(nh, ni, SF_WOTS_C_PK) + bytes(tips))
+
+    @classmethod
+    def wots_c_sign(cls, mid, digest: bytes, sk_seed: bytes, nh: int, ni: int, shape: int, depth: int) -> bytes:
+        ctr, indexes = cls.wots_c_grind(mid, digest, nh, ni)
+        w1 = (shape << 24) | (depth << 16)
+        sig = bytearray(ctr.to_bytes(2, "big"))
+        for i in range(WOTS_C_CHAIN_COUNT):
+            sk = cls._h16(mid, pack_adrs(nh, ni, SF_WOTS_C_PRF, w1, i, 0) + sk_seed)
+            sig.extend(cls.wots_c_chain(mid, sk, 0, indexes[i], nh, ni, i))
+        return bytes(sig)
+
+    @classmethod
+    def wots_c_pk_from_sig(cls, mid, sig: bytes, digest: bytes, nh: int, ni: int) -> Optional[bytes]:
+        ctr = from_bytes(sig[0:2])
+        indexes = cls.wots_c_map(mid, digest, nh, ni, ctr)
+        if indexes is None:
+            return None
+        tips = bytearray()
+        for i in range(WOTS_C_CHAIN_COUNT):
+            tips.extend(cls.wots_c_chain(mid, sig[2 + i * 16 : 2 + (i + 1) * 16], indexes[i], 15, nh, ni, i))
+        return cls._h16(mid, pack_adrs(nh, ni, SF_WOTS_C_PK) + bytes(tips))
+
+    @classmethod
+    def xmss_node(cls, mid, sk_seed: bytes, ni: int, nh: int, layer: int, tree: int) -> bytes:
+        if nh == 0:
+            return cls.wots_tw_pk(mid, sk_seed, layer, tree, ni)
+        l = cls.xmss_node(mid, sk_seed, ni << 1, nh - 1, layer, tree)
+        r = cls.xmss_node(mid, sk_seed, (ni << 1) + 1, nh - 1, layer, tree)
+        return cls._h16(mid, pack_adrs(layer, tree, SL_XMSS_TREE, 0, nh, ni) + l + r)
+
+    @classmethod
+    def xmss_sign(cls, mid, msg: bytes, sk_seed: bytes, kp: int, layer: int, tree: int) -> bytes:
+        out = bytearray(cls.wots_tw_sign(mid, msg, sk_seed, layer, tree, kp))
+        for j in range(SPHX_XMSS_HEIGHT):
+            out.extend(cls.xmss_node(mid, sk_seed, (kp >> j) ^ 1, j, layer, tree))
+        return bytes(out)
+
+    @classmethod
+    def xmss_pk_from_sig(cls, mid, kp: int, sig: bytes, msg: bytes, layer: int, tree: int) -> bytes:
+        node = cls.wots_tw_pk_from_sig(mid, sig[:WOTS_TW_CHAINS_SIZE], msg, layer, tree, kp)
+        auth = sig[WOTS_TW_CHAINS_SIZE:]
+        for k in range(SPHX_XMSS_HEIGHT):
+            adrs = pack_adrs(layer, tree, SL_XMSS_TREE, 0, k + 1, kp >> (k + 1))
+            sib = auth[k * 16 : (k + 1) * 16]
+            node = cls._h16(mid, adrs + (sib + node if ((kp >> k) & 1) else node + sib))
+        return node
+
+    @classmethod
+    def fors_node(cls, mid, sk_seed: bytes, ni: int, nh: int, layer: int, tree: int, kp: int) -> bytes:
+        if nh == 0:
+            pre = cls._h16(mid, pack_adrs(layer, tree, SL_FORS_PRF, kp, 0, ni) + sk_seed)
+            return cls._h16(mid, pack_adrs(layer, tree, SL_FORS_TREE, kp, 0, ni) + pre)
+        l = cls.fors_node(mid, sk_seed, ni << 1, nh - 1, layer, tree, kp)
+        r = cls.fors_node(mid, sk_seed, (ni << 1) + 1, nh - 1, layer, tree, kp)
+        return cls._h16(mid, pack_adrs(layer, tree, SL_FORS_TREE, kp, nh, ni) + l + r)
+
+    @classmethod
+    def fors_sign(cls, mid, digest: bytes, sk_seed: bytes, layer: int, tree: int, kp: int) -> bytes:
+        idx_set = base_2b(digest, SPHX_FORS_HEIGHT, SPHX_FORS_COUNT)
+        out = bytearray()
+        for i in range(SPHX_FORS_COUNT):
+            ti = i * (1 << SPHX_FORS_HEIGHT) + idx_set[i]
+            out.extend(cls._h16(mid, pack_adrs(layer, tree, SL_FORS_PRF, kp, 0, ti) + sk_seed))
+            for j in range(SPHX_FORS_HEIGHT):
+                out.extend(cls.fors_node(mid, sk_seed, (ti >> j) ^ 1, j, layer, tree, kp))
+        return bytes(out)
+
+    @classmethod
+    def fors_pk_from_sig(cls, mid, sig: bytes, digest: bytes, layer: int, tree: int, kp: int) -> bytes:
+        idx_set = base_2b(digest, SPHX_FORS_HEIGHT, SPHX_FORS_COUNT)
+        roots = bytearray()
+        stride = 16 * (SPHX_FORS_HEIGHT + 1)
+        for i in range(SPHX_FORS_COUNT):
+            off = i * stride
+            ti = i * (1 << SPHX_FORS_HEIGHT) + idx_set[i]
+            node = cls._h16(mid, pack_adrs(layer, tree, SL_FORS_TREE, kp, 0, ti) + sig[off : off + 16])
+            for j in range(SPHX_FORS_HEIGHT):
+                adrs = pack_adrs(layer, tree, SL_FORS_TREE, kp, j + 1, ti >> (j + 1))
+                sib = sig[off + 16 * (j + 1) : off + 16 * (j + 2)]
+                node = cls._h16(mid, adrs + (sib + node if ((ti >> j) & 1) else node + sib))
+            roots.extend(node)
+        return cls._h16(mid, pack_adrs(layer, tree, SL_FORS_ROOTS, kp, 0, 0) + bytes(roots))
+
+    @classmethod
+    def fxmss_node(cls, mid, sk_seed: bytes, ni: int, nh: int, shape: int, depth: int) -> bytes:
+        if FXMSS_HEIGHT - nh == depth or (shape == FXMSS_SHAPE_UNBALANCED and ni == 1):
+            return cls.wots_c_pk(mid, sk_seed, nh, ni, shape, depth)
+        l = cls.fxmss_node(mid, sk_seed, ni << 1, nh - 1, shape, depth)
+        r = cls.fxmss_node(mid, sk_seed, (ni << 1) + 1, nh - 1, shape, depth)
+        return cls._h16(mid, pack_adrs(nh, ni, SF_FXMSS_TREE) + l + r)
+
+    @classmethod
+    def fxmss_sign(cls, mid, digest: bytes, sk_seed: bytes, li: int, lh: int, shape: int, depth: int) -> bytes:
+        out = bytearray(cls.wots_c_sign(mid, digest, sk_seed, lh, li, shape, depth))
+        for level in range(FXMSS_HEIGHT - lh):
+            out.extend(cls.fxmss_node(mid, sk_seed, (li >> level) ^ 1, lh + level, shape, depth))
+        return bytes(out)
+
+    @classmethod
+    def fxmss_pk_from_sig(cls, mid, li: int, lh: int, sig: bytes, digest: bytes) -> Optional[bytes]:
+        leaf_depth = FXMSS_HEIGHT - lh
+        if len(sig) != 2 + WOTS_C_CHAINS_SIZE + 16 * leaf_depth:
+            return None
+        node = cls.wots_c_pk_from_sig(mid, sig[: 2 + WOTS_C_CHAINS_SIZE], digest, lh, li)
+        if node is None:
+            return None
+        auth = sig[2 + WOTS_C_CHAINS_SIZE :]
+        for level in range(leaf_depth):
+            anc = li >> level
+            adrs = pack_adrs(lh + level + 1, anc >> 1, SF_FXMSS_TREE)
+            sib = auth[level * 16 : (level + 1) * 16]
+            node = cls._h16(mid, adrs + (node + sib if (anc & 1) == 0 else sib + node))
+        return node
+
+    @staticmethod
+    def sf_leaf_select(sf_structure: bytes, state_ctr: Optional[int]) -> Optional[tuple[int, int]]:
+        shape, depth = sf_structure
+        if state_ctr is None:
+            return None
+        if shape == FXMSS_SHAPE_UNBALANCED:
+            if state_ctr == depth:
+                return (0, FXMSS_HEIGHT - depth)
+            if state_ctr < depth:
+                return (1, FXMSS_HEIGHT - 1 - state_ctr)
+        elif shape == FXMSS_SHAPE_BALANCED:
+            if depth >= FXMSS_INDEX_BITS or state_ctr < (1 << depth):
+                return (state_ctr, FXMSS_HEIGHT - depth)
+        return None
+
+    @classmethod
+    def keygen(cls, seed: bytes, sf_structure: bytes) -> tuple[bytes, bytes]:
+        shape, depth = sf_structure
+        assert shape in (FXMSS_SHAPE_UNBALANCED, FXMSS_SHAPE_BALANCED) and depth != 0
+        assert shape != FXMSS_SHAPE_BALANCED or depth <= BXMSS_MAX_DEPTH
+        sk_seed, sk_prf, pk_seed = seed[:16], seed[16:32], seed[32:48]
+        mid = cls._mid(pk_seed)
+        sl_root = cls.xmss_node(mid, sk_seed, 0, SPHX_XMSS_HEIGHT, SPHX_LAYER_COUNT - 1, 0)
+        sf_root = cls.fxmss_node(mid, sk_seed, 0, FXMSS_HEIGHT, shape, depth)
+        return sk_seed + sk_prf + pk_seed + sl_root + sf_structure + sf_root, pk_seed + sl_root + sf_root
+
+    @staticmethod
+    def pubkey_from_seckey(seckey: bytes) -> bytes:
+        return seckey[32:64] + seckey[66:82]
+
+    @classmethod
+    def sign(cls, msg: bytes, ctx: bytes, seckey: bytes, state_ctr: Optional[int], opt_rand: Optional[bytes]) -> bytes:
+        assert len(ctx) <= 255
+        sk_seed, sk_prf, pk_seed = seckey[0:16], seckey[16:32], seckey[32:48]
+        sl_root, sf_structure, sf_root = seckey[48:64], seckey[64:66], seckey[66:82]
+        shape, depth = sf_structure
+        mid = cls._mid(pk_seed)
+        leaf = cls.sf_leaf_select(sf_structure, state_ctr)
+        if leaf is None:
+            cmsg = bytes([0, len(ctx)]) + ctx + sf_root + msg
+            r = hmac_sha256(sk_prf, (pk_seed if opt_rand is None else opt_rand) + cmsg)[:16]
+            digest = sha256(r + pk_seed + sha256(r + pk_seed + sl_root + cmsg) + b"\x00\x00\x00\x00")
+            fors_d = digest[:FORS_DIGEST_SIZE]
+            ti = from_bytes(digest[FORS_DIGEST_SIZE : FORS_DIGEST_SIZE + SPHX_DIGEST_TREE_INDEX_SIZE]) % (1 << SPHX_TREE_INDEX_BITS)
+            li = from_bytes(digest[FORS_DIGEST_SIZE + SPHX_DIGEST_TREE_INDEX_SIZE : SPHX_DIGEST_PREFIX_SIZE]) % (1 << SPHX_XMSS_HEIGHT)
+            fors_sig = cls.fors_sign(mid, fors_d, sk_seed, 0, ti, li)
+            fors_pk = cls.fors_pk_from_sig(mid, fors_sig, fors_d, 0, ti, li)
+            cur_msg, cur_ti, cur_li = fors_pk, ti, li
+            ht = bytearray()
+            for j in range(SPHX_LAYER_COUNT):
+                lsig = cls.xmss_sign(mid, cur_msg, sk_seed, cur_li, j, cur_ti)
+                cur_msg = cls.xmss_pk_from_sig(mid, cur_li, lsig, cur_msg, j, cur_ti)
+                cur_li = cur_ti % (1 << SPHX_XMSS_HEIGHT)
+                cur_ti >>= SPHX_XMSS_HEIGHT
+                ht.extend(lsig)
+            return bytes([FXMSS_HEIGHT]) + r + fors_sig + bytes(ht)
+        li, lh = leaf
+        bmsg = bytes([0, len(ctx)]) + ctx + sl_root + msg
+        leaf_bytes = to_bytes(lh, 1) + to_bytes(li, 8)
+        r = hmac_sha256(sk_prf + b"\xff" * 48, pk_seed + leaf_bytes + bmsg)[:16]
+        md = sha256(r + pk_seed + sha256(r + pk_seed + sf_root + leaf_bytes + bmsg) + leaf_bytes)
+        fxmss_sig = cls.fxmss_sign(mid, md, sk_seed, li, lh, shape, depth)
+        leaf_depth = FXMSS_HEIGHT - lh
+        li_bytes = to_bytes(li, ceildiv(min(leaf_depth, FXMSS_INDEX_BITS), 8))
+        return to_bytes(lh, 1) + r + li_bytes + fxmss_sig
+
+    @classmethod
+    def verify(cls, msg: bytes, sig: bytes, ctx: bytes, pubkey: bytes) -> bool:
+        if len(ctx) > 255 or len(pubkey) != 48 or len(sig) == 0:
+            return False
+        pk_seed, sl_root, sf_root = pubkey[0:16], pubkey[16:32], pubkey[32:48]
+        mid = cls._mid(pk_seed)
+        ind = sig[0]
+        if ind == FXMSS_HEIGHT:
+            s = sig[1:]
+            if len(s) != SPHX_SIGNATURE_SIZE:
+                return False
+            cmsg = bytes([0, len(ctx)]) + ctx + sf_root + msg
+            r = s[:16]
+            fors_sig = s[16 : 16 + FORS_SIGNATURE_SIZE]
+            ht_sig = s[16 + FORS_SIGNATURE_SIZE :]
+            digest = sha256(r + pk_seed + sha256(r + pk_seed + sl_root + cmsg) + b"\x00\x00\x00\x00")
+            fors_d = digest[:FORS_DIGEST_SIZE]
+            ti = from_bytes(digest[FORS_DIGEST_SIZE : FORS_DIGEST_SIZE + SPHX_DIGEST_TREE_INDEX_SIZE]) % (1 << SPHX_TREE_INDEX_BITS)
+            li = from_bytes(digest[FORS_DIGEST_SIZE + SPHX_DIGEST_TREE_INDEX_SIZE : SPHX_DIGEST_PREFIX_SIZE]) % (1 << SPHX_XMSS_HEIGHT)
+            cur_msg = cls.fors_pk_from_sig(mid, fors_sig, fors_d, 0, ti, li)
+            for j in range(SPHX_LAYER_COUNT):
+                lsig = ht_sig[j * SPHX_XMSS_SIGNATURE_SIZE : (j + 1) * SPHX_XMSS_SIGNATURE_SIZE]
+                cur_msg = cls.xmss_pk_from_sig(mid, li, lsig, cur_msg, j, ti)
+                li = ti % (1 << SPHX_XMSS_HEIGHT)
+                ti >>= SPHX_XMSS_HEIGHT
+            return cur_msg == sl_root
+        if not (SHRINCS_SF_SIGNATURE_SIZE_MIN <= len(sig) <= SHRINCS_SF_SIGNATURE_SIZE_MAX):
+            return False
+        r = sig[1:17]
+        lh = ind
+        ld = FXMSS_HEIGHT - lh
+        li_sz = ceildiv(min(ld, FXMSS_INDEX_BITS), 8)
+        li = from_bytes(sig[17 : 17 + li_sz])
+        if ld < FXMSS_INDEX_BITS and li >= (1 << ld):
+            return False
+        fxmss_sig = sig[17 + li_sz :]
+        if len(fxmss_sig) != 2 + WOTS_C_CHAINS_SIZE + ld * 16:
+            return False
+        bmsg = bytes([0, len(ctx)]) + ctx + sl_root + msg
+        leaf_bytes = to_bytes(lh, 1) + to_bytes(li, 8)
+        md = sha256(r + pk_seed + sha256(r + pk_seed + sf_root + leaf_bytes + bmsg) + leaf_bytes)
+        root = cls.fxmss_pk_from_sig(mid, li, lh, fxmss_sig, md)
+        return root == sf_root
+
+
+def flip_bit(data: bytes, bit_index: int) -> bytes:
+    m = bytearray(data)
+    m[bit_index // 8] ^= 0x80 >> (bit_index % 8)
+    return bytes(m)
+
+
+def csv_sha256(header: list[str], rows: list[list[str]]) -> str:
+    buf = io.StringIO()
+    w = csv.writer(buf, lineterminator="\r\n")
+    w.writerow(header)
+    w.writerows(rows)
+    return sha256(buf.getvalue().encode("utf-8")).hex()
+
+
+def build_vectors(bip_mod=None) -> dict:
+    # 1. base_2b unit vectors (matching tests/unit/test_base2b.py)
+    base2b_cases = [
+        ("leading: all ones", "ff", 3, 2, [7, 7]),
+        ("leading: low bits zero", "f8", 3, 2, [7, 6]),
+        ("leading: leading zeros", "01", 1, 3, [0, 0, 0]),
+        ("short: empty input", "", 4, 4, [0, 0, 0, 0]),
+        ("short: high bit set", "80", 4, 4, [8, 0, 0, 0]),
+        ("single byte: 0x01 at b=32", "01", 32, 1, [0x01000000]),
+        ("single byte: 0xab at b=16", "ab", 16, 2, [0xAB00, 0]),
+        ("aligned: nibbles ff00", "ff00", 4, 8, [15, 15, 0, 0, 0, 0, 0, 0]),
+        ("aligned: nibbles 8040", "8040", 4, 5, [8, 0, 4, 0, 0]),
+        ("aligned: two dwords", "b53ecd71a846e29f", 32, 2, [0xB53ECD71, 0xA846E29F]),
+        ("aligned: four triplets", "b53ecd71a846e29f5c0df360", 24, 4, [0xB53ECD, 0x71A846, 0xE29F5C, 0xDF360]),
+        ("unaligned short: 1 byte b=5", "80", 5, 5, [16, 0, 0, 0, 0]),
+        ("unaligned short: 4 bytes b=13", "deadbeef", 13, 5, [0x1BD5, 0x16FB, 0x1780, 0, 0]),
+        ("unaligned short: all ones b=23", "ffffffffffffffff", 23, 4, [0x7FFFFF, 0x7FFFFF, 0x7FFFE0, 0]),
+        ("unaligned exact: 9 bytes b=18", "b53ecd71a846e29f5c", 18, 4, [0x2D4FB, 0xD71A, 0x211B8, 0x29F5C]),
+        ("unaligned exact: 11 bytes b=22", "b53ecd71a846e29f5c0df3", 22, 4, [0x2D4FB3, 0x171A84, 0x1B8A7D, 0x1C0DF3]),
+        ("unaligned long: 10 bytes b=13", "b53ecd71a846e29f5c0d", 13, 6, [0x16A7, 0x1B35, 0x18D4, 0x46E, 0x53E, 0x1703]),
+        ("unaligned long: 12 bytes b=21", "b53ecd71a846e29f5c0df360", 21, 4, [0x16A7D9, 0x15C6A1, 0x3714F, 0x15C0DF]),
+    ]
+    base2b_json = []
+    for name, hx, b, out_len, expected in base2b_cases:
+        got = base_2b(bytes.fromhex(hx), b, out_len)
+        assert got == expected, f"base_2b mismatch on {name}: {got} != {expected}"
+        if bip_mod is not None:
+            assert bip_mod.base_2b(bytes.fromhex(hx), b, out_len) == expected
+        base2b_json.append({"name": name, "input": hx, "b": b, "outLen": out_len, "expected": expected})
+
+    # 2. All 12 ADRS serialization vectors (matching tests/unit/test_addresses.py)
+    h, idx = 7, 0x0102030405060708
+    kp, ci, th, hi, ti = 0x11121314, 0x21222324, 0x32333434, 0x41424344, 0x51525354
+    adrs_specs = [
+        ("WotsTwHash", SL_WOTS_TW_HASH, kp, ci, hi),
+        ("WotsTwPrf", SL_WOTS_TW_PRF, kp, ci, 0),
+        ("WotsTwPk", SL_WOTS_TW_PK, kp, 0, 0),
+        ("XmssTree", SL_XMSS_TREE, 0, th, ti),
+        ("ForsTree", SL_FORS_TREE, kp, th, ti),
+        ("ForsRoots", SL_FORS_ROOTS, kp, 0, 0),
+        ("ForsPrf", SL_FORS_PRF, kp, 0, ti),
+        ("WotsCHash", SF_WOTS_C_HASH, 0, ci, hi),
+        ("WotsCPrf_balanced", SF_WOTS_C_PRF, (FXMSS_SHAPE_BALANCED << 24) | (0x92 << 16), ci, 0),
+        ("WotsCPrf_unbalanced", SF_WOTS_C_PRF, (FXMSS_SHAPE_UNBALANCED << 24) | (0x93 << 16), ci, 0),
+        ("WotsCPrf_custom", SF_WOTS_C_PRF, (0xC2 << 24) | (0x94 << 16), ci, 0),
+        ("WotsCPk", SF_WOTS_C_PK, 0, 0, 0),
+        ("WotsCGrind", SF_WOTS_C_GRIND, 0, 0, 0),
+        ("FxmssTree", SF_FXMSS_TREE, 0, 0, 0),
+    ]
+    adrs_json = []
+    for name, atype, w1, w2, w3 in adrs_specs:
+        enc = pack_adrs(h, idx, atype, w1, w2, w3)
+        assert len(enc) == 22
+        adrs_json.append(
+            {"name": name, "height": h, "index": idx, "type": atype, "word1": w1, "word2": w2, "word3": w3, "expected": enc.hex()}
+        )
+
+    # 3. Official keygen vectors (exact inputs from tools/gen_test_vectors.py)
+    official_keygen_inputs = [
+        ("bxmss-5", True, 5),
+        ("bxmss-8", True, 8),
+        ("uxmss-5", False, 5),
+        ("uxmss-6", False, 6),
+        ("uxmss-8", False, 8),
+        ("uxmss-255", False, 255),
+    ]
+    keygen_csv_rows = []
+    keygen_json = []
+    keygen_by_name = {}
+    for label, balanced, depth in official_keygen_inputs:
+        structure = bytes([FXMSS_SHAPE_BALANCED if balanced else FXMSS_SHAPE_UNBALANCED, depth])
+        derived = sha256(label.encode() + b"1") + sha256(label.encode() + b"2")
+        seed = derived[:48]
+        sk, pk = StandaloneShrincs.keygen(seed, structure)
+        assert StandaloneShrincs.pubkey_from_seckey(sk) == pk
+        if bip_mod is not None:
+            r = bip_mod.shrincs_keygen(seed, structure)
+            assert not isinstance(r, bip_mod.Err) and r == (sk, pk), f"bip keygen mismatch on {label}"
+        keygen_csv_rows.append([seed.hex(), structure.hex(), sk.hex(), pk.hex()])
+        entry = {"name": label, "official": True, "seed": seed.hex(), "structure": structure.hex(), "seckey": sk.hex(), "pubkey": pk.hex()}
+        keygen_json.append(entry)
+        keygen_by_name[label] = (sk, pk)
+
+    got_kg_fp = csv_sha256(["seed", "structure", "seckey", "pubkey"], keygen_csv_rows)
+    assert got_kg_fp == OFFICIAL_KEYGEN_CSV_FP, f"keygen.csv fp mismatch: {got_kg_fp} != {OFFICIAL_KEYGEN_CSV_FP}"
+
+    # Extra small-depth keygen vectors for fast roundtrip & cross-key binding checks
+    extra_seed = bytes.fromhex(
+        "ef862b9fa7e16b7e3b8ec18c1a8ce841"
+        "00c61a8671657bf28c6588d33122c62e"
+        "fa26824bc71423763fd09a9efbc5ba1a"
+    )
+    for label, shape, depth in [("uxmss-3-extra", FXMSS_SHAPE_UNBALANCED, 3), ("bxmss-3-extra", FXMSS_SHAPE_BALANCED, 3)]:
+        structure = bytes([shape, depth])
+        sk, pk = StandaloneShrincs.keygen(extra_seed, structure)
+        if bip_mod is not None:
+            r = bip_mod.shrincs_keygen(extra_seed, structure)
+            assert not isinstance(r, bip_mod.Err) and r == (sk, pk)
+        keygen_json.append({"name": label, "official": False, "seed": extra_seed.hex(), "structure": structure.hex(), "seckey": sk.hex(), "pubkey": pk.hex()})
+        keygen_by_name[label] = (sk, pk)
+
+    # 4. Official valid signature vectors (exact inputs from tools/gen_test_vectors.py)
+    sk_official_uxmss6 = bytes.fromhex(
+        "9808b8a20a3985fe718939c9346d8965"
+        "d46620508f040f53774de8070795a061"
+        "759a6b5e090187b5ec68cd47e03b7339"
+        "b001fdf281e15e0cdf8f43c54ebc8a96"
+        "0006"
+        "08aaad9493ab2c607c3c3addfa746b6b"
+    )
+    sk_uxmss6, pk_uxmss6 = keygen_by_name["uxmss-6"]
+    sk_bxmss5, pk_bxmss5 = keygen_by_name["bxmss-5"]
+    sk_uxmss255, pk_uxmss255 = keygen_by_name["uxmss-255"]
+    sk_uxmss3, pk_uxmss3 = keygen_by_name["uxmss-3-extra"]
+    sk_bxmss3, pk_bxmss3 = keygen_by_name["bxmss-3-extra"]
+
+    official_sig_inputs = [
+        ("official: uxmss-6 ctr 0", b"hello", b"", sk_official_uxmss6, 0, None),
+        ("official: uxmss-6 ctr 2", b"hello", b"", sk_official_uxmss6, 2, None),
+        ("official: bxmss-5 ctr 22", b"hello", b"", sk_bxmss5, 22, None),
+        ("official: stateless deterministic", b"hello", b"", sk_official_uxmss6, None, None),
+        ("official: uxmss-255 ctr 64", b"hello", b"", sk_uxmss255, 64, None),
+        ("official: uxmss-255 ctr 254", b"hello", b"", sk_uxmss255, 254, None),
+    ]
+    sig_csv_rows = []
+    valid_sigs_json = []
+    sig_by_name = {}
+    for name, msg, ctx, sk, ctr, opt_rand in official_sig_inputs:
+        sig = StandaloneShrincs.sign(msg, ctx, sk, ctr, opt_rand)
+        pk = StandaloneShrincs.pubkey_from_seckey(sk)
+        assert StandaloneShrincs.verify(msg, sig, ctx, pk), f"verify failed on {name}"
+        if bip_mod is not None:
+            r = bip_mod.shrincs_sign(msg, ctx, sk, ctr, opt_rand)
+            assert not isinstance(r, bip_mod.Err) and r == sig, f"bip sign mismatch on {name}"
+            assert bip_mod.shrincs_verify(msg, sig, ctx, pk)
+        sig_csv_rows.append([
+            sk.hex(), pk.hex(), msg.hex(), ctx.hex(),
+            "" if opt_rand is None else opt_rand.hex(),
+            "" if ctr is None else str(ctr),
+            sig.hex(),
+        ])
+        valid_sigs_json.append({
+            "name": name, "official": True, "seckey": sk.hex(), "pubkey": pk.hex(),
+            "message": msg.hex(), "ctx": ctx.hex(),
+            "optRand": None if opt_rand is None else opt_rand.hex(),
+            "stateCtr": ctr, "signature": sig.hex(),
+        })
+        sig_by_name[name] = (msg, ctx, sk, pk, sig)
+
+    got_sig_fp = csv_sha256(["seckey", "pubkey", "message", "ctx", "opt_rand", "state_ctr", "signature"], sig_csv_rows)
+    assert got_sig_fp == OFFICIAL_SIGS_CSV_FP, f"signatures_valid.csv fp mismatch: {got_sig_fp} != {OFFICIAL_SIGS_CSV_FP}"
+
+    # Additional valid signature vectors covering boundary leaves, contexts, hedged stateless, fallback
+    max_ctx = bytes(range(255))
+    hedged_rand = bytes.fromhex("9d6b1c2ef08a4375b26d0f9c81e7a430")
+    extra_sig_inputs = [
+        ("uxmss-6 last leaf (ctr=6, idx=0)", b"hello", b"", sk_uxmss6, 6, None),
+        ("uxmss-6 stateful with ctx", b"spend-utxo", b"bitcoin-tx", sk_uxmss6, 1, None),
+        ("uxmss-6 stateful with 255-byte ctx", b"max-ctx-msg", max_ctx, sk_uxmss6, 3, None),
+        ("uxmss-255 final leaf (ctr=255, idx=0, height=0)", b"deep-leaf", b"", sk_uxmss255, 255, None),
+        ("bxmss-5 first leaf (ctr=0)", b"first-balanced", b"", sk_bxmss5, 0, None),
+        ("bxmss-5 last leaf (ctr=31)", b"last-balanced", b"", sk_bxmss5, 31, None),
+        ("uxmss-6 exhausted ctr=7 fallback stateless", b"fallback-msg", b"ctx-fb", sk_uxmss6, 7, None),
+        ("stateless hedged with ctx", b"hedged-msg", b"shrincs-stateless", sk_uxmss3, None, hedged_rand),
+    ]
+    for name, msg, ctx, sk, ctr, opt_rand in extra_sig_inputs:
+        sig = StandaloneShrincs.sign(msg, ctx, sk, ctr, opt_rand)
+        pk = StandaloneShrincs.pubkey_from_seckey(sk)
+        assert StandaloneShrincs.verify(msg, sig, ctx, pk), f"verify failed on {name}"
+        if bip_mod is not None:
+            r = bip_mod.shrincs_sign(msg, ctx, sk, ctr, opt_rand)
+            assert not isinstance(r, bip_mod.Err) and r == sig, f"bip sign mismatch on {name}"
+            assert bip_mod.shrincs_verify(msg, sig, ctx, pk)
+        valid_sigs_json.append({
+            "name": name, "official": False, "seckey": sk.hex(), "pubkey": pk.hex(),
+            "message": msg.hex(), "ctx": ctx.hex(),
+            "optRand": None if opt_rand is None else opt_rand.hex(),
+            "stateCtr": ctr, "signature": sig.hex(),
+        })
+        sig_by_name[name] = (msg, ctx, sk, pk, sig)
+
+    # 5. Negative / tampered / edge verification cases
+    sf_msg, sf_ctx, _, sf_pk, sf_sig = sig_by_name["official: uxmss-6 ctr 0"]
+    sl_msg, sl_ctx, _, sl_pk, sl_sig = sig_by_name["official: stateless deterministic"]
+    ctx_msg, ctx_val, _, ctx_pk, ctx_sig = sig_by_name["uxmss-6 stateful with ctx"]
+    hedged_msg, hedged_ctx, _, hedged_pk, hedged_sig = sig_by_name["stateless hedged with ctx"]
+
+    # Build an out-of-range leaf_index (leaf_height=254 => leaf_depth=1, leaf_index=2 >= 2^1)
+    bad_leaf_idx_sig = bytes([254]) + sf_sig[1:17] + bytes([2]) + sf_sig[18:]
+
+    # Build a WOTS+C bad-counter signature (counter incremented until constant-sum fails)
+    bad_ctr_sig = bytearray(sf_sig)
+    orig_ctr = int.from_bytes(sf_sig[18:20], "big")
+    for delta in range(1, 65536):
+        cand_ctr = (orig_ctr + delta) & 0xFFFF
+        bad_ctr_sig[18:20] = cand_ctr.to_bytes(2, "big")
+        if not StandaloneShrincs.verify(sf_msg, bytes(bad_ctr_sig), sf_ctx, sf_pk):
+            break
+
+    invalid_cases = [
+        ("empty signature", sf_msg, sf_ctx, sf_pk, b""),
+        ("pubkey too short (47 bytes)", sf_msg, sf_ctx, sf_pk[:47], sf_sig),
+        ("pubkey too long (49 bytes)", sf_msg, sf_ctx, sf_pk + b"\x00", sf_sig),
+        ("oversized ctx (256 bytes) stateful", sf_msg, b"\x41" * 256, sf_pk, sf_sig),
+        ("oversized ctx (256 bytes) stateless", sl_msg, b"\x41" * 256, sl_pk, sl_sig),
+        ("wrong ctx on stateful sig", ctx_msg, b"wrong-ctx", ctx_pk, ctx_sig),
+        ("empty ctx on non-empty-ctx stateful sig", ctx_msg, b"", ctx_pk, ctx_sig),
+        ("wrong ctx on stateless sig", hedged_msg, b"wrong-ctx", hedged_pk, hedged_sig),
+        ("flipped message bit stateful", flip_bit(sf_msg, 0), sf_ctx, sf_pk, sf_sig),
+        ("flipped message bit stateless", flip_bit(sl_msg, 8 * len(sl_msg) - 1), sl_ctx, sl_pk, sl_sig),
+        ("flipped pk_seed bit stateful", sf_msg, sf_ctx, flip_bit(sf_pk, 5), sf_sig),
+        ("flipped sl_root bit stateful (cross-root binding)", sf_msg, sf_ctx, flip_bit(sf_pk, 8 * 24 + 2), sf_sig),
+        ("flipped sf_root bit stateless (cross-root binding)", sl_msg, sl_ctx, flip_bit(sl_pk, 8 * 40 + 3), sl_sig),
+        ("cross-key stateless replay (same sl_root, diff sf_root)", hedged_msg, hedged_ctx, pk_bxmss3, hedged_sig),
+        ("flipped indicator byte stateful->stateless", sf_msg, sf_ctx, sf_pk, bytes([FXMSS_HEIGHT]) + sf_sig[1:]),
+        ("flipped indicator byte stateless->stateful", sl_msg, sl_ctx, sl_pk, bytes([254]) + sl_sig[1:]),
+        ("flipped indicator height stateful", sf_msg, sf_ctx, sf_pk, bytes([253]) + sf_sig[1:]),
+        ("flipped randomizer R bit stateful", sf_msg, sf_ctx, sf_pk, flip_bit(sf_sig, 8 * 5 + 3)),
+        ("flipped randomizer R bit stateless", sl_msg, sl_ctx, sl_pk, flip_bit(sl_sig, 8 * 5 + 3)),
+        ("tampered WOTS+C grinding counter", sf_msg, sf_ctx, sf_pk, bytes(bad_ctr_sig)),
+        ("flipped WOTS+C chain element bit", sf_msg, sf_ctx, sf_pk, flip_bit(sf_sig, 8 * 100 + 4)),
+        ("flipped FXMSS auth path bit", sf_msg, sf_ctx, sf_pk, flip_bit(sf_sig, 8 * len(sf_sig) - 1)),
+        ("flipped FORS signature bit", sl_msg, sl_ctx, sl_pk, flip_bit(sl_sig, 8 * 500 + 2)),
+        ("flipped Hypertree signature bit", sl_msg, sl_ctx, sl_pk, flip_bit(sl_sig, 8 * len(sl_sig) - 1)),
+        ("truncated stateful signature (-1 byte)", sf_msg, sf_ctx, sf_pk, sf_sig[:-1]),
+        ("extended stateful signature (+1 byte)", sf_msg, sf_ctx, sf_pk, sf_sig + b"\x00"),
+        ("truncated stateless signature (-1 byte)", sl_msg, sl_ctx, sl_pk, sl_sig[:-1]),
+        ("extended stateless signature (+1 byte)", sl_msg, sl_ctx, sl_pk, sl_sig + b"\x00"),
+        ("out-of-range leaf_index >= 2^leaf_depth", sf_msg, sf_ctx, sf_pk, bad_leaf_idx_sig),
+    ]
+    invalid_sigs_json = []
+    for name, msg, ctx, pk, sig in invalid_cases:
+        assert not StandaloneShrincs.verify(msg, sig, ctx, pk), f"invalid case verified unexpectedly: {name}"
+        if bip_mod is not None:
+            assert not bip_mod.shrincs_verify(msg, sig, ctx, pk), f"bip verified invalid case: {name}"
+        invalid_sigs_json.append({
+            "name": name, "message": msg.hex(), "ctx": ctx.hex(), "pubkey": pk.hex(), "signature": sig.hex()
+        })
+
+    return {
+        "source": "scripts/shrincs-vectors",
+        "bip": "BIP SHRINCS (bitcoin/bips#2407)",
+        "officialFingerprints": {
+            "keygenCsvSha256": OFFICIAL_KEYGEN_CSV_FP,
+            "signaturesValidCsvSha256": OFFICIAL_SIGS_CSV_FP,
+        },
+        "base2b": base2b_json,
+        "addresses": adrs_json,
+        "keygen": keygen_json,
+        "validSignatures": valid_sigs_json,
+        "invalidSignatures": invalid_sigs_json,
+    }
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Generate or check BIP SHRINCS test vectors.")
+    parser.add_argument("--check", action="store_true", help="Verify Lean/Vectors/shrincs-vectors.json matches regenerated output.")
+    parser.add_argument("--shrincs-bip", type=str, default=os.environ.get("SHRINCS_BIP_DIR"),
+                        help="Optional path to shrincs-bip checkout to cross-check directly against impl/shrincs.py.")
+    args = parser.parse_args()
+
+    bip_mod = None
+    if args.shrincs_bip:
+        sys.path.insert(0, args.shrincs_bip)
+        from impl import shrincs as bip_mod  # type: ignore
+
+    data = build_vectors(bip_mod=bip_mod)
+    rendered = json.dumps(data, indent=1) + "\n"
+
+    if args.check:
+        if not OUT.is_file():
+            print(f"shrincs-vectors: missing {OUT}", file=sys.stderr)
+            return 1
+        actual = OUT.read_text(encoding="utf-8")
+        if actual != rendered:
+            print(f"shrincs-vectors: {OUT} is out of date; re-run scripts/shrincs-vectors", file=sys.stderr)
+            return 1
+        print(
+            f"shrincs-vectors: ok ({len(data['keygen'])} keygen, {len(data['validSignatures'])} valid sigs, "
+            f"{len(data['invalidSignatures'])} invalid sigs, {len(data['base2b'])} base2b, {len(data['addresses'])} ADRS"
+            f"{', cross-checked impl/shrincs.py' if bip_mod else ''})"
+        )
+        return 0
+
+    OUT.parent.mkdir(parents=True, exist_ok=True)
+    OUT.write_text(rendered, encoding="utf-8")
+    print(
+        f"wrote {OUT} ({len(data['keygen'])} keygen, {len(data['validSignatures'])} valid sigs, "
+        f"{len(data['invalidSignatures'])} invalid sigs, {len(data['base2b'])} base2b, {len(data['addresses'])} ADRS"
+        f"{', cross-checked impl/shrincs.py' if bip_mod else ''})"
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

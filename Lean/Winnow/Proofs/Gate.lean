@@ -5,6 +5,8 @@ import Winnow.Proofs.DeviceSyncProofs
 import Winnow.Proofs.Custody
 import Winnow.Proofs.Spend
 import Winnow.Proofs.Selection
+import Winnow.Proofs.Shrincs
+import Winnow.Proofs.CloudStateLog
 
 /-! # `Winnow/Proofs/Gate.lean`: Single Auditable Verification Gate
 
@@ -343,6 +345,293 @@ example : knownRemoved "a" none none
   decide
 
 end deviceSync
+
+/-! ## Phase 5: BIP SHRINCS (`Winnow.Shrincs`) -/
+
+section shrincs
+open Winnow.Shrincs Winnow.Shrincs.State Winnow.Proofs.Shrincs
+
+-- `pubkeyFromSeckey` recovers the exact 48-byte public key produced by `keygen`
+example : ∀ {seed sfStructure seckey pubkey : ByteArray},
+    keygen seed sfStructure = .ok (seckey, pubkey) →
+    pubkeyFromSeckey seckey = pubkey ∧
+      seckey.size = SHRINCS_SECKEY_SIZE ∧ pubkey.size = SHRINCS_PUBKEY_SIZE :=
+  @pubkeyFromSeckey_keygen
+
+-- Non-vacuity witness for `keygen`: a 48-byte seed and valid UXMSS structure succeed without unfolding SHA-256
+example : ∃ seckey pubkey,
+    keygen (zeros SHRINCS_SEED_SIZE) ⟨#[FXMSS_SHAPE_UNBALANCED, 1]⟩ = .ok (seckey, pubkey) :=
+  keygen_succeeds (by decide) (by decide)
+
+-- `sfLeafSelect` injectivity: distinct counters never select the same WOTS+C leaf
+example : ∀ {sfStructure : ByteArray} {c1 c2 : UInt64} {pos1 pos2 : UInt64 × UInt8},
+    sfLeafSelect sfStructure (some c1) = some pos1 →
+    sfLeafSelect sfStructure (some c2) = some pos2 →
+    c1 ≠ c2 → pos1 ≠ pos2 :=
+  @sfLeafSelect_injective
+
+-- `sfLeafSelect` validity: every selected `(idx, height)` satisfies all BIP SHRINCS FXMSS invariants
+example : ∀ {sfStructure : ByteArray} {ctr : UInt64} {idx : UInt64} {height : UInt8},
+    sfLeafSelect sfStructure (some ctr) = some (idx, height) →
+    ∃ shape depth,
+      parseFxmssStructure sfStructure = .ok (shape, depth) ∧
+      height.toNat < FXMSS_HEIGHT ∧
+      FXMSS_HEIGHT - height.toNat ≤ depth.toNat ∧
+      idx.toNat < 2 ^ (FXMSS_HEIGHT - height.toNat) ∧
+      (shape = FXMSS_SHAPE_UNBALANCED → idx = 0 ∨ idx = 1) ∧
+      (FXMSS_HEIGHT - height.toNat = depth.toNat ∨ (shape = FXMSS_SHAPE_UNBALANCED ∧ idx = 1)) :=
+  @sfLeafSelect_valid
+
+-- Non-vacuity witnesses for `sfLeafSelect` (UXMSS and BXMSS)
+example : sfLeafSelect ⟨#[FXMSS_SHAPE_UNBALANCED, 3]⟩ (some 0) = some (1, 254) ∧
+    sfLeafSelect ⟨#[FXMSS_SHAPE_UNBALANCED, 3]⟩ (some 3) = some (0, 252) ∧
+    sfLeafSelect ⟨#[FXMSS_SHAPE_BALANCED, 2]⟩ (some 0) = some (0, 253) := by
+  decide
+
+-- WOTS-TW and WOTS+C hash chain iteration compositionality (`a → b → c = a → c`)
+example : ∀ (node : ByteArray) {a b c : UInt32}, a ≤ b → b ≤ c →
+    ∀ (pkSeed : ByteArray) (layer : UInt8) (treeAddress : UInt64) (keypairIndex chainIndex : UInt32),
+    wotsTwChainIter
+        (wotsTwChainIter node a b pkSeed layer treeAddress keypairIndex chainIndex)
+        b c pkSeed layer treeAddress keypairIndex chainIndex =
+      wotsTwChainIter node a c pkSeed layer treeAddress keypairIndex chainIndex :=
+  @wotsTwChainIter_comp
+
+example : ∀ (node : ByteArray) {a b c : UInt32}, a ≤ b → b ≤ c →
+    ∀ (pkSeed : ByteArray) (nodeHeight : UInt8) (nodeIndex : UInt64) (chainIndex : UInt32),
+    wotsCChainIter
+        (wotsCChainIter node a b pkSeed nodeHeight nodeIndex chainIndex)
+        b c pkSeed nodeHeight nodeIndex chainIndex =
+      wotsCChainIter node a c pkSeed nodeHeight nodeIndex chainIndex :=
+  @wotsCChainIter_comp
+
+-- Stateful signer counter machine (`Winnow.Shrincs.State`)
+example : ∀ {s s' : KeyState} {c : UInt64},
+    s.reserveNext = (s', some c) →
+    s.counter = .active c ∧ s.counter < s'.counter ∧
+      (sfLeafSelect s.sfStructure (some c)).isSome = true ∧
+      s'.pubkey = s.pubkey ∧ s'.sfStructure = s.sfStructure :=
+  @KeyState.reserveNext_some
+
+example : ∀ {s s' : KeyState},
+    s.reserveNext = (s', none) →
+    s'.counter = .exhausted ∧ s'.exhausted = true ∧
+      s'.pubkey = s.pubkey ∧ s'.sfStructure = s.sfStructure :=
+  @KeyState.reserveNext_none
+
+example : ∀ {s s1 s2 s3 : KeyState} {c1 c2 : UInt64},
+    s.reserveNext = (s1, some c1) → s1.counter ≤ s2.counter → s2.reserveNext = (s3, some c2) →
+    c1 < c2 :=
+  @KeyState.reserveNext_no_reuse
+
+example : ∀ (s : KeyState),
+    s.markExhausted.exhausted = true ∧
+    s.markExhausted.reserveNext = (s.markExhausted, none) ∧
+    (∀ t, (s.markExhausted.advanceTo t).exhausted = true) ∧
+    (∀ other, (KeyState.merge s.markExhausted other).exhausted = true ∧
+              (KeyState.merge other s.markExhausted).exhausted = true) :=
+  KeyState.markExhausted_permanent
+
+example : ∀ (a b : CounterState), CounterState.merge a b = CounterState.merge b a :=
+  CounterState.merge_comm
+
+example : ∀ (a : CounterState), CounterState.merge a a = a :=
+  CounterState.merge_idem
+
+example : ∀ (a b c : CounterState),
+    CounterState.merge (CounterState.merge a b) c = CounterState.merge a (CounterState.merge b c) :=
+  CounterState.merge_assoc
+
+example : ∀ (a b : CounterState),
+    a ≤ CounterState.merge a b ∧ b ≤ CounterState.merge a b :=
+  fun a b => ⟨CounterState.le_merge_left a b, CounterState.le_merge_right a b⟩
+
+example : ∀ (a : KeyState), KeyState.merge a a = a :=
+  KeyState.merge_idem
+
+example : ∀ {a b : KeyState}, a.pubkey = b.pubkey → KeyState.merge a b = KeyState.merge b a :=
+  @KeyState.merge_comm
+
+example : ∀ {a b c : KeyState}, a.pubkey = b.pubkey → b.pubkey = c.pubkey →
+    KeyState.merge (KeyState.merge a b) c = KeyState.merge a (KeyState.merge b c) :=
+  @KeyState.merge_assoc
+
+example : ∀ (a b : KeyState),
+    a.counter ≤ (KeyState.merge a b).counter ∧ b.counter ≤ (KeyState.merge a b).counter :=
+  fun a b => ⟨KeyState.le_merge_left a b, KeyState.le_merge_right a b⟩
+
+example : ∀ {a b : KeyState}, a.exhausted = true → (KeyState.merge a b).exhausted = true :=
+  @KeyState.merge_exhausted_left
+
+example : ∀ {a b : KeyState}, b.exhausted = true → (KeyState.merge a b).exhausted = true :=
+  @KeyState.merge_exhausted_right
+
+-- Verifier boundary rejections (`verify`)
+example : ∀ (message signature ctx pubkey : ByteArray),
+    pubkey.size ≠ SHRINCS_PUBKEY_SIZE → verify message signature ctx pubkey = false :=
+  verify_rejects_bad_pubkey_len
+
+example : ∀ (message signature ctx pubkey : ByteArray),
+    ctx.size > SHRINCS_MAX_CTX_SIZE → verify message signature ctx pubkey = false :=
+  verify_rejects_oversized_ctx
+
+example : ∀ (message signature ctx pubkey : ByteArray),
+    signature.size = 0 → verify message signature ctx pubkey = false :=
+  verify_rejects_empty_sig
+
+end shrincs
+
+/-! ## Phase 6: iCloud Stateful Log (`Winnow.Wallet.CloudStateLog`) -/
+
+section cloudStateLog
+open Winnow.CloudStateLog Winnow.Proofs.CloudStateLog
+
+-- Hash-chain append strictly increments `seq`, links `prevHash`, and passes `verifyLink`
+example : ∀ {prev next : StateLogEntry} {timestampMs : UInt64} {event : StateLogEvent},
+    mkNextEntry prev timestampMs event = some next →
+    prev.seq < next.seq ∧
+      next.seq = prev.seq + 1 ∧
+      prev.seq.toNat + 1 < UInt64.size ∧
+      next.prevHash = prev.entryHash ∧
+      next.network = prev.network ∧
+      next.walletID = prev.walletID ∧
+      next.deviceID = prev.deviceID ∧
+      recomputeEntryHash next = next.entryHash ∧
+      verifyLink prev next = true :=
+  @mkNextEntry_spec
+
+-- Observed high-water mark detects rollback (`<`) and equivocation/fork (`= ∧ hash ≠`)
+example : ∀ (obs : LogHead) (remoteSeq : UInt64) (remoteHash : ByteArray),
+    remoteSeq < obs.seq →
+    checkHeadAgainstObserved obs remoteSeq remoteHash =
+      some (.rollback obs.deviceID obs.seq remoteSeq) :=
+  checkHeadAgainstObserved_rollback
+
+example : ∀ (obs : LogHead) (remoteSeq : UInt64) (remoteHash : ByteArray),
+    remoteSeq = obs.seq → remoteHash ≠ obs.entryHash →
+    checkHeadAgainstObserved obs remoteSeq remoteHash =
+      some (.equivocation obs.deviceID obs.seq obs.entryHash remoteHash) :=
+  checkHeadAgainstObserved_equivocation
+
+example : ∀ {network walletID deviceID : String} {entries : List StateLogEntry} {obs head : LogHead},
+    verifyChain network walletID deviceID entries (some obs) = .ok (some head) →
+    obs.seq ≤ head.seq ∧
+      (head.seq = obs.seq → head.entryHash = obs.entryHash) ∧
+      (∀ e ∈ entries, e.seq = obs.seq → e.entryHash = obs.entryHash) ∧
+      (∀ first rest, entries = first :: rest →
+        obs.seq.toNat + 1 < UInt64.size → first.seq = obs.seq + 1 → first.prevHash = obs.entryHash) :=
+  @verifyChain_prefix_and_head_preserved
+
+-- Non-vacuity witness for rollback and equivocation detection
+example :
+    checkHeadAgainstObserved { deviceID := "d", seq := 5, entryHash := ⟨#[1]⟩ } 4 ⟨#[1]⟩ =
+      some (.rollback "d" 5 4) ∧
+    checkHeadAgainstObserved { deviceID := "d", seq := 5, entryHash := ⟨#[1]⟩ } 5 ⟨#[2]⟩ =
+      some (.equivocation "d" 5 ⟨#[1]⟩ ⟨#[2]⟩) := by
+  decide
+
+-- SHRINCS per-key & map join-semilattice: commutative, associative, idempotent, counter-monotone
+example : ∀ (a b : ShrincsKeyState), ShrincsKeyState.merge a b = ShrincsKeyState.merge b a :=
+  ShrincsKeyState.merge_comm
+
+example : ∀ (a b c : ShrincsKeyState),
+    ShrincsKeyState.merge (ShrincsKeyState.merge a b) c =
+      ShrincsKeyState.merge a (ShrincsKeyState.merge b c) :=
+  ShrincsKeyState.merge_assoc
+
+example : ∀ (a : ShrincsKeyState), ShrincsKeyState.merge a a = a :=
+  ShrincsKeyState.merge_idem
+
+example : ∀ (a b : List ShrincsKeyState), mergeShrincsList a b = mergeShrincsList b a :=
+  mergeShrincsList_comm
+
+example : ∀ (a b c : List ShrincsKeyState),
+    mergeShrincsList (mergeShrincsList a b) c = mergeShrincsList a (mergeShrincsList b c) :=
+  mergeShrincsList_assoc
+
+example : ∀ (a : List ShrincsKeyState), mergeShrincsList a a = normalizeShrincs a :=
+  mergeShrincsList_idem
+
+-- Projection merge never lowers any SHRINCS counter and preserves exhaustion/compromise flags
+example : ∀ (a b : StateLogProjection) {pk : ByteArray} {k : ShrincsKeyState},
+    a.shrincsKey? pk = some k →
+    ∃ m, (a.merge b).shrincsKey? pk = some m ∧
+      k.nextCounter ≤ m.nextCounter ∧
+      (k.exhausted = true → m.exhausted = true) ∧
+      (k.compromised = true → m.compromised = true) ∧
+      (k.isForcedStateless = true → m.isForcedStateless = true) :=
+  @StateLogProjection.merge_shrincs_ge_left
+
+example : ∀ (a b : StateLogProjection) {pk : ByteArray} {k : ShrincsKeyState},
+    b.shrincsKey? pk = some k →
+    ∃ m, (a.merge b).shrincsKey? pk = some m ∧
+      k.nextCounter ≤ m.nextCounter ∧
+      (k.exhausted = true → m.exhausted = true) ∧
+      (k.compromised = true → m.compromised = true) ∧
+      (k.isForcedStateless = true → m.isForcedStateless = true) :=
+  @StateLogProjection.merge_shrincs_ge_right
+
+-- Authenticated rollback/fork alerts dominate all counters across every merge with stale state
+example : ∀ {p : StateLogProjection}, p.alerts ≠ [] →
+    ∀ (q : StateLogProjection) (pk : ByteArray) (m : ShrincsKeyState),
+    (p.merge q).shrincsKey? pk = some m → m.compromised = true ∧ m.isForcedStateless = true :=
+  @StateLogProjection.merge_alert_compromises_all_left
+
+example : ∀ {p : StateLogProjection}, p.alerts ≠ [] →
+    ∀ (q : StateLogProjection) (pk : ByteArray) (m : ShrincsKeyState),
+    (q.merge p).shrincsKey? pk = some m → m.compromised = true ∧ m.isForcedStateless = true :=
+  @StateLogProjection.merge_alert_compromises_all_right
+
+-- Replay determinism, chunked replay composition, and SHRINCS floor monotonicity
+example : ∀ (p : StateLogProjection) (xs ys : List StateLogEntry),
+    p.replayEntries (xs ++ ys) = (p.replayEntries xs).replayEntries ys :=
+  StateLogProjection.replayEntries_append
+
+example : ∀ (p : StateLogProjection) (entries : List StateLogEntry)
+    {pk : ByteArray} {k : ShrincsKeyState},
+    p.shrincsKey? pk = some k →
+    ∃ k', (p.replayEntries entries).shrincsKey? pk = some k' ∧ FloorLe k k' :=
+  @StateLogProjection.replayEntries_shrincs_monotone
+
+-- Checkpoint compaction preserves all SHRINCS counter floors, exhaustion/compromise flags, and address floors
+example : ∀ (p : StateLogProjection) (seq : UInt64) (hash : ByteArray),
+    let cp := p.makeCheckpoint seq hash
+    cp.compactedThroughSeq = seq ∧
+      cp.compactedThroughHash = hash ∧
+      cp.walletReceiveIndex = p.walletReceiveIndex ∧
+      cp.walletChangeIndex = p.walletChangeIndex ∧
+      ∀ pk k, p.shrincsKey? pk = some k →
+        ∃ ck, lookupShrincs cp.shrincsKeys pk = some ck ∧
+          k.nextCounter ≤ ck.nextCounter ∧
+          (k.exhausted = true → ck.exhausted = true) ∧
+          (k.compromised = true → ck.compromised = true) :=
+  StateLogProjection.makeCheckpoint_preserves_shrincs
+
+example : ∀ (p : StateLogProjection) (seq : UInt64) (hash : ByteArray),
+    let p' := StateLogProjection.empty.applyEvent (.checkpoint (p.makeCheckpoint seq hash))
+    p.walletReceiveIndex ≤ p'.walletReceiveIndex ∧
+      p.walletChangeIndex ≤ p'.walletChangeIndex ∧
+      ∀ pk k, p.shrincsKey? pk = some k →
+        ∃ k', p'.shrincsKey? pk = some k' ∧
+          k.nextCounter ≤ k'.nextCounter ∧
+          (k.exhausted = true → k'.exhausted = true) ∧
+          (k.compromised = true → k'.compromised = true) ∧
+          (k.isForcedStateless = true → k'.isForcedStateless = true) :=
+  StateLogProjection.makeCheckpoint_replay_preserves_floors
+
+-- Projection merge commutativity and idempotence on SHRINCS counter states
+example : ∀ {a b : StateLogProjection},
+    UniqueDeviceHeads a.knownHeads → UniqueDeviceHeads b.knownHeads →
+    (a.merge b).shrincsKeys = (b.merge a).shrincsKeys :=
+  @StateLogProjection.merge_shrincs_comm
+
+example : ∀ {a : StateLogProjection},
+    UniqueDeviceHeads a.knownHeads →
+    (a.alerts ≠ [] → ∀ k ∈ normalizeShrincs a.shrincsKeys, k.compromised = true) →
+    (a.merge a).shrincsKeys = normalizeShrincs a.shrincsKeys :=
+  @StateLogProjection.merge_shrincs_idem
+
+end cloudStateLog
 
 end Winnow.Proofs.Gate
 
