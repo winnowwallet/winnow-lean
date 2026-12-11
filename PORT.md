@@ -242,7 +242,12 @@ What the app does, in `Lean/Winnow/Ledger/Firmware.lean` and `Real.pairLedger`:
   whose key was filed before any firmware was read stays marked `keyPredates` however often it is paired
   again, because updating does not make a key that older firmware handled a new key. The signer's row,
   its detail and the account's screen say which, and link "Move to a new Ledger key".
-- **The move** is a screen of six steps over screens the app already has: update; send the account's
+- **"Don't panic"** is how the move's screen opens: an account that needs two keys needs the phone's too,
+  so the Ledger's key alone moves nothing and there is time to do this carefully. The exception is said
+  where it applies: a flat account whose threshold is 1, or whose recovery path is any one signer and
+  holds the Ledger's key, is told on its own screen to move first (`MultisigInfo.ledgerAlone`); every
+  other marked account is told there is no rush.
+- **The move** is that screen's six steps over screens the app already has: update; send the account's
   balance to this wallet (the old key is needed to sign, so this comes before the reset); give the Ledger
   a new recovery phrase; pair; build and approve a new account; send the coins to it. Between the second
   and the last step the coins are held by the phone's key alone, and the screen says so.

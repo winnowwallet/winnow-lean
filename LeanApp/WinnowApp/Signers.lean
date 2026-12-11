@@ -152,7 +152,7 @@ def signerDetailSections (m : Model) (id : String) : List H :=
         ([.identified (Ids.signerFirmware s.id)
             (if s.standing.needsAttention then warningRow (s.standing.caption s.firmware) else caption (s.standing.caption s.firmware))] ++
          (if s.standing.needsAttention then
-           [.identified Ids.ledgerMoveButton (navLink "Move to a new Ledger key" (some (.signer .openLedgerMove)))]
+           [.identified Ids.ledgerMoveButton (navLink "Don't panic: Move to a new Ledger key" (some (.signer .openLedgerMove)))]
           else []))]
      else []) ++
     [ .section "" "Accounts already built with it are not changed."
@@ -171,8 +171,12 @@ def ledgerMoveSteps : List String :=
   , "6. Send the coins from this wallet to the new account. Then remove the old account and the old Ledger key here." ]
 
 def ledgerMoveSections : List H :=
-  [ .section "" "A report of 10 December 2026 says a Ledger running an OS older than 2.6.0 can expose the private key of a Taproot address. Ledger has not confirmed it and the cause is not public. Winnow's accounts with a Ledger are Taproot, so a Ledger key that was used on older firmware, or whose history Winnow cannot vouch for, is best replaced."
-      [caption "A stolen Ledger key alone cannot spend from an account that also needs this phone's key. It does leave the account with one key fewer than it was built with."]
+  [ .section "Don't panic" "The exception is an account that one key can spend, at once or on its recovery path. Its screen says so: move that one first."
+      [.identified Ids.ledgerDontPanic (.col
+        [ body "Your coins are not behind the Ledger's key alone. An account that needs two keys needs this phone's key too, so someone holding only the Ledger's key can move nothing."
+        , body "That is what multisig is for: one key can fail without the coins going with it. You have time to do this carefully, and the same two keys that protect the coins now are the ones that move them." ])]
+  , .section "What happened" "Until the move, the account is as safe as this phone's key: one key fewer than it was built with."
+      [caption "A report of 10 December 2026 says a Ledger running an OS older than 2.6.0 can expose the private key of a Taproot address. Ledger has not confirmed it and the cause is not public. Winnow's accounts with a Ledger are Taproot, so a Ledger key that was used on older firmware, or whose history Winnow cannot vouch for, is best replaced."]
   , .section "Steps" "Between steps 2 and 6 the coins are held by this phone's key alone."
       [.identified Ids.ledgerMoveSteps (.col (ledgerMoveSteps.map body))]
   , .section "" "Keeping the same recovery phrase and only updating does not make a key that older firmware handled a new key."

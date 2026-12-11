@@ -694,8 +694,11 @@ def multisigAccountSections (m : Model) (id : String) : List H :=
             | none => if a.needsLedgerRegistration then ledgerRegisterRows m a.id else []) ++
            (match a.ledgerCaution with
             | some c =>
-              [ .identified Ids.multisigLedgerCaution (warningRow c)
-              , .identified Ids.ledgerMoveButton (navLink "Move to a new Ledger key" (some (.signer .openLedgerMove))) ]
+              [.identified Ids.multisigLedgerCaution (warningRow c)] ++
+              (match a.ledgerAlone with
+               | some alone => [.identified Ids.multisigLedgerAlone (warningRow alone)]
+               | none => [caption "The Ledger's key alone spends nothing from this account, so there is no rush."]) ++
+              [.identified Ids.ledgerMoveButton (navLink "Don't panic: Move to a new Ledger key" (some (.signer .openLedgerMove)))]
             | none => []))] ++
       (match a.membersHeader with
        | some header =>

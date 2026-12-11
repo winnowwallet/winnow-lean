@@ -3361,6 +3361,18 @@ def testFirmwareIsReadBeforeTheKey : IO Unit := do
   check "its account says so" (caution == some "Firmware never checked. Pair this Ledger again from its home screen.") s!"{caution}"
   let shown := (LeanNative.Html.toWire (.col (multisigAccountSections { (default : Model) with multisig := ← earlier.backend.multisigOverview } legacy))).toJson.compress
   check "…on its screen, with the way to a new key" (hasText shown "Firmware never checked" && hasText shown "Move to a new Ledger key")
+  check "a 2-of-2 is told there is no rush" (hasText shown "alone spends nothing" && hasText shown "Don't panic" &&
+    (((← earlier.accounts).find? (·.id == legacy)).bind (·.ledgerAlone)).isNone)
+  -- an account one key can spend is the exception
+  let (single, _, _) ← earlier.backend.createMultisigAccount "One key" 1 ([[← earlier.keyExpression], before.keys].map (·, none)) none
+  check "a 1-of-2 is told to move first" ((((← earlier.accounts).find? (·.id == single)).bind (·.ledgerAlone)).any (hasText · "Move this account first"))
+  let (lapsing, _, _) ← earlier.backend.createMultisigAccount "Lapsing" 2 ([[← earlier.keyExpression], before.keys].map (·, none)) (some (.fewerSigners 1 144))
+  let lapsingInfo := (← earlier.accounts).find? (·.id == lapsing)
+  check "so is a 2-of-2 whose recovery path is any one signer" ((lapsingInfo.bind (·.ledgerAlone)).any (hasText · "144 blocks")) s!"{lapsingInfo.map (·.ledgerAlone)}"
+  let urgent := (LeanNative.Html.toWire (.col (multisigAccountSections { (default : Model) with multisig := ← earlier.backend.multisigOverview } single))).toJson.compress
+  check "…and its screen does not say there is no rush" (!hasText urgent "no rush" && hasText urgent "Move this account first")
+  let guide := (LeanNative.Html.toWire (.col ledgerMoveSections)).toJson.compress
+  check "the guide opens with why there is time, and names the exception" (hasText guide "Don't panic" && hasText guide "can move nothing" && hasText guide "move that one first")
   device.modify (·.atHome)
   let again ← earlier.backend.pairLedger "Nano X"
   let some after := (← earlier.signers).find? (·.id == again) | throw (IO.userError "no Ledger after")

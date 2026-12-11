@@ -1325,6 +1325,14 @@ def info (r : MultisigAccountRecord) (network : Tx.BitcoinNetwork) (signers : Ar
         let firmware := (signers.find? fun s => s.isLedger && s.masterFingerprint == some l.masterFingerprint).bind (·.firmware)
         let standing := ledgerStanding firmware
         if standing.needsAttention then some (standing.caption (firmware.map firmwareText)) else none
+      ledgerAlone := r.ledger.bind fun l => taproot.bind fun taproot =>
+        -- only said of a flat account, whose leaves are read plainly
+        if taproot.isNested then none
+        else if taproot.threshold == 1 then some "One key spends from this account, so the Ledger's key can by itself. Move this account first."
+        else taproot.recovery.bind fun path =>
+          if path.threshold == 1 && (Ledger.Multisig.ledgerSigner path.keys l.masterFingerprint l.keyPath).isSome then
+            some s!"On the recovery path the Ledger's key alone can spend a coin that has not moved for {path.blocks} blocks. Move this account first."
+          else none
       isNested := account.isNested, membersHeader, memberLines
       signerExpressions := (taproot.map (·.signerExpressions.toList)).getD []
       threshold := account.threshold.toNat, signerCount := account.signers.size

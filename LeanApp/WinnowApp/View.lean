@@ -192,7 +192,7 @@ where routedScreen' (m : Model) : Option H :=
       ([.list (signerDetailSections m id)] ++ overlays m))
   | some .signerKeysAdd => some (signerKeysScreen m (overlays m))
   | some .ledgerMove =>
-    some (.screen "Move to a new Ledger key" (some (.signer .pop)) ([.list ledgerMoveSections] ++ overlays m))
+    some (.screen "Don't panic" (some (.signer .pop)) ([.list ledgerMoveSections] ++ overlays m))
   | none => none
 
 /-- The home (pull to refresh: `syncNow`), or the screen pushed on top of it. -/

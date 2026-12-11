@@ -563,6 +563,9 @@ structure MultisigInfo where
   needsLedgerRegistration : Bool := false
   /-- The registered Ledger's key needs attention (`LedgerStanding.needsAttention`): what to say of it. -/
   ledgerCaution : Option String := none
+  /-- With a caution: the Ledger's key can spend from this account by itself, at once or on its recovery
+  path, so multisig does not cover it and it is the one to move first. -/
+  ledgerAlone : Option String := none
   isNested : Bool := false
   /-- A nested account's members section: its header and one line per member (or per leaf). -/
   membersHeader : Option String := none
