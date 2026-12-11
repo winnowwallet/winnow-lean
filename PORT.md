@@ -214,6 +214,62 @@ Three more changes have no Swift counterpart. Each is described where it is used
   `scripts/secp-vectors` computes without the wallet's code. [SECURITY.md](SECURITY.md#timing-side-channels)
   says what the proofs cover and what they do not.
 
+## Not from upstream: the Ledger's firmware is read before its key (2026-12-10)
+
+On 2026-12-10 a public report said Ledger devices on an OS older than 2.6.0 can expose the private key of
+a Taproot address "under certain conditions", and that Taproot funds were being taken. When this was
+written Ledger had confirmed nothing, the cause was not public, and the report named no device model.
+Every account Winnow builds with a Ledger is `tr(NUMS, sortedmulti_a(…))`, so the Ledger's key in one is
+a Taproot script-path key. A stolen Ledger key cannot spend alone from an account that also needs the
+phone's key; it leaves the account one key short of what it was built with.
+
+What the app does, in `Lean/Winnow/Ledger/Firmware.lean` and `Real.pairLedger`:
+
+- **Reads the firmware where it can be read.** The Bitcoin app cannot say what OS it runs on. The home
+  screen can: `B0 01` answers `BOLOS` and the OS version, `E0 01` the target id (the model) and the same
+  version, and the two must agree. Pairing therefore starts on the home screen; with the Bitcoin app open
+  and no home-screen answer in the last fifteen minutes, pairing is refused with the step to take. On a
+  real Ledger pairing is two taps: the home screen answers the first, the Bitcoin app the second.
+- **One table of floors** (`Firmware.floor?`): Nano X, 2.6.0. That reading of the report is ours: the
+  Nano X is the model whose OS is numbered 2.x. A model with no entry is judged `unlisted` and said to be
+  so; it is paired, since refusing it would refuse every Stax and Flex on a report that does not name
+  them. When Ledger publishes the affected versions, the table is the one place to change.
+- **Refuses only what creates new exposure.** A Ledger below its floor gives no key. Nothing of an
+  existing account is blocked: it registers, shows addresses and signs as before, because the way out of
+  an exposed key is to spend from it.
+- **Records what was read** on the signer (`SignerRecord.firmware`, omitted when absent, so older
+  versions and the Swift app read the file as before). A Ledger with no record is "never checked"; one
+  whose key was filed before any firmware was read stays marked `keyPredates` however often it is paired
+  again, because updating does not make a key that older firmware handled a new key. The signer's row,
+  its detail and the account's screen say which, and link "Move to a new Ledger key".
+- **"Don't panic"** is how the move's screen opens: an account that needs two keys needs the phone's too,
+  so the Ledger's key alone moves nothing and there is time to do this carefully. The exception is said
+  where it applies: a flat account whose threshold is 1, or whose recovery path is any one signer and
+  holds the Ledger's key, is told on its own screen to move first (`MultisigInfo.ledgerAlone`); every
+  other marked account is told there is no rush.
+- **The move** is that screen's six steps over screens the app already has: update; send the account's
+  balance to this wallet (the old key is needed to sign, so this comes before the reset); give the Ledger
+  a new recovery phrase; pair; build and approve a new account; send the coins to it. Between the second
+  and the last step the coins are held by the phone's key alone, and the screen says so.
+
+Limits, stated rather than hidden:
+
+- The two commands and their answers' layout are as Ledger's own client sends and parses them
+  (`getAppAndVersion`, `getVersion` in LedgerHQ/ledger-live); the five target ids are from memory of the
+  same source and were not re-read. None of it has been run against a device from this tree; `ledger-test` covers the client against the simulator and against
+  malformed answers. A recorded session from a real Nano X belongs with issue #144.
+- The phone cannot tell that the Ledger that gives the key is the one whose home screen answered. The
+  person holding both can; the window is fifteen minutes.
+- A firmware version is what the device says it is. This check is against an honest, outdated Ledger,
+  not a dishonest one.
+- A passing check says nothing of what the Ledger ran before, or of a recovery phrase that older
+  firmware already used. Only a phrase made on updated firmware is known to be new.
+
+Tests: `ledger-test`'s "firmware" section; `multisig-app-test`'s `testFirmwareIsReadBeforeTheKey` (the
+refusal, the two taps, the lapse, an unlisted model, a key older than the check, the account's caution,
+the guide's order). Test mode's simulated Ledger sits on its home screen and opens the Bitcoin app when a
+command for it arrives, so the journeys pair with one tap.
+
 ## Tracking upstream "one wallet" (#259, with #256 nested multisig)
 
 The next upstream step is winnowwallet/winnow#259 at d2ca878, which includes #256 (nested multisig).

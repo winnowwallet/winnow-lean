@@ -154,13 +154,21 @@ def append (s : SignerStore) (keys : StoreKeyVault) (writeData : WriteData) (r :
 /-- `addLedger(name:key:fingerprint:)`: files a paired Ledger; pairing the same Ledger again renames the
 record it has rather than adding a copy. -/
 def addLedger (s : SignerStore) (keys : StoreKeyVault) (writeData : WriteData) (name key : String)
-    (fingerprint : UInt32) (id : String) (addedAt : Float) : RM (SignerStore × SignerRecord) := do
+    (fingerprint : UInt32) (id : String) (addedAt : Float) (firmware : Option SignerFirmware := none) :
+    RM (SignerStore × SignerRecord) := do
   s.requireReadable
   let name ← usableName name
   if let some i := s.records.findIdx? (fun r => r.isLedger && r.masterFingerprint == some fingerprint && r.keys == #[key]) then
-    let next ← s.mutate keys writeData (s.records.modify i fun r => { r with name })
+    -- the firmware read now replaces the one on file; a key filed before any was read stays marked so
+    let refiled (r : SignerRecord) : Option SignerFirmware :=
+      match firmware, r.firmware with
+      | some f, some old => some { f with keyPredates := old.keyPredates }
+      | some f, none => some { f with keyPredates := true }
+      | none, old => old
+    let next ← s.mutate keys writeData (s.records.modify i fun r => { r with name, firmware := refiled r })
     return (next, next.records[i]!)
-  let r : SignerRecord := { id, kind := .ledger, name, keys := #[key], masterFingerprint := some fingerprint, addedAt }
+  let r : SignerRecord :=
+    { id, kind := .ledger, name, keys := #[key], masterFingerprint := some fingerprint, addedAt, firmware }
   -- the record must be what `validate` takes back from disk
   validateKind r s.network
   return (← s.append keys writeData r, r)

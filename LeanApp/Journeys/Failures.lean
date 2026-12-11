@@ -1,3 +1,5 @@
+import LeanNative.Journey
+import LeanNative.Journey.English
 import Journeys.Screens
 
 /-! # Journeys in which the shell's answers fail
@@ -7,244 +9,262 @@ must show the failure where the person is, then go on when the next answer is go
 failure screens `Model.fail` routes to (the journeys' `coverage.json` names the ones still never shown). -/
 
 namespace WinnowJourneys
-open Lean LeanNative LeanNative.Journey WinnowApp.Ids
+open Lean LeanNative LeanNative.Journey LeanNative.Journey.English WinnowApp.Ids
 
 /-- What the app says when the Keychain answers as a locked device's does (`errSecInteractionNotAllowed`). -/
-def keychainLocked : Find := .text "can only be unlocked while Winnow is on screen and the device is unlocked"
+def keychainLockedText : String := "can only be unlocked while Winnow is on screen and the device is unlocked"
+def keychainLocked : Find := .text keychainLockedText
 
 /-- With device authentication asked for as on a phone (`WINNOW_E2E_DEVICE_AUTH=1`): the person cancelling it
 before creating the wallet, the Keychain refusing the new wallet's key, the person cancelling before the recovery
 phrase, the Keychain refusing to read the phrase under the authentication, the person cancelling before the backup
 file, and the Keychain refusing to delete the wallet. In a simulator the shell is the real one:
 the journey says so and does nothing. -/
-def capabilityFailures : Journey := ⟨"capabilityFailures", do
-  unless ← headless do
-    log "the shell's answers fail only headless"
-    return
-  let r ← Run.new "capfail"
-  r.launch "capfail" [("WINNOW_E2E_DEVICE_AUTH", "1")]
+def capabilityFailures : Journey :=
+  journey "Device authentication cancels and Keychain errors stay contained"
+    "Running headless with device authentication enabled, cancelling auth before wallet creation, recovery phrase reveal, or backup file export leaves state intact, while Keychain errors surface clear explanations where the person is."
+    (slug := "capabilityFailures")
+  where
+    unless ← headless do
+      log "the shell's answers fail only headless"
+      return
+    let r ← Run.new "capfail"
+    r.launch "capfail" [("WINNOW_E2E_DEVICE_AUTH", "1")]
 
-  step "the person cancels the authentication before creating: no wallet, nothing said" do
-    waitFor createWalletButton 60
-    failNext "auth"
-    tap createWalletButton
-    waitUntil 10 "Create new wallet is not enabled again" do return (← state createWalletButton).enabled
-    expect (!(← exists? receiveButton)) "a wallet was created although the authentication was cancelled"
-    expect (!(← exists? keychainLocked)) "a cancelled authentication was reported as a failure"
+    step "Abort 'auth' before 'Create new wallet' and remain on onboarding" do
+      waitFor createWalletButton 60
+      failNext "auth"
+      click "Create new wallet"
+      isEnabled "Create new wallet" (within := 10)
+      seeNo (Find.id receiveButton) (within := 1)
+      seeNo keychainLocked (within := 1)
 
-  step "the Keychain refuses the new wallet's key: onboarding says why, and Create again makes it" do
-    failNext "keychain.add"
-    tap createWalletButton
-    waitFor keychainLocked 20
-    shot "fail-01-create"
-    createWallet
-    expectGone keychainLocked
+    step "Inject 'keychain.add' error on create, see the notice, then create via 'Create new wallet'" do
+      failNext "keychain.add"
+      click "Create new wallet"
+      see keychainLockedText (within := 20)
+      checkpoint "fail-01-create" "Onboarding explains the Keychain error saying 'device is unlocked'"
+      createWallet
+      seeNo keychainLocked (within := 5)
 
-  step "the person cancels the authentication before the phrase: nothing shown, nothing said" do
-    openSettings
-    scrolled revealPhraseButton
-    failNext "auth"
-    tap revealPhraseButton
-    waitUntil 10 "Show recovery phrase is not enabled again" do return (← state revealPhraseButton).enabled
-    expect (!(← exists? (.nav "Recovery phrase"))) "the phrase was shown although the authentication was cancelled"
-    expect (!(← exists? keychainLocked)) "a cancelled authentication was reported as a failure"
+    step "Abort 'auth' before 'Show recovery phrase' and stay in Settings" do
+      openSettings
+      scrolled revealPhraseButton
+      failNext "auth"
+      click "Show recovery phrase"
+      isEnabled "Show recovery phrase" (within := 10)
+      seeNo (Find.nav "Recovery phrase") (within := 1)
+      seeNo keychainLocked (within := 1)
 
-  step "the Keychain refuses to read the phrase: the Backup section says why" do
-    -- the read made under the authentication, not the app's own reads in the background
-    failNext "keychain.get" (when := [("context", "*")])
-    tap revealPhraseButton
-    waitFor keychainLocked 20
-    shot "fail-02-reveal"
-    expect (!(← exists? (.nav "Recovery phrase"))) "the phrase was shown although it could not be read"
+    step "Inject 'keychain.get' error on 'Show recovery phrase' and display the Backup notice" do
+      -- the read made under the authentication, not the app's own reads in the background
+      failNext "keychain.get" (when := [("context", "*")])
+      click "Show recovery phrase"
+      see keychainLockedText (within := 20)
+      checkpoint "fail-02-reveal" "Backup section displays the Keychain error saying 'device is unlocked'"
+      seeNo (Find.nav "Recovery phrase") (within := 1)
 
-  step "the person cancels the authentication before a backup file with the phrase: no file, nothing said" do
-    scrolled exportBundleButton
-    tap exportBundleButton
-    -- only a file with the recovery phrase is asked for as showing the phrase is
-    tap (.text "^Include recovery phrase$")
-    failNext "auth"
-    tap (.button "Create backup file")
-    tap (.alert "Export with phrase")
-    waitUntil 10 "Create backup file is not enabled again" do return (← state (.button "Create backup file")).enabled
-    expect (!(← exists? (.text "^Includes your recovery words"))) "a backup file was made although the authentication was cancelled"
-    tap (.button "Close")
+    step "Abort 'auth' before exporting a backup file with 'Include recovery phrase'" do
+      scrolled exportBundleButton
+      click "Save a backup file"
+      -- only a file with the recovery phrase is asked for as showing the phrase is
+      turnOn "Include recovery phrase"
+      failNext "auth"
+      click "Create backup file"
+      click (Find.alert "Export with phrase")
+      isEnabled "Create backup file" (within := 10)
+      seeNo "Includes your recovery words" (within := 1)
+      click "Close"
 
-  step "the Keychain refuses to delete the wallet: the alert says it could not" do
-    scrolled (.button "Delete wallet from this device")
-    tap (.button "Delete wallet from this device")
-    failNext "keychain.delete" (times := 10)
-    failNext "keychain.clear" (times := 10)
-    tap (.alert "Delete wallet")
-    waitFor (.text "^Could not delete the wallet$") 30
-    shot "fail-03-delete"
-    tap (.alert "OK")⟩
+    step "Inject 'keychain.delete' error on deletion and display 'Could not delete the wallet'" do
+      scrolled (.button "Delete wallet from this device")
+      click "Delete wallet from this device"
+      failNext "keychain.delete" (times := 10)
+      failNext "keychain.clear" (times := 10)
+      click (Find.alert "Delete wallet")
+      see "Could not delete the wallet" (within := 30)
+      checkpoint "fail-03-delete" "Alert displays 'Could not delete the wallet'"
+      click (Find.alert "OK")
 
 /-- Winnow's own operations made to fail (`Run.fail`, test mode's `WinnowApp.Faults`) and user-facing input
 errors: an unreadable backup file, a fresh receive address, a label's save, a person's invalid paste and save
 failure, the backup file export, resetting peers, a malformed multisig descriptor, and an invalid signer key.
 Each failure is shown and screenshotted where the person is so the UI can be reviewed, nothing breaks, and the
 next try works. The control file is the host's, so this runs in a simulator as headless. -/
-def backendFailures : Journey := ⟨"backendFailures", do
-  let r ← Run.new "backendfail"
-  r.launch "backendfail"
+def backendFailures : Journey :=
+  journey "App-level backend faults and malformed inputs explain themselves and recover on retry"
+    "Injected faults and malformed inputs across file import, Receive fresh address, label saving, Saved recipients, backup file export, peer reset, multisig descriptor join, and signer key entry each surface an inline message and complete on retry."
+    (slug := "backendFailures")
+  where
+    let r ← Run.new "backendfail"
+    r.launch "backendfail"
 
-  step "a malformed backup file on Restore from a file says why before onboarding continues" do
-    waitFor importWalletButton 60
-    tap importWalletButton
-    waitFor importVerifyButton 20
-    r.paste "not-json" (.button "Paste from clipboard")
-    scrolled importVerifyButton
-    tap importVerifyButton
-    waitFor (.beginning "The data couldn’t be read") 20
-    shot "fail-09-import"
-    tap (.button "Close")
-    expectGone importVerifyButton 10
+    step "Paste malformed data on 'Restore from a file' and see the parse error" do
+      waitFor importWalletButton 60
+      click "Restore from a file"
+      waitFor importVerifyButton 20
+      r.paste "not-json" "Paste from clipboard"
+      scrolled importVerifyButton
+      click "Import and verify"
+      see "The data couldn’t be read" (within := 20)
+      checkpoint "fail-09-import" "Restore from a file shows \"The data couldn’t be read\""
+      click "Close"
+      seeNo (Find.id importVerifyButton) (within := 10)
 
-  step "create the wallet" do createWallet
+    step "Create the wallet via 'Create new wallet'" do
+      createWallet
+      see "Receive"
 
-  let shown ← step "a fresh address cannot be made: Receive says why and keeps the address it showed" do
-    let shown ← Receive.address
-    r.fail "receive.fresh"
-    tap freshAddressButton
-    waitFor journeyFault 20
-    shot "fail-10-receive"
-    expectEq "the address Receive shows" (← text receiveAddress) shown
-    tap freshAddressButton
-    waitUntil 20 "Receive did not show a fresh address" do return (← text receiveAddress) != shown
-    expectGone journeyFault
-    pure shown
+    let shown ← stepResult "Fault on 'New address' shows the fault notice and recovers on the next tap" do
+      let shown ← Receive.address
+      r.fail "receive.fresh"
+      click "New address"
+      see journeyFaultText (within := 20)
+      checkpoint "fail-10-receive" "Receive displays 'A failure the journey asked for' while keeping the address"
+      see (Find.id receiveAddress) is shown
+      click "New address"
+      waitUntil 20 "Receive did not show a fresh address" do return (← text receiveAddress) != shown
+      seeNo journeyFault (within := 5)
+      pure shown
 
-  step "the label cannot be saved: the editor says why, and Save again keeps it" do
-    tap (.button "Label this address")
-    type receiveAddressLabelField "Rent"
-    r.fail "store.write.receive-labels.json"
-    tap saveReceiveAddressLabelButton
-    waitFor journeyFault 20
-    shot "fail-11-label"
-    tap saveReceiveAddressLabelButton
-    waitFor (.button "Edit label") 20
-    Receive.close
+    step "Fault on 'Save label' reports the error and saves 'Rent' on retry" do
+      click "Label this address"
+      enter "Rent" into (Find.id receiveAddressLabelField)
+      r.fail "store.write.receive-labels.json"
+      click "Save label"
+      see journeyFaultText (within := 20)
+      checkpoint "fail-11-label" "Label editor displays 'A failure the journey asked for'"
+      click "Save label"
+      see "Edit label" (within := 20)
+      Receive.close
 
-  step "Add person refuses an invalid paste, reports a save failure, and saves on retry" do
-    tap openSendButton
-    scrolled savedRecipientsButton
-    tap savedRecipientsButton
-    waitFor addPersonToolbarButton 10
-    tap addPersonToolbarButton
-    waitFor personPasteButton 10
-    r.paste "not-a-bitcoin-address" personPasteButton
-    waitFor (.beginning "That isn't a valid Bitcoin address") 20
-    shot "fail-14-person-paste"
-    r.paste shown personPasteButton
-    scrolled personNameField
-    type personNameField "Alice"
-    scrolled personSaveButton
-    waitUntil 10 "Save did not enable" do return (← state personSaveButton).enabled
-    r.fail "store.write.people.json"
-    tap personSaveButton
-    waitFor journeyFault 20
-    shot "fail-15-person-save"
-    tap personSaveButton
-    expectGone personSaveButton 20
-    waitFor (.button "Alice") 20
-    tap (.button "Done")
-    expectGone addPersonToolbarButton 10
-    tap closeSendButton
-    expectGone closeSendButton 10
+    step "Saved recipients blocks malformed input, reports a save fault, and saves 'Alice' on retry" do
+      click "Send"
+      scrolled savedRecipientsButton
+      click "Saved recipients"
+      waitFor addPersonToolbarButton 10
+      click "Add"
+      waitFor personPasteButton 10
+      r.paste "not-a-bitcoin-address" "Paste from clipboard"
+      see "That isn't a valid Bitcoin address" (within := 20)
+      checkpoint "fail-14-person-paste" "Add person displays \"That isn't a valid Bitcoin address\""
+      r.paste shown "Paste from clipboard"
+      scrolled personNameField
+      enter "Alice" into "Name"
+      scrolled personSaveButton
+      isEnabled "Save" (within := 10)
+      r.fail "store.write.people.json"
+      click "Save"
+      see journeyFaultText (within := 20)
+      checkpoint "fail-15-person-save" "Add person displays 'A failure the journey asked for' on save"
+      click "Save"
+      seeNo (Find.id personSaveButton) (within := 20)
+      see "Alice" (within := 20)
+      click "Done"
+      seeNo (Find.id addPersonToolbarButton) (within := 10)
+      click (Find.id closeSendButton)
+      seeNo (Find.id closeSendButton) (within := 10)
 
-  step "the backup file cannot be written: the sheet says why, and Create again makes it" do
-    openSettings
-    scrolled exportBundleButton
-    tap exportBundleButton
-    r.fail "export"
-    tap (.button "Create backup file")
-    waitFor journeyFault 20
-    shot "fail-12-export"
-    tap (.button "Create backup file")
-    waitFor (.text "^Recovery words are not included") 20
-    tap (.button "Close")
+    step "Fault on 'Create backup file' reports the error and completes on retry" do
+      openSettings
+      scrolled exportBundleButton
+      click "Save a backup file"
+      r.fail "export"
+      click "Create backup file"
+      see journeyFaultText (within := 20)
+      checkpoint "fail-12-export" "Backup file sheet displays 'A failure the journey asked for'"
+      click "Create backup file"
+      see "Recovery words are not included" (within := 20)
+      click "Close"
 
-  step "the peers cannot be reset: the page says why" do
-    scrolled networkPeersButton
-    tap networkPeersButton
-    scrolled (.button "Reset and shuffle peers")
-    tap (.button "Reset and shuffle peers")
-    r.fail "peers.reset"
-    tap (.alert "Reset and shuffle peers")
-    waitFor journeyFault 20
-    shot "fail-13-peers"
+    step "Fault on 'Reset and shuffle peers' reports the error on Peers and routing" do
+      scrolled networkPeersButton
+      click "Peers and routing"
+      scrolled (.button "Reset and shuffle peers")
+      click "Reset and shuffle peers"
+      r.fail "peers.reset"
+      click (Find.alert "Reset and shuffle peers")
+      see journeyFaultText (within := 20)
+      checkpoint "fail-13-peers" "Peers and routing displays 'A failure the journey asked for'"
 
-  step "Join an account explains an invalid descriptor, and Save keys explains an invalid signer key" do
-    tap .back
-    scrolled multisigAccountsButton
-    tap multisigAccountsButton
-    waitFor multisigAddButton 10
-    tap multisigAddButton
-    waitFor multisigDescriptorPasteButton 10
-    r.paste "tr(not-a-descriptor)" multisigDescriptorPasteButton
-    waitFor (.beginning "The operation couldn’t be completed") 20
-    shot "fail-16-multisig-descriptor"
-    tap .back
-    tap .back
-    scrolled signersButton
-    tap signersButton
-    waitFor signersAddKeysButton 10
-    tap signersAddKeysButton
-    waitFor signerKeysPasteButton 10
-    type signerKeysNameField "Desk"
-    r.paste "not-a-key" signerKeysPasteButton
-    waitFor signerKeysError 20
-    shot "fail-17-signer-keys"⟩
+    step "Paste a malformed descriptor in 'Join an account' and malformed key in 'Save keys someone sent'" do
+      click Find.back
+      scrolled multisigAccountsButton
+      click "Multisig accounts"
+      waitFor multisigAddButton 10
+      click "Join an account"
+      waitFor multisigDescriptorPasteButton 10
+      r.paste "tr(not-a-descriptor)" "Paste"
+      see "The operation couldn’t be completed" (within := 20)
+      checkpoint "fail-16-multisig-descriptor" "Join an account displays \"The operation couldn’t be completed\""
+      click Find.back
+      click Find.back
+      scrolled signersButton
+      click "Hardware wallets and keys"
+      waitFor signersAddKeysButton 10
+      click "Save keys someone sent"
+      waitFor signerKeysPasteButton 10
+      enter "Desk" into "Name"
+      r.paste "not-a-key" "Paste keys"
+      waitFor signerKeysError 20
+      let keyErr ← text signerKeysError
+      expect (!keyErr.isEmpty) "signerKeysError was empty"
+      see "Paste keys"
+      checkpoint "fail-17-signer-keys" "Save keys screen displays 'Paste keys' and the validation error for 'Desk'"
 
 /-- A payment whose broadcast fails (Winnow's `broadcast` point), and its fee bump's: each is said on the screen
 the person is on, the node is given nothing, and the next try works. (A payment's details are loaded only for a
 send whose outputs the wallet does not hold, one made on another device: `payment.details` is for such a journey.) -/
-def paymentFailures : Journey := ⟨"paymentFailures", do
-  let r ← Run.new "payfail"
-  let h := r.host
-  r.launch "payfail"
-  createWallet
+def paymentFailures : Journey :=
+  journey "Broadcast faults on Send and Bump fee stay on screen and retry cleanly"
+    "When broadcasting a payment or its fee-bump replacement faults, Winnow shows the error in place, leaves the node's mempool untouched, and sends cleanly on retry."
+    (slug := "paymentFailures")
+  where
+    let r ← Run.new "payfail"
+    let h := r.host
+    r.launch "payfail"
+    createWallet
 
-  step "the node funds the wallet" do
-    let address ← Receive.address
-    Receive.close
-    discard <| h.fund address funding
-    waitForBalance funding
+    step "Fund the wallet to '5,000,000 sats' on regtest" do
+      let address ← Receive.address
+      Receive.close
+      discard <| h.fund address funding
+      waitForBalance funding
 
-  let destination ← h.bankAddress
-  let txid ← step "the payment cannot be broadcast: Send says why, the node is given nothing, and Send again sends it" do
-    tap openSendButton
-    Send.fill r destination payment
-    discard <| Send.expectReview destination payment
-    let before ← h.mempool
-    r.fail "broadcast"
-    tap sendButton
-    waitFor journeyFault 30
-    shot "fail-20-send"
-    expectEq "the node's mempool" (← h.mempool) before
-    tap (.button "Edit payment")
-    tap reviewButton
-    waitFor sendButton 30
-    discard <| Send.expectReview destination payment
-    let txid ← Send.send h
-    h.expectPays txid destination payment
-    waitFor broadcastPending 30
-    pure txid
+    let destination ← h.bankAddress
+    let txid ← stepResult "Fault on 'Send payment' keeps the mempool clean and retries to 'Waiting for confirmation'" do
+      click "Send"
+      Send.fill r destination payment
+      discard <| Send.expectReview destination payment
+      let before ← h.mempool
+      r.fail "broadcast"
+      click "Send payment"
+      see journeyFaultText (within := 30)
+      checkpoint "fail-20-send" "Send review displays 'A failure the journey asked for'"
+      expectEq "the node's mempool" (← h.mempool) before
+      click "Edit payment"
+      click "Review payment"
+      waitFor sendButton 30
+      discard <| Send.expectReview destination payment
+      let txid ← Send.send h
+      h.expectPays txid destination payment
+      see "Waiting for confirmation" (within := 30)
+      pure txid
 
-  step "the fee bump cannot be broadcast: the sheet says why, the payment stays, and Sign again replaces it" do
-    backToWalletList
-    scrolled (historyPayment txid)
-    tap (historyPayment txid)
-    Bump.start
-    let current := (digits (← text bumpCurrentRate)).getD 1
-    discard <| Bump.review (toString (current + 5))
-    let before ← h.mempool
-    r.fail "broadcast"
-    scrolled bumpSignButton
-    tap bumpSignButton
-    waitFor journeyFault 30
-    shot "fail-22-bump"
-    expectEq "the node's mempool" (← h.mempool) before
-    discard <| Bump.replace h⟩
+    step "Fault on 'Sign & replace' keeps the original payment and retries the fee bump" do
+      backToWalletList
+      scrolled (historyPayment txid)
+      click (Find.id (historyPayment txid))
+      Bump.start
+      let current := (digits (← text bumpCurrentRate)).getD 1
+      discard <| Bump.review (toString (current + 5))
+      let before ← h.mempool
+      r.fail "broadcast"
+      scrolled bumpSignButton
+      click "Sign & replace"
+      see journeyFaultText (within := 30)
+      checkpoint "fail-22-bump" "Bump fee sheet displays 'A failure the journey asked for'"
+      expectEq "the node's mempool" (← h.mempool) before
+      discard <| Bump.replace h
 
 end WinnowJourneys

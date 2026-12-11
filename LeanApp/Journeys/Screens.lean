@@ -1,29 +1,29 @@
 import LeanNative.Journey
+import LeanNative.Journey.English
 import WinnowApp.Ids
+import WinnowApp.Format
 import Journeys.Host
 
-/-! # The journeys' app side: steps, the launch, and the screens as a person uses them
+/-! # The journeys' app side: English steps, the launch, and the screens as a person uses them
 
-A journey is a list of named steps. Each step is a few of these helpers, named for what a person does on a
-screen (`createWallet`, `Send.fill`, `Builder.setRecoveryDays`), with the driver mechanics (which control, how
-long to hold a stepper, when to scroll) kept here. The controls are named by `WinnowApp.Ids`, the same
-definitions the views use, so a control a journey names but no view gives does not compile.
-
-A step that cannot be done fails with the step's name, the driver's reason and what was on screen, so the
-journeys themselves carry no messages or timeouts beyond the few waits that are longer than the driver's. -/
+Each journey is written in `LeanNative.Journey.English` (`journey "Title" "Story" (slug := "...") where`)
+using structured English steps, visible-English actions (`click`, `enter ... into`, `choose ... from`,
+`turnOn`/`turnOff`, `see`, `see ... is`, `seeNo`, `isEnabled`, `isDisabled`), and visual QA checkpoints
+(`checkpoint`, `themedCheckpoint`). Screen helpers keep driver mechanics (stepper repeats, scrolling, clipboard
+fixture) out of the stories, using visible English labels for unique controls and `WinnowApp.Ids` where rows
+are dynamic, repeated, or unlabeled. -/
 
 namespace WinnowJourneys
-open Lean LeanNative.Journey WinnowApp.Ids
+open Lean LeanNative.Journey LeanNative.Journey.English WinnowApp.Ids
 
-/-- A named phase of a journey, logged with its time; a failure inside says which step it was in. -/
-def step (name : String) (body : UI α) : UI α := do
-  let start ← IO.monoMsNow
-  try
-    let a ← body
-    let ms := (← IO.monoMsNow) - start
-    say s!"  ✓ {name} ({ms / 1000}.{ms % 1000 / 100} s)"
-    pure a
-  catch e => failure s!"{name}: {e}"
+/-- Runs one structured English `step` that yields a value (delegating to `LeanNative.Journey.English.runStep`). -/
+def stepResult (claim : String) (body : UI α) : UI α := do
+  let out ← IO.mkRef (none : Option α)
+  LeanNative.Journey.English.runStep claim do
+    out.set (some (← body))
+  match ← out.get with
+  | some a => pure a
+  | none => failure s!"step {claim}: produced no result"
 
 /-- Scrolls to the element; the journey fails if it cannot be brought into view. -/
 def scrolled (f : Find) : UI Unit := do
@@ -50,12 +50,13 @@ def captureSimulator (device listed : Json) (requested : Option String := none) 
 /-- Cached UDID of the booted capture simulator for this shard run. -/
 private initialize captureSimUDID : IO.Ref (Option String) ← IO.mkRef none
 
-/-- Keep the gallery's original screenshot, plus real light/dark variants for the homepage. The fresh
-test wallet uses System appearance. Change only the test simulator, without navigating away from a
-sheet or losing its state, and restore its appearance even when a screenshot fails. Optional framing
-uses the existing scroll helper after the original shot. Headless stays as-is. -/
-def themedShot (name : String) (prepare : UI Unit := pure ()) : UI Unit := do
-  shot name
+/-- Records an English visual QA `checkpoint` (`<name>`), plus real light/dark simulator variants for the
+homepage gallery. The fresh test wallet uses System appearance. Changes only the test simulator, without
+navigating away from a sheet or losing its state, and restores its appearance even when a screenshot fails.
+Optional framing uses the existing scroll helper after the primary checkpoint shot. Headless records the
+checkpoint snapshot only. -/
+def themedCheckpoint (name : String) (claim : String) (prepare : UI Unit := pure ()) : UI Unit := do
+  checkpoint name claim
   if (← read).mode == .wire then return
   prepare
   let simctl (args : Array String) : IO String := do
@@ -68,7 +69,7 @@ def themedShot (name : String) (prepare : UI Unit := pure ()) : UI Unit := do
       let some config ← IO.getEnv "WINNOW_UI_CONFIG" | failure "no UI fixture for themed capture"
       let device ← field (← readJson config) "device"
       let listed ← simctl #["list", "devices", "booted", "--json"]
-      let requested ← IO.getEnv "UI_SIMULATOR"
+      let requested := (← IO.getEnv "LEANNATIVE_SIMULATOR_UDID") <|> (← IO.getEnv "UI_SIMULATOR")
       match Json.parse listed >>= (fun devices => captureSimulator device devices requested) with
       | .ok id =>
         captureSimUDID.set (some id)
@@ -136,8 +137,11 @@ def Run.fail (r : Run) (point : String) (times : Nat := 1) : IO Unit := do
   let fault := Json.mkObj [("id", Json.str (← randomHex 6)), ("point", Json.str point), ("times", toJson times)]
   r.setControl "faults" (toJson (faults.push fault))
 
+/-- The text of a failure a journey asked for (`Run.fail`), wherever the app shows it. -/
+def journeyFaultText : String := "A failure the journey asked for"
+
 /-- The message of a failure a journey asked for (`Run.fail`), wherever the app shows it. -/
-def journeyFault : Find := .text "A failure the journey asked for"
+def journeyFault : Find := .text journeyFaultText
 
 /-- The app in test mode on the fixture's node, as its only peer, with a fresh seed; `extra` adds to the
 environment or replaces in it. -/
@@ -149,9 +153,9 @@ def Run.launch (r : Run) (run : String) (extra : List (String × String) := []) 
   LeanNative.Journey.launch (base.filter (fun (k, _) => !(extra.any (·.1 == k))) ++ extra)
 
 /-- Pastes `text` through the app's Paste button `button`. -/
-def Run.paste (r : Run) (text : String) (button : Find) : UI Unit := do
+def Run.paste [IntoClick α] (r : Run) (text : String) (button : α) : UI Unit := do
   r.clipboard text
-  tap button
+  click button
 
 /-! ## Onboarding and home -/
 
@@ -160,9 +164,10 @@ def Run.paste (r : Run) (text : String) (button : Find) : UI Unit := do
 def createWallet (bluetooth := false) : UI Unit := do
   waitFor createWalletButton 60
   shot "01-onboarding"
-  tap createWalletButton
+  click "Create new wallet"
   if bluetooth then
     waitFor bluetoothIntroCard 60
+    see "Find your Ledger nearby"
   else
     waitFor receiveButton 60
     waitFor balanceText 30
@@ -170,11 +175,11 @@ def createWallet (bluetooth := false) : UI Unit := do
 def balance : UI (Option Nat) := amount balanceText
 
 /-- The balance reaches `target` (the wallet's, or `f`'s). -/
-def waitForBalance (target : Nat) (f : Find := balanceText) : UI Unit :=
-  waitUntil 90 s!"the balance did not reach {target}" (every := 0.25) do return (← amount f) == some target
+def waitForBalance (target : Nat) (f : Find := balanceText) (within : Float := 90) : UI Unit := do
+  see f is (WinnowApp.satsText target) (within := within)
 
-def waitSynced : UI Unit :=
-  waitUntil 60 "sync is not Up to date" do return (← text syncSummaryText) == "Up to date"
+def waitSynced : UI Unit := do
+  see (Find.id syncSummaryText) is "Up to date" (within := 60)
 
 /-- Back to the home: the Send sheet closed, and whatever is pushed (Settings, the builder and the account it
 opened) popped. -/
@@ -194,21 +199,21 @@ def backToWalletList : UI Unit := do
 /-- The home's Settings button: Appearance, Network, Security, Backup. -/
 def openSettings : UI Unit := do
   waitFor settingsButton 10
-  tap settingsButton
+  click "Settings"
   waitFor networkSyncButton 10
 
 /-- Settings → Security → Multisig accounts: Create, Join and the accounts. -/
 def openMultisigAccounts : UI Unit := do
   openSettings
   scrolled multisigAccountsButton
-  tap multisigAccountsButton
+  click "Multisig accounts"
   waitFor multisigBuildButton 10
 
 /-- The home's account row: its page. -/
 def openAccountRow (account : String) : UI Unit := do
   waitFor (multisigAccount account) 30
   scrolled (multisigAccount account)
-  tap (multisigAccount account)
+  click (Find.id (multisigAccount account))
 
 /-! ## Receive -/
 
@@ -217,7 +222,7 @@ namespace Receive
 /-- Opens Receive and reads the address it shows. The first address of a run on a simulator just booted can take
 longer than 30 s (the first journey of a CI shard timed out at 30 twice: #133, #134). -/
 def address : UI String := do
-  tap receiveButton
+  click "Receive"
   -- If Home was still settling when tapped and the Receive sheet did not open, tap once more rather than
   -- waiting 90 s on Home.
   unless ← exists? closeReceiveButton 5 do
@@ -227,7 +232,7 @@ def address : UI String := do
   expect (address.startsWith "bcrt1") s!"not a regtest address: {address}"
   return address
 
-def close : UI Unit := tap closeReceiveButton
+def close : UI Unit := click "Done"
 
 end Receive
 
@@ -237,15 +242,15 @@ namespace Send
 
 /-- The destination pasted and the amount typed, and the review opened. -/
 def fill (r : Run) (destination : String) (sats : Nat) : UI Unit := do
-  r.paste destination pasteDestinationButton
-  type amountField (toString sats)
-  tap reviewButton
+  r.paste destination "Paste"
+  enter (toString sats) into (Find.id amountField)
+  click "Review payment"
   waitFor sendButton 30
 
 /-- The review's destination and amount are what was entered; the fee it shows. -/
 def expectReview (destination : String) (sats : Nat) : UI Nat := do
-  expectEq "the reviewed destination" (← text reviewDestination) destination
-  expectEq "the reviewed amount" (← amount reviewAmount) (some sats)
+  see (Find.id reviewDestination) is destination
+  see "Amount" is (WinnowApp.satsText sats)
   let fee := (← amount reviewFee).getD 0
   expect (fee > 0) "the review shows no fee"
   return fee
@@ -253,23 +258,22 @@ def expectReview (destination : String) (sats : Nat) : UI Nat := do
 /-- Sends the reviewed payment; the transaction the node receives. -/
 def send (h : Host) : UI String := do
   let before ← h.mempool
-  tap sendButton
+  click "Send payment"
   h.newMempoolTransaction before 60
 
 /-- Send, From: the account: the review names the signatures it needs; "Sign and continue" signs here and
 opens the collection step. -/
 def fromAccount (r : Run) (account destination : String) (sats : Nat) (needs : String) : UI Unit := do
   backToWalletList
-  tap openSendButton
+  click "Send"
   waitFor (sendFrom account) 10
-  tap (sendFrom account)
+  click (Find.id (sendFrom account))
   waitFor sendSourceNote 10
   fill r destination sats
-  let signatures ← text reviewSignatures
-  expect ((signatures.splitOn needs).length > 1) s!"review: {signatures}"
+  seeContains "Signatures" needs
   scrolled sendButton
-  expectEq "the review's button" (← text sendButton) "Sign and continue"
-  tap sendButton
+  see (Find.id sendButton) is "Sign and continue"
+  click "Sign and continue"
   -- the collection step replaces the review once this phone's signature is filed
   waitUntil 90 "the collection step did not open" do
     return (← exists? multisigSignatureCount) || (← exists? (.nav "Collect signatures"))
@@ -297,7 +301,7 @@ def rateText (milli : Nat) : String :=
 def openFee : UI Unit := do
   unless ← exists? feeOverrideField do
     scrolled sendFeeDisclosure
-    tap sendFeeDisclosure
+    click (Find.id sendFeeDisclosure)
   waitFor feeOverrideField 10
 
 /-- The Fee's Network floor, once the peers have reported one (their BIP133 feefilter), in thousandths of
@@ -315,7 +319,7 @@ def floorMilli : UI Nat := do
 def override (rate : String) : UI String := do
   openFee
   scrolled feeOverrideField
-  type feeOverrideField rate
+  enter rate into "Override (sat/vB, optional)"
   let resolved ← IO.mkRef ""
   waitUntil 30 s!"the override {rate} resolved to no rate" do
     resolved.set (← text resolvedRateText)
@@ -327,14 +331,14 @@ holds now), the review left open. -/
 def waitForReviewBalance (target : Nat) : UI Unit := do
   unless ← exists? reviewBalance do
     scrolled reviewDetailsDisclosure
-    tap reviewDetailsDisclosure
-  waitUntil 90 s!"the review's balance did not reach {target}" (every := 0.25) do
-    return (← amount reviewBalance) == some target
+    click (Find.id reviewDetailsDisclosure)
+  see "Balance now" is (WinnowApp.satsText target) (within := 90)
 
 /-- With the sent payment's details open: waits for the node to request the payment, and reads its txid. A list
 holds only the rows on screen, so both are scrolled to. -/
 def relayedTxid : UI String := do
   waitUntil 30 "the node did not request the payment" do scrollTo (.text "^Relayed to 1 peer")
+  see "Relayed to 1 peer" (within := 10)
   scrolled (.text "^[0-9a-f]{64}$")
   text (.text "^[0-9a-f]{64}$")
 
@@ -348,13 +352,13 @@ namespace Bump
 awaiting confirmation): the sheet with the payment's current rate. -/
 def start : UI Unit := do
   waitUntil 30 "the payment screen offers no Bump fee" do scrollTo bumpFeeButton
-  tap bumpFeeButton
+  click "Bump fee"
   waitUntil 30 "the sheet shows no current rate" do return (← text bumpCurrentRate) != "—"
 
 /-- A higher rate typed (over the suggestion the sheet filled in) and reviewed: the replacement's fee. -/
 def review (rate : String) : UI Nat := do
-  type bumpRateField rate
-  tap bumpReviewButton
+  enter rate into "Higher rate (sat/vB)"
+  click "Review replacement"
   waitFor bumpReplacementFee 30
   let some fee ← amount bumpReplacementFee | failure "the review shows no replacement fee"
   return fee
@@ -362,9 +366,9 @@ def review (rate : String) : UI Nat := do
 /-- Signs and broadcasts the replacement; the transaction the node receives. -/
 def replace (h : Host) : UI String := do
   scrolled bumpSignButton
-  expectEq "the sheet's button" (← text bumpSignButton) "Sign & replace"
+  see (Find.id bumpSignButton) is "Sign & replace"
   let before ← h.mempool
-  tap bumpSignButton
+  click "Sign & replace"
   let replacement ← h.newMempoolTransaction before 60
   waitFor (.button "Done") 30
   return replacement
@@ -375,9 +379,9 @@ end Bump
 
 namespace Collect
 
-/-- The count `f` shows (`1 of 2`) reaches `expected`. -/
-def countIs (f : Find) (expected : String) (within : Float := 60) : UI Unit :=
-  waitUntil within s!"{f.describe} is not {expected}" (every := 0.3) do return (← text f 1) == expected
+/-- The count `target` shows (`1 of 2`) reaches `expected`. -/
+def countIs [SeeTarget α] (target : α) (expected : String) (within : Float := 60) : UI Unit := do
+  see target is expected (within := within)
 
 /-- The PSBT the step shows, a BIP174 v0 one. -/
 def psbt : UI String := do
@@ -389,15 +393,15 @@ def psbt : UI String := do
 
 /-- A co-signer's signed copy added. -/
 def add (r : Run) (signed : String) : UI Unit := do
-  r.paste signed psbtPasteButton
-  tap addPSBTButton
+  r.paste signed "Paste from clipboard"
+  click "Combine"
 
 /-- The phone finalizes and broadcasts; the transaction the node receives. -/
 def broadcast (h : Host) : UI String := do
   scrolled multisigBroadcastButton
   let before ← h.mempool
-  tap multisigBroadcastButton
-  waitFor broadcastPending 30
+  click "Finalize and broadcast"
+  see "Waiting for confirmation" (within := 30)
   h.newMempoolTransaction before 30
 
 end Collect
@@ -407,30 +411,30 @@ end Collect
 namespace Builder
 
 def start : UI Unit := do
-  tap multisigBuildButton
+  click "Create an account"
   waitFor multisigBuildNameField 20
 
-def name (n : String) : UI Unit := type multisigBuildNameField n
+def name (n : String) : UI Unit := do enter n into "Name"
 
 /-- Another Winnow's key, pasted into the member picker. -/
 def addPastedMember (r : Run) (keyExpression : String) : UI Unit := do
   r.clipboard keyExpression
-  tap multisigBuildAddMemberButton
-  tap signerPickerPasteButton
+  click "Add a member"
+  click "Paste keys from the clipboard"
   -- the app reads the clipboard on a task of its own, and the sheet closes when it has: the next member's key
   -- must not reach the clipboard before then, or this paste reads it and the next one adds nothing
-  expectGone signerPickerPasteButton 10
+  seeNo (Find.id signerPickerPasteButton) (within := 10)
 
 /-- A paired Ledger, chosen in the member picker. -/
 def addLedgerMember (ledgerName : String) : UI Unit := do
-  tap multisigBuildAddMemberButton
+  click "Add a member"
   waitFor (.button ledgerName) 10
-  tap (.button ledgerName)
+  click ledgerName
 
 /-- Recovery after a delay, turned on; the delay the builder proposes. -/
 def turnOnRecovery : UI String := do
-  tap multisigBuildRecoveryToggle
-  waitFor (.beginning "Any 1 of the 3 members") 10
+  turnOn "Recovery after a delay"
+  see "Any 1 of the 3 members" (within := 10)
   scrolled multisigBuildRecoveryDaysStepper
   text (.text "^After about \\d+ days \\(")
 
@@ -447,18 +451,19 @@ def setRecoveryDays (days : Nat) : UI Unit := do
     if now ≤ days then break
     let remaining := now - days
     if remaining ≤ 4 then tap dec (times := remaining) else press dec (Float.ofNat (min 16 (max 4 (remaining / 10 + 2))))
-  expectEq "the delay" (← delayText) s!"After about {days} days ({days * 144} blocks)"
+  see s!"After about {days} days ({days * 144} blocks)"
 
 /-- Creates the account; its descriptor. -/
 def create : UI String := do
-  tap multisigBuildCreateButton
+  click "Create account"
   waitFor multisigBuildCreated 30
+  see "Account created"
   scrolled multisigCreatedDescriptor
   let descriptor ← text multisigCreatedDescriptor
   expect (descriptor.startsWith "tr(") s!"not a descriptor: {descriptor}"
   return descriptor
 
-def openAccount : UI Unit := tap multisigOpenAccountButton
+def openAccount : UI Unit := click "Open the account"
 
 end Builder
 
@@ -478,28 +483,29 @@ namespace Ledger
 /-- Onboarding's Bluetooth card answered Continue, then the card the scan brings for the simulated Ledger
 answered Not now: the home, with no card left to come. -/
 def notNow : UI Unit := do
-  tap allowBluetoothButton
+  click "Continue"
   waitFor ledgerNearbyCard 30
-  tap ledgerNotNowButton
-  expectGone ledgerNearbyCard 10
+  see "nearby."
+  click "Not now"
+  seeNo (Find.id ledgerNearbyCard) (within := 10)
   waitFor receiveButton 10
 
 /-- Settings → Security → Hardware wallets and keys → Pair a Ledger, named `name`. -/
 def pair (name : String) : UI Unit := do
   openSettings
   scrolled signersButton
-  tap signersButton
-  tap signersPairLedgerButton
-  type ledgerNameField name
-  tap ledgerPairButton
+  click "Hardware wallets and keys"
+  click "Pair a Ledger"
+  enter name into "Name"
+  click "Pair"
   waitFor (.button name) 60
+  see name
 
 /-- The Ledger derives the address the page shows; what it said. -/
 def verifyAddress : UI String := do
-  tap ledgerVerifyButton
+  click "Verify on Ledger"
   waitFor ledgerVerifyResult 60
-  let verified ← text ledgerVerifyResult
-  return verified
+  text ledgerVerifyResult
 
 end Ledger
 
@@ -509,12 +515,12 @@ end Ledger
 makes them (the name's return does what the button does; seen on CI's simulator, 2026-11-15), and the button
 is then gone; the headless driver only sets the text, and the button is what makes them. -/
 def makeCardFor (name : String) : UI Unit := do
-  type personCardNameField name
+  enter name into "Their name"
   unless ← exists? personCardText 2 do
     let button ← state makePersonCardButton
     if button.present && button.enabled then
       -- gone between the look and the tap, the card is there: the wait below says
-      try tap makePersonCardButton catch _ => pure ()
+      try click (Find.id makePersonCardButton) catch _ => pure ()
   waitFor personCardText 30
 
 /-- Whether a backup in the stand-in iCloud was saved after `marker` was written. -/
@@ -532,24 +538,25 @@ waits for `"Fresh address each payment"`, and saves (returning to Saved recipien
 def addFromCard (r : Run) (cardText : String) (name : Option String := none) : UI Unit := do
   unless ← exists? addPersonToolbarButton do
     scrolled savedRecipientsButton
-    tap savedRecipientsButton
+    click "Saved recipients"
     waitFor addPersonToolbarButton 10
-  tap addPersonToolbarButton
+  click "Add"
   waitFor personPasteButton 10
-  r.paste cardText personPasteButton
+  r.paste cardText "Paste from clipboard"
   if let some n := name then
     scrolled personNameField
-    type personNameField n
+    enter n into "Name"
   waitUntil 20 "the card did not read as fresh addresses" do
     if !(← exists? personPayToCaption) then
       discard <| scrollTo personPayToCaption
     if ← exists? personPayToCaption then
       return (← text personPayToCaption 1) == "Fresh address each payment"
     return false
+  see "Fresh address each payment" (within := 5)
   scrolled personSaveButton
-  waitUntil 10 "Save did not enable" do return (← state personSaveButton).enabled
-  tap personSaveButton
-  expectGone personSaveButton 20
+  isEnabled "Save" (within := 10)
+  click "Save"
+  seeNo (Find.id personSaveButton) (within := 20)
   waitFor addPersonToolbarButton 20
 
 end People
@@ -560,21 +567,21 @@ namespace Profiles
 def openSheet : UI Unit := do
   waitFor walletNameButton 10
   scrolled walletNameButton
-  tap walletNameButton
+  click (Find.id walletNameButton)
   waitFor renameWalletButton 10
 
 /-- Renames the open profile (from Settings or the Profiles sheet). On a simulator, typing into
 `renameWalletField` submits on return and closes the sheet; headless, `saveWalletNameButton` saves it. -/
 def rename (newName : String) : UI Unit := do
   scrolled renameWalletButton
-  tap renameWalletButton
+  click "Rename this profile"
   waitFor renameWalletField 10
-  type renameWalletField newName
+  enter newName into (Find.id renameWalletField)
   if ← exists? saveWalletNameButton 1 then
     let button ← state saveWalletNameButton
     if button.present && button.enabled then
-      try tap saveWalletNameButton catch _ => pure ()
-  expectGone renameWalletField 20
+      try click "Save" catch _ => pure ()
+  seeNo (Find.id renameWalletField) (within := 20)
 
 end Profiles
 

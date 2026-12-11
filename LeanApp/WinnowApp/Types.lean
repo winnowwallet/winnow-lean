@@ -561,6 +561,11 @@ structure MultisigInfo where
   ledgerName : Option String := none
   /-- `LedgerMultisig.namesALedgerKey` and no registration yet: "Register on Ledger". -/
   needsLedgerRegistration : Bool := false
+  /-- The registered Ledger's key needs attention (`LedgerStanding.needsAttention`): what to say of it. -/
+  ledgerCaution : Option String := none
+  /-- With a caution: the Ledger's key can spend from this account by itself, at once or on its recovery
+  path, so multisig does not cover it and it is the one to move first. -/
+  ledgerAlone : Option String := none
   isNested : Bool := false
   /-- A nested account's members section: its header and one line per member (or per leaf). -/
   membersHeader : Option String := none
@@ -603,6 +608,35 @@ structure ArrivingInfo where
 
 def MultisigInfo.hasRecovery (a : MultisigInfo) : Bool := a.recovery.isSome
 
+/-- How a paired Ledger's key stands against the firmware check (`Winnow.Ledger.Firmware`). -/
+inductive LedgerStanding where
+  /-- The firmware passed when the key was first read. -/
+  | checked
+  /-- The firmware passes now, but the key was filed before Winnow read any firmware. -/
+  | predates
+  /-- No affected version is published for the model, or its version text was not a version. -/
+  | unjudged
+  /-- The firmware on record is below the floor (the version it must reach). -/
+  | outdated (floor : String)
+  /-- No firmware was ever read for this key. -/
+  | unchecked
+  deriving Repr, Inhabited, BEq
+
+/-- The key should be replaced, or at least checked: what the account screen and the list say so for. -/
+def LedgerStanding.needsAttention : LedgerStanding → Bool
+  | .checked | .unjudged => false
+  | .predates | .outdated _ | .unchecked => true
+
+/-- One line under the Ledger's name (`firmware`: "Nano X, OS 2.6.0", when one was read). -/
+def LedgerStanding.caption (s : LedgerStanding) (firmware : Option String) : String :=
+  let fw := firmware.getD "Firmware"
+  match s with
+  | .checked => s!"{fw}: checked when this key was paired."
+  | .predates => s!"{fw}: checked, but this key was paired before Winnow checked firmware. If the Ledger ever ran an older OS with it, move to a new key."
+  | .unjudged => s!"{fw}: no affected version is published for this model, so Winnow could not judge it. Keep it on Ledger's latest."
+  | .outdated floor => s!"{fw}: older than OS {floor}, which a report says can expose Taproot keys. Update the Ledger, then move to a new key."
+  | .unchecked => "Firmware never checked. Pair this Ledger again from its home screen."
+
 /-- A `SignerRecord` as Settings → Security → Hardware wallets and keys and the builder's picker show it. -/
 structure SignerInfo where
   id : String
@@ -614,6 +648,9 @@ structure SignerInfo where
   keysText : String
   /-- A Ledger paired on another of the person's devices that has not yet answered on this one. -/
   elsewhere : Bool := false
+  /-- A Ledger's key against the firmware check, and the firmware on its record ("Nano X, OS 2.6.0"). -/
+  standing : LedgerStanding := .unchecked
+  firmware : Option String := none
   deriving Repr, Inhabited, BEq
 
 /-- `multisigAccounts`, `multisigStorageNotice`, this wallet's key expression (`multisigKeyExpression`),

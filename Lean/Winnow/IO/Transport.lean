@@ -209,13 +209,6 @@ private def register (c : PeerConnection) (commands : Array String) (purgeFirst 
   | some r => return r
   | none => throw (.peer .notConnected)
 
-private def waitFor (c : PeerConnection) (commands : Array String) (timeoutMs : Nat) : NetM PeerMessage := do
-  match ← c.register commands false with
-  | .inl m => return m
-  | .inr (id, p) =>
-    c.scheduleTimeout id timeoutMs
-    awaitPromise p
-
 /-- Sends a request and awaits the first response among `commands`. -/
 def request (c : PeerConnection) (m : PeerMessage) (commands : Array String) (timeoutMs : Nat := 30_000) :
     NetM PeerMessage := do
@@ -391,6 +384,18 @@ def resolveAddress (host : String) (port : UInt16) : Async SocketAddress := do
   | some (.v6 a) => return .v6 ⟨a, port⟩
   | none => throw (IO.userError s!"no address for {host}")
 
+private def sendAndWait (c : PeerConnection) (m : PeerMessage) (commands : Array String) (timeoutMs : Nat) :
+    NetM PeerMessage := do
+  match ← c.register commands false with
+  | .inl reply => c.send m; return reply
+  | .inr (id, p) =>
+    c.scheduleTimeout id timeoutMs
+    try c.send m
+    catch e =>
+      c.state.modify fun st => { st with pending := st.pending.filter (·.id != id) }
+      throw e
+    awaitPromise p
+
 private def exchangeVersion (c : PeerConnection) (timeoutMs : Nat) : NetM Unit := do
   let version : VersionMessage := {
     version := protocolVersion
@@ -402,15 +407,14 @@ private def exchangeVersion (c : PeerConnection) (timeoutMs : Nat) : NetM Unit :
     userAgent := userAgent
     startHeight := c.localStartHeight
     relay := c.relayPreference }
-  c.send (.version version)
   try
-    let theirs ← c.waitFor #["version"] timeoutMs
+    -- Register each handshake waiter before sending so a fast loopback reply or framing error cannot race ahead of it.
+    let theirs ← c.sendAndWait (.version version) #["version"] timeoutMs
     let .version v := theirs | throw (.peer (.handshakeFailed "expected version"))
     c.state.modify fun st => { st with peerServices := v.services, peerUserAgent := v.userAgent, peerStartHeight := v.startHeight }
     if v.services &&& nodeCompactFilters == 0 then throw (.peer (.missingCompactFilters v.services))
-    -- The peer's verack may already be in the backlog: the waiter consults it first.
-    c.send .verack
-    discard <| c.waitFor #["verack"] timeoutMs
+    -- The peer's verack may already be in the backlog: sendAndWait consults it first without purging.
+    discard <| c.sendAndWait .verack #["verack"] timeoutMs
   catch e =>
     c.teardown (some e)
     throw e

@@ -14,7 +14,7 @@ path = "../Lean"
 [[require]]
 name = "leannative"
 git = "https://github.com/LeanNative/leannative.git"
-rev = "cc59397ece1160d4945388670ba505d8dc468a96"
+rev = "0fd53622fe3352d3a643e4b5eb9c14df1cfb01fa"
 subDir = "framework/lean"
 
 [[lean_lib]]

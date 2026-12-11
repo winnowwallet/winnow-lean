@@ -374,7 +374,7 @@ def signersFollow (root : System.FilePath) : TM Unit := do
 def ledgersFollow (root : System.FilePath) : TM Unit := do
   let cloud ← Real.MemoryCloud.new
   let cloudKeys ← Real.memoryCloudKeys
-  let ledger ← IO.mkRef (Ledger.Simulator.new (← master 0xC3) .signet)
+  let ledger ← IO.mkRef (Ledger.Simulator.new (← master 0xC3) .signet).atHome
   let a ← device root "ledgerA" cloud cloudKeys (Real.simulatedLedger ledger)
   let b ← device root "ledgerB" cloud cloudKeys (Real.simulatedLedger ledger)
   discard <| a.create
@@ -388,7 +388,9 @@ def ledgersFollow (root : System.FilePath) : TM Unit := do
   check "…marked as paired on another device" (onB.map (·.elsewhere) == [true])
   let shown := (LeanNative.Html.toWire (.col (signersSections { (default : Model) with multisig := ← b.overview }))).toJson.compress
   check "the list says so" (contains shown "Paired on another device")
-  -- the Ledger answers on this device: pairing it here files nothing new
+  -- the Ledger answers on this device: pairing it here files nothing new (from its home screen, as any
+  -- pairing is: this device has read no firmware yet)
+  ledger.modify (·.atHome)
   discard <| b.backend.pairLedger "Nano"
   let after := (← b.overview).ledgers
   check "once it has answered here the mark goes, and it is still one Ledger" (after.map (·.elsewhere) == [false] && after.length == 1)

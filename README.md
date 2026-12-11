@@ -55,6 +55,12 @@ fewer of the same signers, or by a separate recovery key. A Ledger (Bitcoin
 app 2.1.2 or later; 2.2.1 for a recovery path) can be a signer: Winnow pairs with it
 over Bluetooth, registers the account on it, and asks it to sign after it shows
 the payment on its own screen ([Ledger signer](Lean/Winnow/Ledger)).
+Before it reads a Ledger's key, Winnow reads the Ledger's firmware version from its home
+screen, and does not pair a Ledger it knows to be too old: a report of 10 December 2026, which Ledger
+has not confirmed, says an OS older than 2.6.0 can expose Taproot keys, and these accounts are Taproot.
+A Ledger paired before that check is marked as never checked, on its row and on its accounts, with the
+steps to move to a new key
+([PORT.md](PORT.md#not-from-upstream-the-ledgers-firmware-is-read-before-its-key-2026-12-10)).
 "Join an account" also takes a SegWit v0 account, `wsh(sortedmulti(k, KEY, …))`: the
 kind for a wallet one of whose keys is a single fixed public key that signs only
 with ECDSA and derives nothing (a key held in a cloud key service), the others

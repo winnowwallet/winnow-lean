@@ -7,4 +7,5 @@ import Winnow.Ledger.WalletPolicy
 import Winnow.Ledger.ClientCommands
 import Winnow.Ledger.Client
 import Winnow.Ledger.Multisig
+import Winnow.Ledger.Firmware
 import Winnow.Ledger.Simulator

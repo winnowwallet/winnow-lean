@@ -82,6 +82,8 @@ inductive Route where
   | signers
   | signer (id : String)
   | signerKeysAdd
+  /-- "Move to a new Ledger key": the steps, for a Ledger whose key the firmware check does not vouch for. -/
+  | ledgerMove
   | multisigAccount (id : String)
   | multisigPSBT (id : String)
   deriving Repr, BEq, Inhabited
@@ -915,6 +917,7 @@ inductive SignerMsg where
   | openSigners
   | openSigner (id : String)
   | openKeysAdd
+  | openLedgerMove
   | setKeysName (s : String)
   | pasteKeys
   | saveKeys

@@ -884,7 +884,7 @@ def Phone.useLedger (p : Phone) (device : IO.Ref Ledger.Simulator) (relabelsLeav
       return reply }
 
 def simulator (entropyByte : UInt8) : IO (IO.Ref Ledger.Simulator) := do
-  IO.mkRef (Ledger.Simulator.new (← master entropyByte))
+  IO.mkRef (Ledger.Simulator.new (← master entropyByte)).atHome
 
 /-- `buildWithLedger`: pairs the simulator as "Nano X" and builds `threshold` of this phone, `otherKeys` and
 the Ledger, which then registers the account (the builder's registration step). -/
@@ -3294,6 +3294,100 @@ def storeTests : List (String × IO Unit) :=
   , ("testDraftsFollowTheirCoinsAndAnAbandonedSpendFreesThem", testDraftsFollowTheirCoinsAndAnAbandonedSpendFreesThem)
   , ("testADraftConfirmedByACoSignerPaysItsPerson", testADraftConfirmedByACoSignerPaysItsPerson) ]
 
+def hasText (hay needle : String) : Bool := (hay.splitOn needle).length > 1
+
+/-- The firmware check (not from upstream): what pairing reads from the Ledger's home screen, refuses, and
+records; and what the lists then say of a key. -/
+def testFirmwareIsReadBeforeTheKey : IO Unit := do
+  let nanoX : UInt32 := 0x3300_0004
+  let strict (byte : UInt8) (os : String) (target : UInt32 := nanoX) : IO (IO.Ref Ledger.Simulator) := do
+    IO.mkRef (((Ledger.Simulator.new (← master byte)).atHome (opens := false)).withFirmware { targetID := target, os })
+  let message (act : IO String) : IO String := do
+    try discard act; pure "" catch e => pure (toString e)
+  -- a Nano X below the floor gives no key
+  let phone ← phoneWith 0xA7
+  let old ← strict 0xB7 "2.5.1"
+  phone.useLedger old
+  let refusal ← message (phone.backend.pairLedger "Nano X")
+  check "an outdated Ledger is refused, with both versions" (hasText refusal "Nano X, OS 2.5.1: too old" && hasText refusal "OS 2.6.0") refusal
+  check "…and no signer is filed" (← phone.signers).isEmpty
+  old.modify (·.openBitcoin)
+  check "…nor from its Bitcoin app afterwards" ((← message (phone.backend.pairLedger "Nano X")) == Real.firmwareFirstText && (← phone.signers).isEmpty)
+  -- the Bitcoin app alone cannot vouch for the firmware
+  let fresh ← phoneWith 0xA8
+  let inApp ← IO.mkRef (Ledger.Simulator.new (← master 0xB8))
+  fresh.useLedger inApp
+  check "a Ledger with its Bitcoin app open and no firmware read is asked for its home screen"
+    ((← message (fresh.backend.pairLedger "Nano X")) == Real.firmwareFirstText && (← fresh.signers).isEmpty)
+  -- two taps: the home screen, then the Bitcoin app
+  let current ← strict 0xB8 "2.6.1"
+  fresh.useLedger current
+  let first ← message (fresh.backend.pairLedger "Nano X")
+  check "first tap: the firmware is read and the Bitcoin app asked for"
+    (hasText first "Nano X, OS 2.6.1: checked." && hasText first "Now open the Bitcoin app" && (← fresh.signers).isEmpty) first
+  current.modify (·.openBitcoin)
+  let id ← fresh.backend.pairLedger "Nano X"
+  let some paired := (← fresh.signers).find? (·.id == id) | throw (IO.userError "no Ledger")
+  check "second tap: the key, filed with the firmware read before it"
+    (paired.standing == .checked && paired.firmware == some "Nano X, OS 2.6.1" && !paired.standing.needsAttention)
+  let (account, _, _) ← fresh.backend.createMultisigAccount "Checked" 2 ([[← fresh.keyExpression], paired.keys].map (·, none)) none
+  check "an account with a checked Ledger carries no caution"
+    (((← fresh.accounts).find? (·.id == account)).map (·.ledgerCaution) == some none)
+  -- the check lapses
+  fresh.multisig.firmwareChecked.modify (·.map fun (f, at') => (f, at' - Real.firmwareCheckSeconds - 1))
+  check "an old home-screen answer does not stand for a key read now"
+    ((← message (fresh.backend.pairLedger "Nano X")) == Real.firmwareFirstText)
+  -- a model the report gives no version for
+  let other ← phoneWith 0xA9
+  other.useLedger (← IO.mkRef (((Ledger.Simulator.new (← master 0xB9)).atHome).withFirmware { targetID := 0x3320_0004, os := "1.8.0" }))
+  let staxID ← other.backend.pairLedger "Stax"
+  let some stax := (← other.signers).find? (·.id == staxID) | throw (IO.userError "no Stax")
+  check "a Stax is paired and said to be unjudged" (stax.standing == .unjudged && stax.firmware == some "Stax, OS 1.8.0" &&
+    hasText (stax.standing.caption stax.firmware) "could not judge")
+  -- a key filed before Winnow read firmware
+  let earlier ← phoneWith 0xAA
+  let device ← IO.mkRef (Ledger.Simulator.new (← master 0xBA))
+  let (expression, fingerprint) ← match ← (Ledger.Program.runIO (Ledger.Simulator.transport device) (Ledger.Multisig.signerExpression signet)).run with
+    | .ok r => pure r
+    | .error e => throw (IO.userError e.description)
+  let filed ← earlier.multisig.withSigners fun s =>
+    s.addLedger earlier.multisig.signers.keys earlier.multisig.signers.writeData "Nano X" expression fingerprint "before-the-check" 0
+  earlier.useLedger device
+  let some before := (← earlier.signers).find? (·.id == filed.id) | throw (IO.userError "no earlier Ledger")
+  check "a Ledger paired before the check: never checked" (before.standing == .unchecked && before.firmware.isNone && before.standing.needsAttention)
+  let (legacy, _, registration) ← earlier.backend.createMultisigAccount "Earlier" 2 ([[← earlier.keyExpression], before.keys].map (·, none)) none
+  check "it still registers and signs: nothing of an existing account is blocked" (registration matches some (.ok _))
+  let caution := ((← earlier.accounts).find? (·.id == legacy)).bind (·.ledgerCaution)
+  check "its account says so" (caution == some "Firmware never checked. Pair this Ledger again from its home screen.") s!"{caution}"
+  let shown := (LeanNative.Html.toWire (.col (multisigAccountSections { (default : Model) with multisig := ← earlier.backend.multisigOverview } legacy))).toJson.compress
+  check "…on its screen, with the way to a new key" (hasText shown "Firmware never checked" && hasText shown "Move to a new Ledger key")
+  check "a 2-of-2 is told there is no rush" (hasText shown "alone spends nothing" && hasText shown "Don't panic" &&
+    (((← earlier.accounts).find? (·.id == legacy)).bind (·.ledgerAlone)).isNone)
+  -- an account one key can spend is the exception
+  let (single, _, _) ← earlier.backend.createMultisigAccount "One key" 1 ([[← earlier.keyExpression], before.keys].map (·, none)) none
+  check "a 1-of-2 is told to move first" ((((← earlier.accounts).find? (·.id == single)).bind (·.ledgerAlone)).any (hasText · "Move this account first"))
+  let (lapsing, _, _) ← earlier.backend.createMultisigAccount "Lapsing" 2 ([[← earlier.keyExpression], before.keys].map (·, none)) (some (.fewerSigners 1 144))
+  let lapsingInfo := (← earlier.accounts).find? (·.id == lapsing)
+  check "so is a 2-of-2 whose recovery path is any one signer" ((lapsingInfo.bind (·.ledgerAlone)).any (hasText · "144 blocks")) s!"{lapsingInfo.map (·.ledgerAlone)}"
+  let urgent := (LeanNative.Html.toWire (.col (multisigAccountSections { (default : Model) with multisig := ← earlier.backend.multisigOverview } single))).toJson.compress
+  check "…and its screen does not say there is no rush" (!hasText urgent "no rush" && hasText urgent "Move this account first")
+  let guide := (LeanNative.Html.toWire (.col ledgerMoveSections)).toJson.compress
+  check "the guide opens with why there is time, and names the exception" (hasText guide "Don't panic" && hasText guide "can move nothing" && hasText guide "move that one first")
+  device.modify (·.atHome)
+  let again ← earlier.backend.pairLedger "Nano X"
+  let some after := (← earlier.signers).find? (·.id == again) | throw (IO.userError "no Ledger after")
+  check "pairing it again reads the firmware, and the key stays marked as older than the check"
+    (again == filed.id && after.standing == .predates && after.firmware == some "Nano X, OS 2.6.0" && after.standing.needsAttention)
+  check "…and so does its account" ((((← earlier.accounts).find? (·.id == legacy)).bind (·.ledgerCaution)).any (hasText · "paired before Winnow checked firmware"))
+  device.modify (·.atHome)
+  discard <| earlier.backend.pairLedger "Nano X"
+  check "a third pairing does not clear the mark" (((← earlier.signers).find? (·.id == again)).map (·.standing) == some .predates)
+  -- the guide
+  let (m, _) := stepSigner .openLedgerMove { (default : Model) with routes := [.signers] }
+  check "the guide opens over the list and pops back" (m.routes == [.signers, .ledgerMove] && (stepSigner .pop m).1.routes == [.signers])
+  check "the guide moves the coins out before the Ledger is reset" (ledgerMoveSteps.length == 6 &&
+    (ledgerMoveSteps.findIdx? (hasText · "whole balance")).any fun send => (ledgerMoveSteps.findIdx? (hasText · "reset it")).any (send < ·))
+
 def main : IO UInt32 := runMain "multisig-app-test" do
   let root ← IO.FS.createTempDir
   tempRoot.set root
@@ -3304,6 +3398,7 @@ def main : IO UInt32 := runMain "multisig-app-test" do
   for (name, t) in flowTests do runTest name t
   IO.println "LedgerPairingTests, LedgerBluetoothTests"
   for (name, t) in ledgerTests do runTest name t
+  runTest "testFirmwareIsReadBeforeTheKey" testFirmwareIsReadBeforeTheKey
   IO.println "SignerRosterTests"
   for (name, t) in signerTests do runTest name t
   IO.println "NestedMultisigFlowTests"
