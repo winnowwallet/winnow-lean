@@ -1167,7 +1167,7 @@ def scopedPreparationTests (root : System.FilePath) : TM Unit := do
 before the iCloud backup's preparation and restore, over a shell whose `auth` answers as the person did
 (LeanNative's `auth`: `ok`, and the system's text and `LAError` when not). Declined, the backup is not
 prepared and the restore stops before the phone has a wallet; the restore, approved, goes
-ahead. Test mode skips the check unless `WINNOW_E2E_DEVICE_AUTH=1`. -/
+ahead. Test mode skips the check. -/
 def declinedDeviceCheck (root : System.FilePath) : TM Unit := do
   let asked ← IO.mkRef (#[] : Array (String × Lean.Json))
   let declined := Lean.Json.mkObj [("ok", false), ("error", "Canceled by user."), ("name", "userCancel"), ("code", (-2 : Int))]

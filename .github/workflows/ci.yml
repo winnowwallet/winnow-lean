@@ -1,12 +1,13 @@
 name: CI
 # The Lean app's checks, by LeanNative's ios-app workflow (LeanNative/leannative, formerly posix4e/elmlean):
-# three jobs on GitHub's own macOS runners (free for a public repository) that start at once, `lean` (the Lean
-# built, every proof checked, then every test below at the same time, the regtest node's among them), `app`
-# (the Debug simulator build and the UI journeys, split across three runners; `media` joins their recordings) and
-# `release` (the Release builds and the test-mode check).
+# three jobs on GitHub's own macOS runners (free for a public repository) that start at once: `lean` (the Lean
+# built, every proof checked, every unit suite, plus the regtest suites and unified wire journeys on one shared
+# regtest node), `app` (a single unsharded Debug simulator build running all 5 unified UI journeys and producing
+# `journey-media`), and `release` (the Release builds and the test-mode check).
 # It runs on pull
 # requests that are ready for review and change more than the docs, on every push to main, and by hand. Every
-# run is the same full run: every test (all 28 journeys headlessly), the 14 simulator journeys, Release builds and media.
+# run is the same full run: every unit & regtest suite, all 5 unified journeys headlessly and in the simulator,
+# Release builds, and media.
 # release.yml looks for one on the tag's tree that is not a pull request's instead of testing again: main's
 # commit has one once its push run passes; after a push run that failed, or a force-push (which starts no push
 # run), run this by hand before tagging.
@@ -68,12 +69,7 @@ jobs:
         LeanApp .lake/build/bin/ledger-transport-test
         LeanApp .lake/build/bin/cloud-backup-test
         LeanApp .lake/build/bin/device-sync-test
-        . scripts/ci-regtest io
-        . scripts/ci-regtest backend
-        . scripts/ci-regtest differential
-        . scripts/ci-regtest cards
-        . scripts/ci-regtest segwit
-        . scripts/journeys --wire
+        . scripts/ci-regtest differential segwit cards backend journeys io
       # the Release build ignores test mode's environment: launched with it, Debug (the control) starts a test-mode
       # run and journals it, and Release boots into its ordinary storage (LeanNative's test-mode-check)
       test-mode-env: |
@@ -91,12 +87,10 @@ jobs:
       ui-device-type: iPhone 17 Pro
       ui-before: scripts/ui-fixture start
       ui-after: scripts/ui-fixture stop
-      # the journeys are Lean on the Mac (LeanApp/Journeys.lean and LeanApp/Journeys/): all 28 run headlessly above
-      # (`wire-journey`), while these 14 screenshot-capturing flows run with XCTest's real touches (LeanNative's LNDriver)
+      # the unified journeys are Lean on the Mac (LeanApp/Journeys.lean and LeanApp/Journeys/): the exact same
+      # 5 journeys run headlessly above (`scripts/ci-regtest ... journeys`) and in one unsharded simulator job here
+      # with XCTest's real touches (LeanNative's LNDriver), producing journey-media directly with zero shard builds
       ui-journey: journeys
-      # three runners at once, four or five journeys each; the media job joins their recordings into the website's
-      # one video, the journeys in Journeys.lean's order (state-only Lifecycle/spentElsewhere stay headless above)
-      ui-journey-shards: '["createReceiveSendConfirm multisigTwoOfThreeWithRecovery feeBumpReplaceConfirm retryAfterNoPeers", "ledgerPairVerifySpend ledgerCardTwoOfTwo ledgerFirmwareFloorAndMove shippedCensus silentPaymentSend", "cardForOnePerson cardRestoreFromBackup segwitMultisigJoinSign accountFollowsDevices twoWalletsOneDevice"]'
       # the website (winnowwallet/website, scripts/fetch-journey-media) takes this from main's newest successful run:
       # LeanNative's journey-media, in the layout and names the website reads
       journey-media: build/journey-media
