@@ -480,13 +480,11 @@ open Real in
 def cloudPhone (root : System.FilePath) (name : String) (keys : Keys.KeyStore IO) (auth : Bool) (cloud : Option MemoryCloud := none)
     (cloudKeys : Option CloudBackupKeys := none) (whileAuthenticating : IO Unit := pure ())
     (deviceCheck : Option (String → IO Unit) := none) (store : Option CloudBackupStore := none) : TM CloudPhone := do
-  let vars := [("WINNOW_E2E", "1"), ("WINNOW_E2E_RUN", "cloud"), ("WINNOW_E2E_ENTROPY", "04040404040404040404040404040404"),
-               ("WINNOW_E2E_PEER", "127.0.0.1:1"), ("WINNOW_E2E_CHALLENGE", "51")]
-  let .active mode := WinnowApp.E2E.resolve (fun k => vars.lookup k) | throw "test mode did not resolve"
+  let customSignet := Winnow.Net.NetworkParams.customSignet (ByteArray.mk #[0x51]) 38_401
   let cloud ← match cloud with | some c => pure c | none => MemoryCloud.new
   let cloudKeys ← match cloudKeys with | some k => pure k | none => memoryCloudKeys
   let attempts ← IO.mkRef 0
-  let deps : Deps := { keyStore := keys, networkParams := mode.networkParams, peerCount := 1, importPeerWaitMs := 1_000,
+  let deps : Deps := { keyStore := keys, networkParams := customSignet, peerCount := 1, importPeerWaitMs := 1_000,
                        fetch := fun _ => throw (.other "offline") }
   let (backend, env, app) ← Backend.realWithCloud deps (store := store.getD cloud.store) (keys := cloudKeys)
     (authenticate := fun reason => do
@@ -1248,16 +1246,16 @@ def declinedDeviceCheck (root : System.FilePath) : TM Unit := do
   check "approved restore: the same wallet" ((← b.env.get).wallet.map (·.id) == some id)
   b.backend.stopNetworking
   WinnowApp.backendRef.set Backend.pending
-  -- test mode: skipped, unless the run asks for the check
+  -- test mode skips the device authentication prompt; production mode (`e2eRef = none`) enforces it
   let vars := [("WINNOW_E2E", "1"), ("WINNOW_E2E_ENTROPY", "04040404040404040404040404040404")]
-  let mode (more : List (String × String)) : Option WinnowApp.E2E.Mode :=
-    match WinnowApp.E2E.resolve (fun k => (vars ++ more).lookup k) with | .active m => some m | _ => none
+  let mode : Option WinnowApp.E2E.Mode :=
+    match WinnowApp.E2E.resolve (fun k => vars.lookup k) with | .active m => some m | _ => none
   answer.set declined
   asked.set #[]
-  WinnowApp.e2eRef.set (mode [])
+  WinnowApp.e2eRef.set mode
   check "test mode: the check is skipped" (!(← fails (WinnowApp.authenticateNow fx "Restore")) && (← prompts).isEmpty)
-  WinnowApp.e2eRef.set (mode [("WINNOW_E2E_DEVICE_AUTH", "1")])
-  check "test mode with WINNOW_E2E_DEVICE_AUTH=1: asked, and declined it stops"
+  WinnowApp.e2eRef.set none
+  check "outside test mode: asked, and declined it stops"
     ((← failsWith (WinnowApp.authenticateNow fx "Restore") "Canceled by user.") && (← prompts) == #["Restore"])
   -- approved, the authentication the shell kept is what the Keychain's reads that follow name
   let keeps : IO (Array Lean.Json) := do
@@ -1270,9 +1268,6 @@ def declinedDeviceCheck (root : System.FilePath) : TM Unit := do
   answer.set (Lean.Json.mkObj [("ok", true)])
   check "approved by a shell that kept none: the reads name none"
     (!(← fails (WinnowApp.authenticateNow fx "Restore")) && (← Real.keychainContext.get).isNone)
-  check "test mode: the secret is behind the person's presence only when the run asks"
-    ((mode []).map (·.keychainProtection) == some false &&
-     (mode [("WINNOW_E2E_KEYCHAIN_PROTECTION", "1")]).map (·.keychainProtection) == some true)
   WinnowApp.e2eRef.set none
 
 def cloudEdgeCasesAndCloudAppTests (root : System.FilePath) : TM Unit := do

@@ -15,20 +15,16 @@ Release with `#if DEBUG`) and the app is launched with `WINNOW_E2E=1`. Then:
   with it); `WINNOW_E2E_RESET=1` wipes both;
 * the wallet's entropy is pinned (`WINNOW_E2E_ENTROPY`, hex) — without it the launch fails closed, because
   capture runs publish their screenshots;
-* a manual peer, a custom signet challenge, the peer count, the sync interval, the network and the
-  clipboard can be set (the census URL and keys went with the census download, upstream e5ce950; the first
-  tab and Advanced mode went with the one home);
-* device authentication is skipped unless `WINNOW_E2E_DEVICE_AUTH=1`;
-* the wallet secret's Keychain item is not put behind the person's presence, as the app's is, unless
-  `WINNOW_E2E_KEYCHAIN_PROTECTION=1` (which a run sets with `WINNOW_E2E_DEVICE_AUTH=1`: a read needs the
-  authentication);
-* (Lean only) `WINNOW_E2E_LEDGER=<entropy hex>` makes a simulated Ledger with that seed the app's Ledger,
-  advertising nearby to the home's scan (and onboarding then shows its Bluetooth card); set but unreadable,
-  the launch fails closed;
-* (Lean only) `WINNOW_E2E_CLOUD=<directory>` gives the run an iCloud of files in that directory, backups and
-  their keys side by side (`Real.directoryCloudStore`), in place of none: two runs with different seeds and one
-  directory are two devices of one person, which is how a journey sees an account follow from one to the other.
-  Without it test mode never uses iCloud;
+* a manual peer (`WINNOW_E2E_PEER`, which sets `peerCount := 1`), the network (`WINNOW_E2E_NETWORK`), and a
+  clipboard control file (`WINNOW_E2E_CONTROL_FILE`) can be set; sync runs at a fast 500 ms cadence, tailnet
+  gateway discovery stays off, and device authentication / Keychain user-presence prompts are skipped;
+* `WINNOW_E2E_LEDGER=<entropy hex>` makes a simulated Ledger with that seed the app's Ledger, advertising
+  nearby to the home's scan (and onboarding then shows its Bluetooth card); set but unreadable, the launch
+  fails closed. Optional `WINNOW_E2E_LEDGER_OS` / `WINNOW_E2E_LEDGER_MODEL` pin the simulated Ledger's
+  reported firmware for firmware-floor journeys;
+* `WINNOW_E2E_CLOUD=<directory>` gives the run an iCloud of files in that directory, backups and their keys
+  side by side (`Real.directoryCloudStore`), in place of none: two runs with different seeds and one directory
+  are two devices of one person. Without it test mode never uses iCloud;
 * events are appended to `story-events.jsonl` in the run's storage directory, refusing any field that
   looks like a secret.
 
@@ -41,26 +37,20 @@ open Winnow
 
 structure Mode where
   runID : String
-  peer : Option String
-  challenge : Option ByteArray
-  entropy : Option ByteArray
-  reset : Bool
-  clipboard : Option String
-  forcedNetwork : Option Network
-  requireDeviceAuthentication : Bool
-  /-- `WINNOW_E2E_KEYCHAIN_PROTECTION=1`: the wallet's secret behind the person's presence, as outside test mode. -/
-  keychainProtection : Bool := false
-  controlFile : Option String
-  peerCount : Option Nat
-  syncIntervalSeconds : Option Float
-  /-- `WINNOW_E2E_LEDGER` (Lean only; upstream's test mode has no Ledger): the entropy (hex) of a simulated
-  Ledger's seed, which then answers in place of Bluetooth. `some none` when it is set but unreadable,
-  which the launch refuses rather than fall back to the radio. -/
+  peer : Option String := none
+  entropy : Option ByteArray := none
+  reset : Bool := false
+  forcedNetwork : Option Network := none
+  controlFile : Option String := none
+  /-- `WINNOW_E2E_LEDGER`: the entropy (hex) of a simulated Ledger's seed, which then answers in place of
+  Bluetooth. `some none` when it is set but unreadable, which the launch refuses rather than fall back to
+  the radio. -/
   ledgerEntropy : Option (Option ByteArray) := none
-  /-- `WINNOW_E2E_LIVE_GATEWAYS=1`: let Automatic routing probe the real tailnet. Only the live gateway
-  journey sets it; every other run keeps discovery off so it never depends on the developer's network. -/
-  liveGateways : Bool := false
-  /-- `WINNOW_E2E_CLOUD` (Lean only): a directory standing in for the person's iCloud. -/
+  /-- Optional `WINNOW_E2E_LEDGER_OS` firmware version override for the simulated Ledger. -/
+  ledgerOS : Option String := none
+  /-- Optional `WINNOW_E2E_LEDGER_MODEL` (`nanoS`, `nanoX`, `nanoSPlus`, `stax`, `flex`) for the simulated Ledger. -/
+  ledgerModel : Option String := none
+  /-- `WINNOW_E2E_CLOUD`: a directory standing in for the person's iCloud. -/
   cloudDirectory : Option String := none
 
 inductive Resolution where
@@ -77,18 +67,6 @@ def networkOfRaw : String → Option Network
   | "regtest" => some .regtest
   | _ => none
 
-/-- `Int(String)`: an optional sign and decimal digits, nothing else, within `Int`'s 64 bits. -/
-def swiftInt? (s : String) : Option Int :=
-  let (neg, digits) := match s.toList with
-    | '-' :: rest => (true, rest)
-    | '+' :: rest => (false, rest)
-    | cs => (false, cs)
-  if digits.isEmpty || !digits.all Char.isDigit then none
-  else
-    let n : Nat := digits.foldl (fun acc c => acc * 10 + (c.toNat - '0'.toNat)) 0
-    let v : Int := if neg then -(n : Int) else n
-    if v < -(2 ^ 63 : Int) || v ≥ (2 ^ 63 : Int) then none else some v
-
 /-- `E2EMode.resolve(environment:)`, over a lookup of the launch environment. The seed comes only from
 `WINNOW_E2E_ENTROPY`; Swift's `WINNOW_E2E_MNEMONIC` went unused by every run and is gone (#68), so a run
 that sets only it fails closed (records-test's `testModeSeed`). -/
@@ -100,19 +78,14 @@ def resolve (env : String → Option String) : Resolution :=
     .active
       { runID := (env "WINNOW_E2E_RUN").getD "main"
         peer := env "WINNOW_E2E_PEER"
-        challenge := (env "WINNOW_E2E_CHALLENGE").bind Wire.dataOfHex?
         entropy := some e
         reset := env "WINNOW_E2E_RESET" == some "1"
-        clipboard := env "WINNOW_E2E_CLIPBOARD"
         forcedNetwork := (env "WINNOW_E2E_NETWORK").bind networkOfRaw
-        requireDeviceAuthentication := env "WINNOW_E2E_DEVICE_AUTH" == some "1"
-        keychainProtection := env "WINNOW_E2E_KEYCHAIN_PROTECTION" == some "1"
         controlFile := env "WINNOW_E2E_CONTROL_FILE"
-        peerCount := (env "WINNOW_E2E_PEER_COUNT").bind swiftInt? |>.bind fun n => if n > 0 then some n.toNat else none
-        syncIntervalSeconds := (env "WINNOW_E2E_SYNC_INTERVAL").bind parseDouble |>.bind fun d => if d > 0 then some d else none
         ledgerEntropy := (env "WINNOW_E2E_LEDGER").map fun h =>
           (Wire.dataOfHex? h).filter fun e => 16 ≤ e.size && e.size ≤ 32 && e.size % 4 == 0
-        liveGateways := env "WINNOW_E2E_LIVE_GATEWAYS" == some "1"
+        ledgerOS := env "WINNOW_E2E_LEDGER_OS"
+        ledgerModel := env "WINNOW_E2E_LEDGER_MODEL"
         cloudDirectory := (env "WINNOW_E2E_CLOUD").filter (·.startsWith "/") }
 
 namespace Mode
@@ -122,10 +95,6 @@ def safeRunID (m : Mode) : String :=
 
 def storageDirectoryName (m : Mode) : String := s!"BTCSwiftE2E-{m.runID}"
 def keychainService (m : Mode) : String := s!"{keychainServicePrefix}.{m.safeRunID}"
-
-/-- The custom signet's parameters when a challenge was injected (`customSignet(challenge:defaultPort:)`). -/
-def networkParams (m : Mode) : Option Net.NetworkParams :=
-  m.challenge.bind fun c => Net.NetworkParams.customSignet c 38_401
 
 /-- `Control`: what the runner writes to the control file while the app runs; read when needed. -/
 structure Control where

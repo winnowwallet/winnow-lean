@@ -177,8 +177,7 @@ structure Deps where
   /-- `e2e?.journal(_:fields:)`: test mode's event journal; a no-op otherwise. -/
   journal : String → List (String × String) → IO Unit := fun _ _ => pure ()
   /-- `TailnetGatewayDiscovery().discover()` for Automatic routing. None never probes and resolves to
-  clearnet: tests, and test mode unless `WINNOW_E2E_LIVE_GATEWAYS=1` (a UI journey never depends on the
-  developer's tailnet). -/
+  clearnet: tests and test mode (a UI journey never depends on the developer's tailnet). -/
   discoverGateways : Option (IO PeerGatewayConfiguration) := none
   /-- Runs once `loadPaymentDetails` has the payment's transaction, before it checks that the wallet it asked
   for is still the one open; nothing in the app. backend-test's `paymentRaceFlow` changes the wallet here. -/

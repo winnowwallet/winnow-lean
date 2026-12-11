@@ -57,9 +57,8 @@ def journal (name : String) (fields : List (String × String) := []) : IO Unit :
 /-- The launch-environment names test mode reads. -/
 def e2eVariables : List String :=
   ["WINNOW_E2E", "WINNOW_E2E_ENTROPY", "WINNOW_E2E_RUN", "WINNOW_E2E_PEER",
-   "WINNOW_E2E_CHALLENGE", "WINNOW_E2E_RESET", "WINNOW_E2E_CLIPBOARD", "WINNOW_E2E_NETWORK",
-   "WINNOW_E2E_DEVICE_AUTH", "WINNOW_E2E_KEYCHAIN_PROTECTION", "WINNOW_E2E_CONTROL_FILE", "WINNOW_E2E_PEER_COUNT",
-   "WINNOW_E2E_SYNC_INTERVAL", "WINNOW_E2E_LEDGER", "WINNOW_E2E_LIVE_GATEWAYS", "WINNOW_E2E_CLOUD"]
+   "WINNOW_E2E_RESET", "WINNOW_E2E_NETWORK", "WINNOW_E2E_CONTROL_FILE",
+   "WINNOW_E2E_LEDGER", "WINNOW_E2E_LEDGER_OS", "WINNOW_E2E_LEDGER_MODEL", "WINNOW_E2E_CLOUD"]
 
 /-- `E2EMode.current` in a Debug build: inactive, active, or — without pinned entropy — a stop, because a
 capture run that generated a real seed would publish it. -/
@@ -154,11 +153,10 @@ that treat cancellation as a dismissal. `act` runs under the authentication the 
 a search for cards that waits for the wallet's secret gets what it needs of it first (`Backend.personPresent`). -/
 def authenticated (fx : Effects Host) (gen : Nat) (target : FailTarget) (reason : String) (act : IO Host) : IO Unit :=
   discard <| IO.asTask do
-    -- automated Debug runs skip it unless they ask for it (`WINNOW_E2E_DEVICE_AUTH=1`)
-    if let some m ← e2eRef.get then
-      if !m.requireDeviceAuthentication then
-        try fx.post (← act) catch e => fx.post (.failed gen target false (toString e))
-        return
+    -- automated Debug runs skip device authentication (production tests exercise it with `e2eRef = none`)
+    if (← e2eRef.get).isSome then
+      try fx.post (← act) catch e => fx.post (.failed gen target false (toString e))
+      return
     let auth ← IO.wait (← fx.ask "auth" (authRequest reason))
     if (auth.getObjValAs? Bool "ok").toOption.getD false then
       Real.withKeychainContext fx.ask (auth.getObjValAs? String "context").toOption do
@@ -173,11 +171,10 @@ def authenticated (fx : Effects Host) (gen : Nat) (target : FailTarget) (reason 
 
 /-- `authenticateSensitiveAction(reason:)` for the backend's own flows (the iCloud backup's preparation
 and restore): throws when the owner declines or cancels. Skipped in automated Debug runs, as `authenticated`.
-cloud-backup-test's `declinedDeviceCheck` runs it against a shell that declines, then approves, and in
-test mode with and without `WINNOW_E2E_DEVICE_AUTH=1`. -/
+cloud-backup-test's `declinedDeviceCheck` runs it against a shell that declines, then approves, and verifies
+test mode skips the prompt. -/
 def authenticateNow (fx : Effects Host) (reason : String) : IO Unit := do
-  if let some m ← e2eRef.get then
-    if !m.requireDeviceAuthentication then return
+  if (← e2eRef.get).isSome then return
   let auth ← IO.wait (← fx.ask "auth" (authRequest reason))
   unless (auth.getObjValAs? Bool "ok").toOption.getD false do
     throw (IO.userError ((auth.getObjValAs? String "error").toOption.getD "Device authentication failed."))
@@ -202,21 +199,20 @@ def chooseBackend (fx : Effects Host) (mode : Option E2E.Mode := none) : IO Unit
     backendRef.set { Backend.sample with scanLedgers := pure (if ledger then [sampleNearbyLedger] else []) }
   else
     let service := (mode.map (·.keychainService)).getD Real.walletService
-    -- the wallet's secret is behind the person's presence; a test run's is only when it asks
-    let userPresence := (mode.map (·.keychainProtection)).getD true
+    -- outside test mode the wallet's secret stays behind the person's presence
+    let userPresence := mode.isNone
     let deps : Real.Deps := { keyStore := Real.shellKeyStore fx.ask service userPresence, fetch := Real.shellFetch fx.ask,
                               discoverGateways := some (Winnow.IO.discoverGateways) }
     let deps := match mode with
       | none => deps
       | some m =>
         { deps with
-          peerCount := m.peerCount.getD deps.peerCount
-          syncIntervalMs := (m.syncIntervalSeconds.map fun s => (s * 1000).toUInt64.toNat).getD deps.syncIntervalMs
-          networkParams := m.networkParams
+          peerCount := if m.peer.isSome then 1 else deps.peerCount
+          syncIntervalMs := 500
           entropy := m.entropy
           journal := fun n f => journal n f
-          -- UI journeys never probe the developer's real tailnet, except the live gateway journey
-          discoverGateways := if m.liveGateways then deps.discoverGateways else none }
+          -- UI journeys never probe the developer's real tailnet
+          discoverGateways := none }
     -- the Ledger: Bluetooth through the shell, or test mode's simulated device with its pinned seed
     let ledger ← match mode.bind (·.ledgerEntropy) |>.join with
       | some entropy =>
@@ -228,8 +224,8 @@ def chooseBackend (fx : Effects Host) (mode : Option E2E.Mode := none) : IO Unit
             let network := (mode.bind (·.forcedNetwork)).map Real.Network.tx |>.getD .signet
             -- on its home screen, where a person leaves it to be paired; they open the Bitcoin app when asked
             let sim := (Winnow.Ledger.Simulator.new master network).atHome
-            let os := (← IO.getEnv "WINNOW_E2E_LEDGER_OS").getD sim.firmware.os
-            let targetID := match ← IO.getEnv "WINNOW_E2E_LEDGER_MODEL" with
+            let os := (mode.bind (·.ledgerOS)).getD sim.firmware.os
+            let targetID := match mode.bind (·.ledgerModel) with
               | some "nanoS" => (0x3110_0004 : UInt32)
               | some "nanoX" => 0x3300_0004
               | some "nanoSPlus" => 0x3310_0004
@@ -246,7 +242,7 @@ def chooseBackend (fx : Effects Host) (mode : Option E2E.Mode := none) : IO Unit
     let (b, _, _) ← match mode.bind (·.cloudDirectory) with
       | some dir =>
         Backend.realWithCloud deps ledger (Real.directoryCloudStore dir) (Real.directoryCloudKeys dir)
-          (allows := true) (authenticate := authenticateNow fx) (scheduleDelayMs := 1_000) (devicesIntervalMs := 2_000)
+          (allows := true) (authenticate := authenticateNow fx) (scheduleDelayMs := 250) (devicesIntervalMs := 500)
       | none =>
         Backend.realWithCloud deps ledger (Real.shellCloudStore fx.ask) (Real.shellCloudKeys fx.ask)
           (allows := mode.isNone) (authenticate := authenticateNow fx)
@@ -298,7 +294,6 @@ def bootApp (fx : Effects Host) : IO Unit := discard <| IO.asTask do
       try IO.FS.removeDirAll root catch _ => pure ()
       discard <| IO.wait (← fx.ask "keychain.clear" (Json.mkObj [("service", Json.str m.keychainService)]))
   e2eRef.set mode
-  Faults.arm (mode.bind (·.controlFile))
   chooseBackend fx mode
   IO.FS.createDirAll root
   let _ ← fx.ask "exclude-from-backup" (Json.mkObj [("path", Json.str root.toString)])
@@ -319,8 +314,6 @@ def bootApp (fx : Effects Host) : IO Unit := discard <| IO.asTask do
         | some p => if s.scoped.manualPeers.contains p then s else s.withScoped fun n => { n with manualPeers := [p] }
         | none => s
       IO.FS.writeFile (← settingsPath) (toJson s).pretty
-      if let some text := m.clipboard then
-        discard <| IO.wait (← fx.ask "clipboard.set" (Json.mkObj [("text", Json.str text)]))
       fx.post (.launched m.forcedNetwork)
       journal "app.initialized" [("network", s.network.name)]
       pure s
@@ -518,7 +511,7 @@ def performSettings (b : Backend) (fx : Effects Host) (c : Cmd) : IO Unit := do
   | .revealPhrase g e =>
       authenticated fx g (.settings .reveal) "Show your recovery phrase" do
         let words ← b.revealMnemonic
-        let required := (← e2eRef.get).any (·.requireDeviceAuthentication)
+        let required := (← e2eRef.get).isNone
         journal "backup.phraseRevealReady" [("deviceAuthenticationRequired", toString required)]
         return .revealed g e words
   | .personCard g personID personName ownName =>

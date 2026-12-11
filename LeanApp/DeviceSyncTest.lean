@@ -245,11 +245,9 @@ open Real in
 def device (root : System.FilePath) (name : String) (cloud : MemoryCloud) (cloudKeys : CloudBackupKeys)
     (ledger : IO LedgerSession := noLedger) (devicesIntervalMs : Nat := 60_000)
     (store : Option CloudBackupStore := none) : TM Device := do
-  let vars := [("WINNOW_E2E", "1"), ("WINNOW_E2E_RUN", "devices"), ("WINNOW_E2E_ENTROPY", "04040404040404040404040404040404"),
-               ("WINNOW_E2E_PEER", "127.0.0.1:1"), ("WINNOW_E2E_CHALLENGE", "51")]
-  let .active mode := WinnowApp.E2E.resolve (fun k => vars.lookup k) | throw "test mode did not resolve"
+  let customSignet := Winnow.Net.NetworkParams.customSignet (ByteArray.mk #[0x51]) 38_401
   let secrets ← IO.mkRef ({} : Keys.InMemorySecrets)
-  let deps : Deps := { keyStore := inMemoryKeyStore secrets, networkParams := mode.networkParams, peerCount := 1,
+  let deps : Deps := { keyStore := inMemoryKeyStore secrets, networkParams := customSignet, peerCount := 1,
                        importPeerWaitMs := 1_000, fetch := fun _ => throw (.other "offline") }
   let (backend, env, app) ← Backend.realWithCloud deps ledger (store := store.getD cloud.store) (keys := cloudKeys) (scheduleDelayMs := 20)
     (devicesIntervalMs := devicesIntervalMs)
