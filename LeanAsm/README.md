@@ -307,5 +307,5 @@ Full paper: [`PAPER.md`](./PAPER.md). Compiler design specification and `stage1`
   stores counted in the lifted code), plus a `stage1` compiler implementation on branch `secret-v1` (on the seven
   test functions of `SECRET_RFC.md` §6: `0` `isShared` branches, `0` `lock` instructions, `0` SSE instructions,
   `0` stack spills reported by the checker, and a `4 x 8B` `movq $0` wipe when a whole owned secret is dropped;
-  four defects found on `secret-v1` are listed in `SECRET_RFC.md` §6; all are fixed in draft [posix4e/lean4#2](https://github.com/posix4e/lean4/pull/2), not merged), and a design for a standalone post-link
+  five defects found on `secret-v1` are listed in `SECRET_RFC.md` §6; all were fixed in [posix4e/lean4#2](https://github.com/posix4e/lean4/pull/2), merged 2026-12-11), and a design for a standalone post-link
   `Lean -> C -> Asm -> Lean` measurement tool for `LeanNative` and `silo-os`.
