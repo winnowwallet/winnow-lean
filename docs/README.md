@@ -10,11 +10,15 @@ Developer guides in this repository:
 - [Testing](testing.md): local checks, suite coverage and evidence limits.
 - [CI and releases](../.github/internal/ci-release.md): validation, TestFlight
   publishing and recovery of interrupted uploads.
-- [CloudKit backup](../CloudKit/README.md): encryption, Apple setup and
-  validation still needed on devices.
+- [CloudKit backup](../CloudKit/README.md): encryption, the append-only stateful
+  log, Apple setup and validation still needed on devices.
 - [Security records](security/README.md): dated reports, claims and evidence.
 - [Out-of-band private payments](out-of-band-payments.md): the proposal for a card per person
   (issue #94), the constructions it was compared with, and what is built so far.
+- [SHRINCS and the iCloud stateful log](shrincs.md): the BIP SHRINCS post-quantum
+  hash-based signature implementation (`Winnow.Shrincs`), store-then-sign state
+  management, the append-only iCloud stateful log, what is proved and tested, and
+  what remains open while the BIP is a draft.
 
 These guides describe the Lean app. The CI and release guide keeps the Swift
 app's CI at its end, under "History (Swift app)". [PORT.md](../PORT.md) records

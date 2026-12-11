@@ -41,8 +41,8 @@ jobs:
       runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.MACOS_RUNNER || 'macos-26' }}
       lean-packages: Lean LeanApp
       build-targets: |
-        Lean multisig-test ledger-test silent-payment-test card-keys-test card-regtest crypto-test segwit-test secpct-test io-test multisig-differential segwit-regtest census-check fuzz
-        LeanApp records-test multisig-app-test ledger-transport-test backend-test cloud-backup-test device-sync-test journeys
+        Lean multisig-test ledger-test silent-payment-test card-keys-test card-regtest crypto-test segwit-test secpct-test shrincs-test io-test multisig-differential segwit-regtest census-check fuzz
+        LeanApp records-test multisig-app-test ledger-transport-test backend-test cloud-backup-test device-sync-test cloud-state-log-test journeys
       app-dir: LeanApp
       app-root: WinnowApp
       scheme: WinnowLean
@@ -53,6 +53,7 @@ jobs:
         . scripts/check-proofs
         . scripts/check-shell-names
         . scripts/secp-vectors --check
+        . scripts/shrincs-vectors --check
         . Lean/.lake/build/bin/census-check build/census/peers.json
         . CENSUS_CHECK="$PWD/Lean/.lake/build/bin/census-check" python3 -m unittest discover -s scripts/tests -v
         Lean .lake/build/bin/multisig-test
@@ -62,12 +63,14 @@ jobs:
         Lean .lake/build/bin/crypto-test
         Lean .lake/build/bin/segwit-test
         Lean .lake/build/bin/secpct-test 2000
+        Lean .lake/build/bin/shrincs-test
         Lean .lake/build/bin/fuzz --iterations 10000 --seed "0x${GITHUB_SHA:0:16}"
         LeanApp .lake/build/bin/records-test
         LeanApp .lake/build/bin/multisig-app-test
         LeanApp .lake/build/bin/ledger-transport-test
         LeanApp .lake/build/bin/cloud-backup-test
         LeanApp .lake/build/bin/device-sync-test
+        LeanApp .lake/build/bin/cloud-state-log-test
         . scripts/ci-regtest io
         . scripts/ci-regtest backend
         . scripts/ci-regtest differential
