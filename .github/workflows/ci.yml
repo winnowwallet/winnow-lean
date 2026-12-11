@@ -31,9 +31,9 @@ jobs:
   app:
     # a draft pull request runs nothing until it is ready for review
     if: ${{ !(github.event_name == 'pull_request' && github.event.pull_request.draft) }}
-    uses: LeanNative/leannative/.github/workflows/ios-app.yml@a1521e7771c552f40f3ebeb3fb057e836850756c
+    uses: LeanNative/leannative/.github/workflows/ios-app.yml@0fd53622fe3352d3a643e4b5eb9c14df1cfb01fa
     with:
-      leannative: a1521e7771c552f40f3ebeb3fb057e836850756c
+      leannative: 0fd53622fe3352d3a643e4b5eb9c14df1cfb01fa
       # GitHub's hosted macOS runner (macos-26: Xcode 26, iOS 26 simulators), the reusable workflow's default; or,
       # when the repository variable MACOS_RUNNER is set, that label (a self-hosted Mac while GitHub's are backed
       # up: delete the variable before it goes away, or the jobs wait for it). A fork's pull request always runs

@@ -105,7 +105,7 @@ def multisigTwoOfThreeWithRecovery : Journey :=
       let proposed ← Builder.turnOnRecovery
       expect (proposed.startsWith "After about 181 days (26,000 blocks)") s!"the default delay: {proposed}"
       Builder.setRecoveryDays 1
-      checkpoint "10-multisig-build" "Builder shows 'Members · 3' and 'After about 1 days (144 blocks)'"
+      checkpoint "10-multisig-build" "Builder shows 'Any 2 of 3 members', 'Recovery after a delay', and 'After about 1 days'"
       Builder.create
     let account := accountID descriptor
     h.importAccount core descriptor
@@ -129,8 +129,8 @@ def multisigTwoOfThreeWithRecovery : Journey :=
       scrolled multisigBroadcastButton
       isDisabled "Finalize and broadcast"
       let psbt ← Collect.psbt
-      themedCheckpoint "12-multisig-one-signature" "Collect signatures shows '1 of 2' signatures and 'Finalize and broadcast'"
-        (scrolled (.text "^Check this payment$"))
+      scrolled (.text "^Check this payment$")
+      themedCheckpoint "12-multisig-one-signature" "Collect signatures shows 'Signatures', '1,000,000 sats', and 'Finalize and broadcast'"
       pure (psbt, fee)
 
     step "Combine both Core PSBTs to reach '2 of 2' and '3 of 2'" do
@@ -177,7 +177,7 @@ def multisigTwoOfThreeWithRecovery : Journey :=
       seeNo (Find.id amountField) (within := 1)
       themedCheckpoint "13a-account-page" "Account page offers 'Send from this account' and 'Paste a PSBT from a co-signer'"
         (scrolled multisigBalance)
-      scrolled multisigShareButton
+      scrolled (.button "Remove account")
       checkpoint "13a-account-page-share" "Account page displays 'Share with co-signers'"
 
     let recoveryDestination ← h.bankAddress

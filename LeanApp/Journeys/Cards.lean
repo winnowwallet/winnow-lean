@@ -49,7 +49,7 @@ def cardForOnePerson : Journey :=
       scrolled personCardText
       scrolled ownNameField
       see "A card for Dana"
-      checkpoint "71-card-for-dana-card" "Receive shows 'A card for Dana' with her reusable contact card"
+      checkpoint "71-card-for-dana-card" "Receive shows Dana's reusable contact card with 'Copy', 'Share', and 'Your name on the card (optional)'"
       Receive.close
       seeNo (Find.id closeReceiveButton) (within := 10)
       -- asked for again, it is the same card
@@ -142,7 +142,7 @@ def cardForOnePerson : Journey :=
         waitFor (historyPayment txid) 30
         scrolled (historyPayment txid)
         see (Find.id (historyPayment txid)) is "Received from Dana" (within := 30)
-      checkpoint "73-card-payments-from-dana" "Activity shows 'Received from Dana' with balance '1,500,000 sats'"
+      checkpoint "73-card-payments-from-dana" "Activity shows 'Received' 'from Dana' with balance '1,500,000 sats'"
 
       -- Dana's ordinary address on Receive rotated past paid indices 0 and 1 to index 2
       discard Receive.address

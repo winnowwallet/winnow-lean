@@ -69,7 +69,7 @@ def themedCheckpoint (name : String) (claim : String) (prepare : UI Unit := pure
       let some config ← IO.getEnv "WINNOW_UI_CONFIG" | failure "no UI fixture for themed capture"
       let device ← field (← readJson config) "device"
       let listed ← simctl #["list", "devices", "booted", "--json"]
-      let requested ← IO.getEnv "UI_SIMULATOR"
+      let requested := (← IO.getEnv "LEANNATIVE_SIMULATOR_UDID") <|> (← IO.getEnv "UI_SIMULATOR")
       match Json.parse listed >>= (fun devices => captureSimulator device devices requested) with
       | .ok id =>
         captureSimUDID.set (some id)

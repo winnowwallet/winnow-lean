@@ -213,7 +213,7 @@ def twoWalletsOneDevice : Journey :=
       checkpoint "95-profiles-switched" "Awaiting signatures shows '1 of 2' with \"Add this phone's signature\" ready"
       click "Add this phone's signature"
       Collect.countIs "Signatures" "2 of 2" 60
-      checkpoint "96-profiles-two-signatures" "Awaiting signatures shows '2 of 2' ready to 'Finalize and broadcast'"
+      checkpoint "96-profiles-two-signatures" "Awaiting signatures shows '2 of 2' under 'Signatures'"
 
     step "Tap 'Finalize and broadcast' and verify the node receives the payment" do
       -- from the payment's own page (the Send sheet that began it was the other profile's)

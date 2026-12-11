@@ -134,7 +134,7 @@ def segwitMultisigJoinSign : Journey :=
         scrolled (historyPayment txid)
         see (Find.id (historyStatus txid)) is "Confirmed" (within := 60)
         see (Find.id (paymentAccount txid)) is "Exchange"
-        checkpoint "84-segwit-confirmed" "Activity shows the 'Exchange' spend as 'Confirmed'"
+        checkpoint "84-segwit-confirmed" "Home shows 'Exchange' under 'Accounts' and the 'Sent' spend in 'Activity'"
         openAccountRow account
         waitForBalance (funding - payment - coreFee) multisigBalance
     finally

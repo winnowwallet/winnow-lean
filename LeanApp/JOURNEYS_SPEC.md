@@ -38,9 +38,9 @@ A person builds a two-of-three Taproot multisig account with two Bitcoin Core ke
 
 ### Visual Checkpoints
 
-- `10-multisig-build` — Builder shows 'Members · 3' and 'After about 1 days (144 blocks)'
+- `10-multisig-build` — Builder shows 'Any 2 of 3 members', 'Recovery after a delay', and 'After about 1 days'
 - `11-multisig-funded` — Account page shows policy '2 of 3' and balance '5,000,000 sats'
-- `12-multisig-one-signature` — Collect signatures shows '1 of 2' signatures and 'Finalize and broadcast'
+- `12-multisig-one-signature` — Collect signatures shows 'Signatures', '1,000,000 sats', and 'Finalize and broadcast'
 - `13-multisig-sent` — Send receipt shows 'Waiting for confirmation' after broadcast
 - `13b-multisig-transactions` — Activity displays the spend labeled 'Phone and two Cores'
 - `13a-account-page` — Account page offers 'Send from this account' and 'Paste a PSBT from a co-signer'
@@ -207,9 +207,9 @@ Bob creates a person card and ordinary address for Dana on Receive. Dana sees Se
 ### Visual Checkpoints
 
 - `70-card-for-dana-address` — Receive shows 'An address for Dana' beside her derived address
-- `71-card-for-dana-card` — Receive shows 'A card for Dana' with her reusable contact card
+- `71-card-for-dana-card` — Receive shows Dana's reusable contact card with 'Copy', 'Share', and 'Your name on the card (optional)'
 - `72-card-payer-review` — Send review shows recipient 'Bob' for '1,000,000 sats'
-- `73-card-payments-from-dana` — Activity shows 'Received from Dana' with balance '1,500,000 sats'
+- `73-card-payments-from-dana` — Activity shows 'Received' 'from Dana' with balance '1,500,000 sats'
 - `74-card-address-rotated` — Receive shows 'An address for Dana' rotated to her next unpaid address
 - `75-card-coins-spent` — Home displays the confirmed spend of the card coins in 'Activity'
 
@@ -248,7 +248,7 @@ A person joins a SegWit two-of-three multisig account from its descriptor, recei
 - `81-segwit-funded` — Account page shows policy '2 of 3' and balance '5,000,000 sats'
 - `82-segwit-review` — Awaiting signatures shows '1 of 2' and 'Finalize and broadcast'
 - `83-segwit-signed` — Awaiting signatures shows '2 of 2' ready to 'Finalize and broadcast'
-- `84-segwit-confirmed` — Activity shows the 'Exchange' spend as 'Confirmed'
+- `84-segwit-confirmed` — Home shows 'Exchange' under 'Accounts' and the 'Sent' spend in 'Activity'
 
 ## 14. Multisig account and paired Ledger sync across two devices via iCloud
 
@@ -295,7 +295,7 @@ A person adds a second profile beside the first, renames it to Savings, verifies
 - `93-profiles-inactive-funded` — First profile opens already synced with '3,000,000 sats' and 'Up to date'
 - `94-profiles-one-signature` — Collect signatures shows '1 of 2' signatures after the first profile signs
 - `95-profiles-switched` — Awaiting signatures shows '1 of 2' with "Add this phone's signature" ready
-- `96-profiles-two-signatures` — Awaiting signatures shows '2 of 2' ready to 'Finalize and broadcast'
+- `96-profiles-two-signatures` — Awaiting signatures shows '2 of 2' under 'Signatures'
 
 ## 16. Device authentication cancels and Keychain errors stay contained
 
