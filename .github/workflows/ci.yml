@@ -31,9 +31,9 @@ jobs:
   app:
     # a draft pull request runs nothing until it is ready for review
     if: ${{ !(github.event_name == 'pull_request' && github.event.pull_request.draft) }}
-    uses: LeanNative/leannative/.github/workflows/ios-app.yml@cc59397ece1160d4945388670ba505d8dc468a96
+    uses: LeanNative/leannative/.github/workflows/ios-app.yml@a1521e7771c552f40f3ebeb3fb057e836850756c
     with:
-      leannative: cc59397ece1160d4945388670ba505d8dc468a96
+      leannative: a1521e7771c552f40f3ebeb3fb057e836850756c
       # GitHub's hosted macOS runner (macos-26: Xcode 26, iOS 26 simulators), the reusable workflow's default; or,
       # when the repository variable MACOS_RUNNER is set, that label (a self-hosted Mac while GitHub's are backed
       # up: delete the variable before it goes away, or the jobs wait for it). A fork's pull request always runs
@@ -73,9 +73,7 @@ jobs:
         . scripts/ci-regtest differential
         . scripts/ci-regtest cards
         . scripts/ci-regtest segwit
-      # the journeys headless against the app itself (LeanNative's wire-journeys), one more line of the tests above,
-      # with the simulator run's fixture as its hooks
-      wire-journey: journeys
+        . scripts/journeys --wire
       # the Release build ignores test mode's environment: launched with it, Debug (the control) starts a test-mode
       # run and journals it, and Release boots into its ordinary storage (LeanNative's test-mode-check)
       test-mode-env: |
@@ -104,5 +102,10 @@ jobs:
       journey-media: build/journey-media
       journey-media-args: >-
         --video videos/wallet-journey.mp4 --journeys LeanApp/Journeys.lean --test-prefix test --field network=regtest
+      after-ui: >-
+        set -euo pipefail;
+        for part in ${PARTS:-$CI_RESULTS/journey}; do
+          "$LEANNATIVE_CI/journey-qa" "$part" --backend heuristic --require-png --require-video --report "$part/journey-qa-report.json";
+        done
       publish-name: journey-media
       publish-path: build/journey-media/
