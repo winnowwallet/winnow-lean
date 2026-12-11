@@ -24,6 +24,10 @@ SecpCt.Word SecpCt.Field SecpCt.Scalar SecpCt.Point SecpCt.Schnorr SecpCt.Ecdsa 
 Winnow.Keys.Secp256k1 Winnow.Keys.BIP32 Winnow.Keys.Taproot Winnow.Keys.BIP86
 Winnow.Keys.SilentPayments Winnow.Keys.SilentPaymentPairing
 Winnow.Tx.Script Winnow.Tx.Taproot
+Winnow.Shrincs Winnow.Shrincs.Params Winnow.Shrincs.Address Winnow.Shrincs.Hash
+Winnow.Shrincs.Wots Winnow.Shrincs.Xmss Winnow.Shrincs.Fors Winnow.Shrincs.SlhDsa
+Winnow.Shrincs.Fxmss Winnow.Shrincs.State Winnow.Shrincs.Shrincs
+Winnow.Wallet.CloudStateLog
 """.split()
 
 PROOF_PATTERNS = (
