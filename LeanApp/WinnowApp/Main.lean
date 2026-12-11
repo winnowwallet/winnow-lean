@@ -227,7 +227,16 @@ def chooseBackend (fx : Effects Host) (mode : Option E2E.Mode := none) : IO Unit
             -- a test locked to regtest gets a device that shows regtest addresses
             let network := (mode.bind (·.forcedNetwork)).map Real.Network.tx |>.getD .signet
             -- on its home screen, where a person leaves it to be paired; they open the Bitcoin app when asked
-            let device ← IO.mkRef (Winnow.Ledger.Simulator.new master network).atHome
+            let sim := (Winnow.Ledger.Simulator.new master network).atHome
+            let os := (← IO.getEnv "WINNOW_E2E_LEDGER_OS").getD sim.firmware.os
+            let targetID := match ← IO.getEnv "WINNOW_E2E_LEDGER_MODEL" with
+              | some "nanoS" => (0x3110_0004 : UInt32)
+              | some "nanoX" => 0x3300_0004
+              | some "nanoSPlus" => 0x3310_0004
+              | some "stax" => 0x3320_0004
+              | some "flex" => 0x3330_0004
+              | _ => sim.firmware.targetID
+            let device ← IO.mkRef (sim.withFirmware { targetID, os })
             pure (Real.simulatedLedger device)
           | .error _ => pure Real.noLedger
         | .error _ => pure Real.noLedger

@@ -70,7 +70,7 @@ def accountFollowsDevices : Journey :=
       waitFor (multisigAccount account) 30
       waitFor (multisigWatchOnly account) 10
       see (Find.id (multisigAccount account)) is "Phone and Core"
-      checkpoint "86-devices-second-watching" "Watching list shows 'Phone and Core' with watch-only caption"
+      checkpoint "86-devices-second-watching" "Watching list shows 'Phone' with 'Watch-only on this device' and '5,000,000 sats'"
 
     step "Open the watched account showing 'Watch-only on this device' and '5,000,000 sats'" do
       openAccountRow account

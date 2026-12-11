@@ -1,6 +1,8 @@
 import LeanNative.Journey
 import LeanNative.Journey.English
 import Winnow.Wallet.Wallet
+import Winnow.Ledger.Simulator
+import Winnow.Ledger.Multisig
 import WinnowApp.Ids
 import Journeys.Screens
 
@@ -263,5 +265,198 @@ def cardRestoreFromBackup : Journey :=
       waitForBalance (funding - payment - fee) balanceText (within := 60)
       waitFor (historyPayment spendTx) 20
       checkpoint "78-card-restore-spent" "Restored wallet displays the spend in 'Activity' beside 'Receive' and 'Send'"
+
+/-- Builds a pre-firmware Winnow backup JSON carrying a 2-of-2 Taproot multisig account registered on a Ledger
+whose `SignerRecord` has `firmware := none` (as backups written before firmware checking did). Returns
+`(accountID, bundleJSON)`. -/
+private def makePreFirmwareLedgerBundle (heightBefore : Nat) : IO (String × String) := do
+  let phoneHex ← randomHex 16
+  let ledgerHex ← randomHex 16
+  let some phoneSeed := Winnow.Wire.dataOfHex? phoneHex | failure "phone entropy hex failed"
+  let some ledgerSeed := Winnow.Wire.dataOfHex? ledgerHex | failure "ledger entropy hex failed"
+  let .ok phoneWords := Winnow.Keys.BIP39.mnemonic phoneSeed | failure "phone mnemonic failed"
+  let .ok ledgerWords := Winnow.Keys.BIP39.mnemonic ledgerSeed | failure "ledger mnemonic failed"
+  let .ok phoneMaster := Winnow.Keys.HDKey.ofSeed (Winnow.Keys.BIP39.seed phoneWords) | failure "phone master failed"
+  let .ok ledgerMaster := Winnow.Keys.HDKey.ofSeed (Winnow.Keys.BIP39.seed ledgerWords) | failure "ledger master failed"
+  let .ok phoneAcct := Winnow.Keys.BIP86.accountKey phoneMaster 1 0 | failure "phone account key failed"
+  let phoneOrigin : Winnow.Descriptor.KeyOrigin :=
+    { fingerprint := phoneMaster.fingerprint, path := #[86, 1, 0].map (· + Winnow.Keys.HDKey.hardenedOffset) }
+  let phoneDesc := Winnow.Wallet.makeDescriptor phoneAcct phoneOrigin .regtest
+  let phoneKeyExpr :=
+    s!"[{Winnow.Wallet.hex8 phoneMaster.fingerprint}/86'/1'/0']{phoneAcct.neutered.serialized (Winnow.Wallet.hdNetwork .regtest)}/<0;1>/*"
+  let simRef ← IO.mkRef (Winnow.Ledger.Simulator.new ledgerMaster .regtest)
+  let (ledgerExpr, ledgerFP) ← match ← (Winnow.Ledger.Program.runIO (Winnow.Ledger.Simulator.transport simRef)
+      (Winnow.Ledger.Multisig.signerExpression .regtest)).run with
+    | .ok r => pure r
+    | .error e => failure s!"simulated ledger signerExpression failed: {e.description}"
+  let .ok acctDesc := Winnow.MultisigAccount.makeDescriptor 2 #[phoneKeyExpr, ledgerExpr] none .regtest
+    | failure "legacy multisig descriptor failed"
+  let .ok acct := Winnow.MultisigAccount.make acctDesc .regtest | failure "legacy multisig account failed"
+  let registration ← match ← (Winnow.Ledger.Program.runIO (Winnow.Ledger.Simulator.transport simRef)
+      (Winnow.Ledger.Multisig.register acct "Legacy Vault" ledgerFP)).run with
+    | .ok reg => pure reg
+    | .error e => failure s!"simulated ledger register failed: {e.description}"
+  let legacySigner : Winnow.SignerRecord := {
+    id := "legacy-nano-x"
+    kind := .ledger
+    name := "Legacy Nano X"
+    keys := #[ledgerExpr]
+    masterFingerprint := some ledgerFP
+    addedAt := 0
+    firmware := none
+  }
+  let legacyVault : Winnow.MultisigAccountRecord := {
+    id := acct.id
+    name := "Legacy Vault"
+    descriptor := acct.descriptor.serialized
+    createdAtHeight := heightBefore.toUInt32
+    ledger := some registration
+  }
+  let bundle : Winnow.ImportBundle := {
+    version := 2
+    network := "regtest"
+    descriptor := some phoneDesc.serialized
+    mnemonic := some phoneWords
+    lastKnownHeight := heightBefore.toUInt32
+    vaults := some #[legacyVault]
+    signers := some #[legacySigner]
+  }
+  return (acct.id, bundle.serialized)
+
+/-- Ledger firmware floor and "Don't panic: Move to a new Ledger key" guidance:
+1. Pairing an outdated Nano X (`2.5.0 < 2.6.0`) from its home screen refuses the key with `"older than OS 2.6.0"`
+   and saves no signer;
+2. Pairing a current Nano X (`2.6.0`) succeeds and its detail shows `"Nano X, OS 2.6.0: checked when this key was paired."`
+   with no move-key caution link;
+3. Pairing an unlisted model (`Stax`, `1.8.0`) succeeds and notes `"no affected version is published for this model"`;
+4. Restoring a pre-firmware backup carrying an unchecked Ledger signer and 2-of-2 multisig account surfaces the
+   unchecked caution on both signer detail and the multisig account (with the no-rush reassurance), and opening
+   `"Don't panic: Move to a new Ledger key"` shows `"Don't panic"`, `"Your coins are not behind the Ledger's key alone."`,
+   and all six numbered move steps. -/
+def ledgerFirmwareFloorAndMove : Journey :=
+  journey "Ledger firmware floor, unjudged model, and Don't panic move guide"
+    "An outdated Nano X on OS 2.5.0 is blocked during pairing without saving a signer, a current Nano X on OS 2.6.0 pairs as checked without a move link, an unlisted Stax pairs as unjudged, and a pre-firmware backup surfaces the unchecked Ledger caution on both Signers and the multisig account leading into the six-step Don't panic move guide."
+    (slug := "ledgerFirmwareFloorAndMove")
+  where
+    let r ← Run.new "ledgerfw"
+    let h := r.host
+
+    step "Block pairing outdated 'Nano X, OS 2.5.0: too old.' with 'older than OS 2.6.0' on 'Pair a Ledger'" do
+      r.launch "ledgerfw-old" [("WINNOW_E2E_LEDGER", ← randomHex 16), ("WINNOW_E2E_LEDGER_OS", "2.5.0")]
+      createWallet (bluetooth := true)
+      Ledger.notNow
+      openSettings
+      scrolled signersButton
+      click "Hardware wallets and keys"
+      click "Pair a Ledger"
+      enter "Old Nano X" into "Name"
+      scrolled ledgerPairButton
+      click "Pair"
+      waitFor ledgerPairError 30
+      scrolled ledgerPairError
+      seeContains (Find.id ledgerPairError) "Nano X, OS 2.5.0: too old."
+      seeContains (Find.id ledgerPairError) "older than OS 2.6.0"
+      checkpoint "28a-ledger-outdated" "Pair a Ledger displays 'Nano X, OS 2.5.0: too old.' and 'older than OS 2.6.0'"
+      click Find.back
+      waitFor signersPairLedgerButton 10
+      seeNo (Find.button "Old Nano X") (within := 2)
+
+    step "Pair current 'Nano X' and verify 'Nano X, OS 2.6.0: checked when this key was paired.'" do
+      r.launch "ledgerfw-current" [("WINNOW_E2E_LEDGER", ← randomHex 16), ("WINNOW_E2E_LEDGER_OS", "2.6.0")]
+      createWallet (bluetooth := true)
+      Ledger.notNow
+      Ledger.pair "Nano X"
+      see "Nano X, OS 2.6.0: checked when this key was paired." (within := 10)
+      click "Nano X"
+      waitFor signerNameField 10
+      scrolled (.beginning "Nano X, OS 2.6.0")
+      see "Nano X, OS 2.6.0: checked when this key was paired."
+      seeNo (Find.id ledgerMoveButton) (within := 2)
+      seeNo "Don't panic: Move to a new Ledger key" (within := 1)
+      checkpoint "28b-ledger-checked" "Signer detail shows 'Nano X, OS 2.6.0: checked'"
+
+    step "Pair unlisted 'Stax' and verify 'no affected version is published for this model'" do
+      r.launch "ledgerfw-stax" [("WINNOW_E2E_LEDGER", ← randomHex 16),
+                                ("WINNOW_E2E_LEDGER_MODEL", "stax"), ("WINNOW_E2E_LEDGER_OS", "1.8.0")]
+      createWallet (bluetooth := true)
+      Ledger.notNow
+      Ledger.pair "Stax"
+      see "Stax, OS 1.8.0: no affected version is published for this model" (within := 10)
+      click "Stax"
+      waitFor signerNameField 10
+      scrolled (.beginning "Stax, OS 1.8.0")
+      see "no affected version is published for this model"
+      see "Stax, OS 1.8.0: no affected version is published for this model, so Winnow could not judge it. Keep it on Ledger's latest."
+      seeNo (Find.id ledgerMoveButton) (within := 2)
+      checkpoint "28c-ledger-stax-unjudged" "Signer detail shows 'Stax, OS 1.8.0' with 'no affected version'"
+
+    let legacyAccountID ← stepResult "Restore a pre-firmware backup via 'Restore from a file' and 'Import and verify'" do
+      let heightBefore ← h.height
+      let (acctID, bundleJson) ← makePreFirmwareLedgerBundle heightBefore
+      r.launch "ledgerfw-legacy"
+      waitFor importWalletButton 60
+      click "Restore from a file"
+      waitFor importVerifyButton 20
+      r.paste bundleJson "Paste from clipboard"
+      scrolled importVerifyButton
+      isEnabled "Import and verify" (within := 10)
+      click "Import and verify"
+      waitFor importReportSection 90
+      scrolled importContinueButton
+      click "Continue"
+      waitFor receiveButton 60
+      waitFor balanceText 30
+      pure acctID
+
+    step "Inspect 'Legacy Nano X' showing 'Firmware never checked.' and \"Don't panic: Move to a new Ledger key\"" do
+      openSettings
+      scrolled signersButton
+      click "Hardware wallets and keys"
+      waitFor (.button "Legacy Nano X") 20
+      scrolled (signerFirmware "legacy-nano-x")
+      see "Firmware never checked. Pair this Ledger again from its home screen."
+      click "Legacy Nano X"
+      waitFor signerNameField 10
+      scrolled ledgerMoveButton
+      see "Firmware never checked. Pair this Ledger again from its home screen."
+      see "Don't panic: Move to a new Ledger key"
+      checkpoint "28d-ledger-unchecked-signer" "Signer detail shows 'Firmware never checked.' and \"Don't panic: Move to a new Ledger key\""
+      click "Don't panic: Move to a new Ledger key"
+      waitFor ledgerDontPanic 10
+      see "Your coins are not behind the Ledger's key alone."
+      click Find.back
+      backToWalletList
+
+    step "Open 'Legacy Vault' caution, open \"Don't panic\", and verify all six numbered move steps" do
+      waitFor (multisigAccount legacyAccountID) 30
+      scrolled (multisigAccount legacyAccountID)
+      see (Find.id (multisigAccount legacyAccountID)) is "Legacy Vault"
+      openAccountRow legacyAccountID
+      waitFor (.nav "Legacy Vault") 20
+      waitFor multisigPolicy 20
+      see "Policy" is "2 of 2"
+      scrolled multisigLedgerCaution
+      see "Firmware never checked. Pair this Ledger again from its home screen."
+      scrolled (.beginning "The Ledger's key alone spends nothing")
+      see "The Ledger's key alone spends nothing from this account, so there is no rush."
+      scrolled ledgerMoveButton
+      see "Don't panic: Move to a new Ledger key"
+      checkpoint "28e-ledger-unchecked-account" "Account page shows 'Firmware never checked.' and \"Don't panic: Move to a new Ledger key\""
+      click "Don't panic: Move to a new Ledger key"
+      waitFor ledgerDontPanic 10
+      see "Don't panic"
+      see "Your coins are not behind the Ledger's key alone."
+      checkpoint "28f-ledger-dont-panic" "Move guide displays \"Don't panic\" and 'Your coins are not behind'"
+      for stepPrefix in [
+        "1. Update the Ledger in Ledger's own app",
+        "2. Send the account's whole balance to this wallet",
+        "3. Check that nothing else is held under the Ledger's recovery phrase",
+        "4. Pair it here again, from its home screen",
+        "5. Build a new account with the new key",
+        "6. Send the coins from this wallet to the new account"
+      ] do
+        scrolled (.beginning stepPrefix)
+        see stepPrefix
+      checkpoint "28g-ledger-move-steps" "Move guide lists step '6. Send the coins'"
 
 end WinnowJourneys

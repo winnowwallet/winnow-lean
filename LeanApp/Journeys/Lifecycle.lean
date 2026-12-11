@@ -448,6 +448,8 @@ def crossDeviceMultisigChanges : Journey :=
           r.paste keyExpr "Paste keys"
           isEnabled "Save" (within := 10)
           click "Save"
+          seeNo (Find.id signerKeysNameField) (within := 20)
+          waitFor (.button name) 20
           see name (within := 20)
         -- Signers -> Settings -> Multisig accounts
         click Find.back

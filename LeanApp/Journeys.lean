@@ -15,12 +15,12 @@ import Journeys.Lifecycle
 
 /-! # The UI journeys
 
-Twenty-seven journeys of the app in the simulator (or headless, against the app itself) against the regtest node
+Twenty-eight journeys of the app in the simulator (or headless, against the app itself) against the regtest node
 `backend-test --fixture` left running (scripts/ui-fixture). Each journey is written in `LeanNative.Journey.English`
 as a story with named English steps (`Journeys/Screens.lean`), visible-English UI actions, visual QA checkpoints,
 and Bitcoin Core host assertions (`Journeys/Host.lean`). Each journey launches the app in test mode with a fresh
 random seed, so a reused node never shows an earlier run's coins. `scripts/journeys` runs them in the simulator and
-`scripts/journeys --wire` runs all 27 headlessly with `--spec` and `journey-qa --backend heuristic`. The
+`scripts/journeys --wire` runs all 28 headlessly with `--spec` and `journey-qa --backend heuristic`. The
 screenshots' names are the website's (ci.yml's journey-media). -/
 
 namespace WinnowJourneys
@@ -268,7 +268,7 @@ def ledgerPairVerifySpend : Journey :=
       -- the page shares its descriptor rather than printing it; the builder showed the same one
       scrolled multisigShareButton
       expectEq "the account's first address (Core's)" (← h.deriveAddress descriptor 0) address
-      checkpoint "20-ledger-verified" "Account page shows '2 of 2' and 'The Ledger derived this same address.'"
+      checkpoint "20-ledger-verified" "Account page shows 'Verify on Ledger' and 'The Ledger derived this same address.'"
       pure address
 
     let fundingTx ← stepResult "Transfer '5,000,000 sats' to the account and see 'Moved to Ledger savings'" do
@@ -283,7 +283,7 @@ def ledgerPairVerifySpend : Journey :=
       waitFor (historyPayment fundingTx) 30
       scrolled (historyPayment fundingTx)
       see (Find.id (historyPayment fundingTx)) is "Moved to Ledger savings" (within := 30)
-      checkpoint "20b-ledger-transfer-row" "Activity displays the transfer row 'Moved to Ledger savings'"
+      checkpoint "20b-ledger-transfer-row" "Activity displays the transfer row 'Moved to' and '5,000,000 sats'"
       openAccountRow account
       waitForBalance funding multisigBalance
       pure fundingTx
@@ -313,7 +313,7 @@ def ledgerPairVerifySpend : Journey :=
       waitFor (historyPayment txid) 60
       scrolled (historyPayment txid)
       see (Find.id (paymentAccount txid)) is "Ledger savings"
-      checkpoint "23-ledger-transactions" "Activity displays the confirmed spend labeled 'Ledger savings'"
+      checkpoint "23-ledger-transactions" "Home displays 'Ledger' under 'Accounts' and the confirmed 'Sent' spend in 'Activity'"
 
 /-- From the Ledger nearby card to a verified 2-of-2 (#97): onboarding ends with the Bluetooth card, and test
 mode's simulated Ledger (`WINNOW_E2E_LEDGER`) advertising brings the card over the home. Set up pairs it,
@@ -764,7 +764,8 @@ def retryAfterNoPeers : Journey :=
       discard <| h.cli #["setnetworkactive", "true"]
 
 def all : List Journey :=
-  [createReceiveSendConfirm, multisigTwoOfThreeWithRecovery, ledgerPairVerifySpend, ledgerCardTwoOfTwo, shippedCensus,
+  [createReceiveSendConfirm, multisigTwoOfThreeWithRecovery, ledgerPairVerifySpend, ledgerCardTwoOfTwo,
+   ledgerFirmwareFloorAndMove, shippedCensus,
    silentPaymentSend, feeBumpReplaceConfirm, spentElsewhere, retryAfterNoPeers, cardForOnePerson,
    cardRestoreFromBackup, segwitMultisigJoinSign, accountFollowsDevices, twoWalletsOneDevice, capabilityFailures, backendFailures, paymentFailures, torOnly, peerFailures, reorgBackToPending,
    settingsAndSyncControls, signersPeopleAndSendControls, multisigLifecycleAndNestedBuilder,

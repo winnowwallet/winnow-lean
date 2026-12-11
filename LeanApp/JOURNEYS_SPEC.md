@@ -67,11 +67,11 @@ A person dismisses the nearby Ledger card to pair manually under Hardware wallet
 ### Visual Checkpoints
 
 - `19-signers-paired` — Hardware wallets and keys lists paired Ledger 'Nano X'
-- `20-ledger-verified` — Account page shows '2 of 2' and 'The Ledger derived this same address.'
-- `20b-ledger-transfer-row` — Activity displays the transfer row 'Moved to Ledger savings'
+- `20-ledger-verified` — Account page shows 'Verify on Ledger' and 'The Ledger derived this same address.'
+- `20b-ledger-transfer-row` — Activity displays the transfer row 'Moved to' and '5,000,000 sats'
 - `21-ledger-signed` — Collect signatures shows '2 of 2' after signing with the Ledger
 - `22-ledger-confirmed` — Send receipt displays 'Payment confirmed'
-- `23-ledger-transactions` — Activity displays the confirmed spend labeled 'Ledger savings'
+- `23-ledger-transactions` — Home displays 'Ledger' under 'Accounts' and the confirmed 'Sent' spend in 'Activity'
 
 ## 4. Set up a verified two-of-two Ledger account from the nearby card
 
@@ -91,7 +91,30 @@ After enabling Bluetooth on onboarding, a nearby simulated Ledger presents a set
 - `26-ledger-compare` — Ledger setup displays 'Compare the addresses' and 'They match'
 - `27-ledger-account` — Account page displays policy '2 of 2' and balance '5,000,000 sats'
 
-## 5. Shipped mainnet census, app version, backup sheets, and multisig entry points
+## 5. Ledger firmware floor, unjudged model, and Don't panic move guide
+
+An outdated Nano X on OS 2.5.0 is blocked during pairing without saving a signer, a current Nano X on OS 2.6.0 pairs as checked without a move link, an unlisted Stax pairs as unjudged, and a pre-firmware backup surfaces the unchecked Ledger caution on both Signers and the multisig account leading into the six-step Don't panic move guide.
+
+### Steps
+
+- ✓ Block pairing outdated 'Nano X, OS 2.5.0: too old.' with 'older than OS 2.6.0' on 'Pair a Ledger'
+- ✓ Pair current 'Nano X' and verify 'Nano X, OS 2.6.0: checked when this key was paired.'
+- ✓ Pair unlisted 'Stax' and verify 'no affected version is published for this model'
+- ✓ Restore a pre-firmware backup via 'Restore from a file' and 'Import and verify'
+- ✓ Inspect 'Legacy Nano X' showing 'Firmware never checked.' and "Don't panic: Move to a new Ledger key"
+- ✓ Open 'Legacy Vault' caution, open "Don't panic", and verify all six numbered move steps
+
+### Visual Checkpoints
+
+- `28a-ledger-outdated` — Pair a Ledger displays 'Nano X, OS 2.5.0: too old.' and 'older than OS 2.6.0'
+- `28b-ledger-checked` — Signer detail shows 'Nano X, OS 2.6.0: checked'
+- `28c-ledger-stax-unjudged` — Signer detail shows 'Stax, OS 1.8.0' with 'no affected version'
+- `28d-ledger-unchecked-signer` — Signer detail shows 'Firmware never checked.' and "Don't panic: Move to a new Ledger key"
+- `28e-ledger-unchecked-account` — Account page shows 'Firmware never checked.' and "Don't panic: Move to a new Ledger key"
+- `28f-ledger-dont-panic` — Move guide displays "Don't panic" and 'Your coins are not behind'
+- `28g-ledger-move-steps` — Move guide lists step '6. Send the coins'
+
+## 6. Shipped mainnet census, app version, backup sheets, and multisig entry points
 
 Launched on mainnet, Winnow displays the bundled peer census date and candidate count, the bundle version under About, the Save a backup file and iCloud backup sheets under Backup, and Create an account and Join an account under Multisig accounts.
 
@@ -111,7 +134,7 @@ Launched on mainnet, Winnow displays the bundled peer census date and candidate 
 - `34-wallet-multisig` — Multisig accounts displays 'Create an account' and 'Join an account'
 - `35-join` — Join an account displays 'Join an account' and "This phone's key"
 
-## 6. Send a silent payment and verify the derived on-chain output
+## 7. Send a silent payment and verify the derived on-chain output
 
 A person funds a wallet and pays a test-network silent payment code. The review displays the silent-payment derivation note, the transaction pays the exact output script the receiver computes, and the receipt displays the derived output address and confirms.
 
@@ -126,7 +149,7 @@ A person funds a wallet and pays a test-network silent payment code. The review 
 - `40-silent-review` — Send review shows '150,000 sats' with 'Silent payment:' note
 - `41-silent-confirmed` — Send receipt displays 'Payment confirmed' and 'Paid on chain to'
 
-## 7. Relay fee floor, low-rate send, RBF fee bump, and replacement confirmation
+## 8. Relay fee floor, low-rate send, RBF fee bump, and replacement confirmation
 
 A person inspects Send's relay fee floor, sends at a low feerate, bumps the unconfirmed payment from its detail screen at a higher rate, and verifies Core and Activity confirm the replacement while marking the original Replaced.
 
@@ -144,7 +167,7 @@ A person inspects Send's relay fee floor, sends at a low feerate, bumps the unco
 - `50-fee-bump-review` — Bump fee review shows 'Replacement fee' and 'Sign & replace'
 - `51-fee-bump-confirmed` — Activity displays the replacement as 'Confirmed' and the original as 'Replaced'
 
-## 8. Coins spent elsewhere fail stale reviews, mark conflicts replaced, and free unspent coins
+## 9. Coins spent elsewhere fail stale reviews, mark conflicts replaced, and free unspent coins
 
 Another wallet holding the same recovery phrase spends coins before signing and before confirmation. Winnow stops signing a stale review, detects an unconfirmed conflict once mined and marks it Replaced, and restores an unspent second coin so the phone can still spend it.
 
@@ -157,7 +180,7 @@ Another wallet holding the same recovery phrase spends coins before signing and 
 - ✓ Fund two coins totaling '6,000,000 sats' and send a conflicting spend to 'Waiting for confirmation'
 - ✓ Mine the single-coin conflict so '3,000,000 sats' returns and spends via 'Send payment'
 
-## 9. Home shows Offline when the peer drops and Retry reconnects ahead of the pool timer
+## 10. Home shows Offline when the peer drops and Retry reconnects ahead of the pool timer
 
 With the node taken off the network while Winnow is backgrounded, returning to the foreground displays Offline on Home, opens the alert leading to Network settings, and Retry immediately reconnects ahead of the automatic redial interval to discover a new payment.
 
@@ -171,7 +194,7 @@ With the node taken off the network while Winnow is backgrounded, returning to t
 
 - `60-home-offline` — Home displays the 'Offline' network warning
 
-## 10. Person card receiving, rotation, spending, and bare-code guidance
+## 11. Person card receiving, rotation, spending, and bare-code guidance
 
 Bob creates a person card and ordinary address for Dana on Receive. Dana sees Send block a bare card code with Saved recipients guidance, saves Bob's card, and pays him twice at distinct derived addresses. Bob reopens his wallet, sees both payments labeled Received from Dana, verifies Dana's address rotated, and spends both card coins.
 
@@ -190,7 +213,7 @@ Bob creates a person card and ordinary address for Dana on Receive. Dana sees Se
 - `74-card-address-rotated` — Receive shows 'An address for Dana' rotated to her next unpaid address
 - `75-card-coins-spent` — Home displays the confirmed spend of the card coins in 'Activity'
 
-## 11. Restoring a pre-card iCloud backup discovers and spends post-backup card coins
+## 12. Restoring a pre-card iCloud backup discovers and spends post-backup card coins
 
 Bob creates a wallet, waits for its pre-card iCloud backup, switches Automatic iCloud backup off, issues Dana's card, and receives funding to it. A fresh device restores the pre-card iCloud backup, discovers the post-backup card coin, and spends it back to Core.
 
@@ -206,7 +229,7 @@ Bob creates a wallet, waits for its pre-card iCloud backup, switches Automatic i
 - `77-card-restore-found` — Restored wallet shows '5,000,000 sats' and 'Up to date'
 - `78-card-restore-spent` — Restored wallet displays the spend in 'Activity' beside 'Receive' and 'Send'
 
-## 12. Join, fund, co-sign, and confirm a SegWit multisig account
+## 13. Join, fund, co-sign, and confirm a SegWit multisig account
 
 A person joins a SegWit two-of-three multisig account from its descriptor, receives bitcoin, reviews and co-signs Core's pre-signed PSBT, finalizes and broadcasts the P2WSH spend, and sees it confirm in Activity.
 
@@ -227,7 +250,7 @@ A person joins a SegWit two-of-three multisig account from its descriptor, recei
 - `83-segwit-signed` — Awaiting signatures shows '2 of 2' ready to 'Finalize and broadcast'
 - `84-segwit-confirmed` — Activity shows the 'Exchange' spend as 'Confirmed'
 
-## 13. Multisig account and paired Ledger sync across two devices via iCloud
+## 14. Multisig account and paired Ledger sync across two devices via iCloud
 
 One device pairs a simulated Ledger, builds and funds a two-of-two multisig account with a Core key, and backs up to iCloud. A second device on the same iCloud automatically lists the account under Watching with its balance and next address, marks the Ledger as paired on another device, and reports reading the other device's backup.
 
@@ -244,11 +267,11 @@ One device pairs a simulated Ledger, builds and funds a two-of-two multisig acco
 ### Visual Checkpoints
 
 - `85-devices-first` — First device shows policy '2 of 2' and balance '5,000,000 sats'
-- `86-devices-second-watching` — Watching list shows 'Phone and Core' with watch-only caption
+- `86-devices-second-watching` — Watching list shows 'Phone' with 'Watch-only on this device' and '5,000,000 sats'
 - `87-devices-watch-only` — Account page shows 'Watch-only on this device' and balance '5,000,000 sats'
 - `88-devices-ledger-sync` — Hardware wallets and keys shows 'Nano X' with 'Paired on another device.'
 
-## 14. Two profiles on one device sync globally and co-sign a shared account
+## 15. Two profiles on one device sync globally and co-sign a shared account
 
 A person adds a second profile beside the first, renames it to Savings, verifies global sync discovers a payment to the inactive first profile, builds a two-of-two multisig account between both profiles, signs from Savings, switches to the first profile to add the second signature, and broadcasts the spend.
 
@@ -274,7 +297,7 @@ A person adds a second profile beside the first, renames it to Savings, verifies
 - `95-profiles-switched` — Awaiting signatures shows '1 of 2' with "Add this phone's signature" ready
 - `96-profiles-two-signatures` — Awaiting signatures shows '2 of 2' ready to 'Finalize and broadcast'
 
-## 15. Device authentication cancels and Keychain errors stay contained
+## 16. Device authentication cancels and Keychain errors stay contained
 
 Running headless with device authentication enabled, cancelling auth before wallet creation, recovery phrase reveal, or backup file export leaves state intact, while Keychain errors surface clear explanations where the person is.
 
@@ -293,7 +316,7 @@ Running headless with device authentication enabled, cancelling auth before wall
 - `fail-02-reveal` — Backup section displays the Keychain error saying 'device is unlocked'
 - `fail-03-delete` — Alert displays 'Could not delete the wallet'
 
-## 16. App-level backend faults and malformed inputs explain themselves and recover on retry
+## 17. App-level backend faults and malformed inputs explain themselves and recover on retry
 
 Injected faults and malformed inputs across file import, Receive fresh address, label saving, Saved recipients, backup file export, peer reset, multisig descriptor join, and signer key entry each surface an inline message and complete on retry.
 
@@ -320,7 +343,7 @@ Injected faults and malformed inputs across file import, Receive fresh address, 
 - `fail-16-multisig-descriptor` — Join an account displays "The operation couldn’t be completed"
 - `fail-17-signer-keys` — Save keys screen displays 'Paste keys' and the validation error for 'Desk'
 
-## 17. Broadcast faults on Send and Bump fee stay on screen and retry cleanly
+## 18. Broadcast faults on Send and Bump fee stay on screen and retry cleanly
 
 When broadcasting a payment or its fee-bump replacement faults, Winnow shows the error in place, leaves the node's mempool untouched, and sends cleanly on retry.
 
@@ -335,7 +358,7 @@ When broadcasting a payment or its fee-bump replacement faults, Winnow shows the
 - `fail-20-send` — Send review displays 'A failure the journey asked for'
 - `fail-22-bump` — Bump fee sheet displays 'A failure the journey asked for'
 
-## 18. Tor-only manual peer routing through a SOCKS gateway
+## 19. Tor-only manual peer routing through a SOCKS gateway
 
 A person replaces the local clearnet peer with an onion address, switches Gateway routing to Manual with Tor peers alone through the fixture's SOCKS gateway, and receives a payment strictly over Tor.
 
@@ -350,7 +373,7 @@ A person replaces the local clearnet peer with an onion address, switches Gatewa
 - `70-tor-routing` — Peers and routing shows 'Manual' routing with 'Tor peers' enabled
 - `71-tor-funded` — Home displays the '5,500,000 sats' balance funded through Tor
 
-## 19. Home warns when the peer drops or stalls and recovers automatically
+## 20. Home warns when the peer drops or stalls and recovers automatically
 
 Connected through the fixture's peer proxy, Home surfaces a network warning whenever the peer drops connections or stalls silently, then automatically reconnects and discovers new payments once the proxy resumes.
 
@@ -367,7 +390,7 @@ Connected through the fixture's peer proxy, Home surfaces a network warning when
 - `90-peer-dropped` — Home displays balance '5,000,000 sats' alongside the network warning
 - `91-peer-stalled` — Home displays balance '8,000,000 sats' alongside the stalled-peer warning
 
-## 20. Chain reorganization returns a confirmed payment to pending and reconfirms it
+## 21. Chain reorganization returns a confirmed payment to pending and reconfirms it
 
 A confirmed payment loses its block to a longer regtest chain, returns to Pending in Activity while keeping its spend, and confirms again once mined on the new chain.
 
@@ -383,7 +406,7 @@ A confirmed payment loses its block to a longer regtest chain, returns to Pendin
 - `80-reorg-pending` — Activity shows the reorganized payment as 'Pending'
 - `81-reorg-confirmed-again` — Payment detail shows 'Confirmed' under 'Block'
 
-## 21. Settings, sync diagnostics, explorer presets, chain verification, phrase copy, and design papers
+## 22. Settings, sync diagnostics, explorer presets, chain verification, phrase copy, and design papers
 
 Walks onboarding iCloud re-check, Appearance switching, Sync now and diagnostics copy, Block explorer presets and custom URL, Chain verification from genesis, gateway checks, recovery phrase copy, and Design papers.
 
@@ -398,7 +421,7 @@ Walks onboarding iCloud re-check, Appearance switching, Sync now and diagnostics
 - ✓ Open 'Show recovery phrase' and tap 'Copy recovery phrase'
 - ✓ Open 'Design papers' and read 'A phone wallet'
 
-## 22. Receive labels, signer management, saved recipients, priority send, and payment detail actions
+## 23. Receive labels, signer management, saved recipients, priority send, and payment detail actions
 
 Exercises Receive copy and address labels, Hardware wallets and keys add/rename/remove, Saved recipients add/rename/card/choose/remove, High priority Send with New payment, and sent/received payment detail actions.
 
@@ -411,7 +434,7 @@ Exercises Receive copy and address labels, Hardware wallets and keys add/rename/
 - ✓ Save sent payment recipient 'Dave' via 'Save recipient' and remove
 - ✓ Edit label to 'Monthly salary', save sender 'Employer', attach destination, and remove sender
 
-## 23. Multisig builder steppers, recovery key, nested accounts, new address, and draft discard
+## 24. Multisig builder steppers, recovery key, nested accounts, new address, and draft discard
 
 Skips Bluetooth onboarding, exercises multi-key members, threshold and recovery steppers, recovery key paste and removal, nested account creation and removal, address advancement, and multisig spend draft reopening and discard.
 
@@ -423,7 +446,7 @@ Skips Bluetooth onboarding, exercises multi-key members, threshold and recovery 
 - ✓ Create 'Nested' using Vault as a member and remove it via 'Remove account'
 - ✓ Fund Vault to '5,000,000 sats', draft a '1 of 2' spend, reopen, and 'Discard draft'
 
-## 24. Balance protection cards, Ledger recovery setup, iCloud backup, export, delete, and file restore
+## 25. Balance protection cards, Ledger recovery setup, iCloud backup, export, delete, and file restore
 
 Exercises Home protection cards above half a bitcoin, two-of-three Ledger setup with a recovery key, Profiles cancel-add, Automatic iCloud backup toggle and Home link, backup file export with recovery phrase, wallet deletion, iCloud restore re-check, and seeded backup file restore.
 
@@ -435,7 +458,7 @@ Exercises Home protection cards above half a bitcoin, two-of-three Ledger setup 
 - ✓ Toggle 'Automatic iCloud backup' off and on, cancel 'Add a profile', and export with 'Include recovery phrase'
 - ✓ Delete the wallet, check iCloud restore, and restore '3,000,000 sats' from 'Restore from a file'
 
-## 25. Saved people, revealed funding addresses, and sender-lookup consent
+## 26. Saved people, revealed funding addresses, and sender-lookup consent
 
 Configures a local loopback explorer, receives a P2WPKH payment revealing a funding address and a Taproot payment requiring explorer consent, verifies inferred-funding and address-reuse review warnings, exercises sender-lookup cancel and confirm, saves a destinationless sender, attaches a destination by typing, and saves and renames a sent recipient.
 
@@ -447,7 +470,7 @@ Configures a local loopback explorer, receives a P2WPKH payment revealing a fund
 - ✓ Exercise 'Find funding addresses with 127.0.0.1' consent, choose 'Bank', then save destinationless 'N'
 - ✓ Attach a destination to 'N — add destination', send, save 'Bob', and rename to 'Bob2'
 
-## 26. Cross-device multisig account, draft, and signer sync via iCloud
+## 27. Cross-device multisig account, draft, and signer sync via iCloud
 
 Two devices share an iCloud directory and verify account rename, receive-index advancement, Ledger registration sync, partial PSBT draft adoption and cross-device signature combination, draft discard sync, account removal sync, and signer rename and removal sync.
 
@@ -460,7 +483,7 @@ Two devices share an iCloud directory and verify account rename, receive-index a
 - ✓ First device combines to '2 of 2', taps 'Discard draft', removes Temp, renames 'Peer2', and removes 'Drop'
 - ✓ Second device syncs draft discard, Temp removal, and signer 'Peer2'
 
-## 27. Watch-only multisig join warnings, PSBT paste validation, broadcast, and in-flight spend controls
+## 28. Watch-only multisig join warnings, PSBT paste validation, broadcast, and in-flight spend controls
 
 Exercises a recovery-only join warning with descriptor typing, watch-only account arrival via iCloud, empty and malformed PSBT paste errors, combining a co-signer signature to broadcast from a watch-only device, and in-flight Rebroadcast and Give up before on-chain confirmation.
 
