@@ -1419,6 +1419,7 @@ def headStartWalletChecks (root : System.FilePath) : TM Unit := do
     let s ← b.app.controller.get
     return !s.scheduled && !s.busy
   b.backend.stopNetworking
+  discard <| b.env.sleepWhile 2_000 fun c => c.syncing || c.liveLoops > 0
   Real.buildStackIfNeeded b.env
   let some stackB := (← b.env.get).stack | throw "no stack on b"
   let some wA := (← a.env.get).wallet | throw "no wallet on a"
@@ -1436,6 +1437,7 @@ def headStartWalletChecks (root : System.FilePath) : TM Unit := do
 
   -- Issue a real card on `a`, advance its cursor to 4 and nextScanHeight to 1, and publish `a` and `c`
   a.backend.stopNetworking
+  discard <| a.env.sleepWhile 2_000 fun c => c.syncing || c.liveLoops > 0
   discard <| (wA.issueCard).run
   setAState fun st => { st with nextScanHeight := 1, cards := st.cards.map fun x => { x with nextIndex := 4 } }
   a.publish
