@@ -14,7 +14,7 @@ path = "../Lean"
 [[require]]
 name = "leannative"
 git = "https://github.com/LeanNative/leannative.git"
-rev = "0fd53622fe3352d3a643e4b5eb9c14df1cfb01fa"
+rev = "e52581ded0b037adcff6f71692ca2ebb585bd965"
 subDir = "framework/lean"
 
 [[lean_lib]]
@@ -67,10 +67,9 @@ root = "CloudBackupTest"
 name = "device-sync-test"
 root = "DeviceSyncTest"
 
-# The UI journeys: Journeys.lean (the twelve, as named steps) over Journeys/Screens.lean (what a person does on
-# each screen) and Journeys/Host.lean (the fixture's node and Core as a co-signer); run on the Mac by
-# LeanNative's ui-tests as UI_JOURNEY (scripts/journeys; CI: ios-app.yml's ui-journey) and headless by
-# LeanNative's wire-journeys (`scripts/journeys --wire`; CI: ios-app.yml's wire-journey)
+# The UI journeys: Journeys.lean (the five unified flows, as named steps) over Journeys/Screens.lean (what a
+# person does on each screen) and Journeys/Host.lean (the fixture's node and Core as a co-signer); run on the
+# Mac by LeanNative's ui-tests as UI_JOURNEY (`scripts/journeys` and CI).
 [[lean_lib]]
 name = "Journeys"
 

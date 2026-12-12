@@ -57,10 +57,9 @@ private initialize captureSimUDID : IO.Ref (Option String) ← IO.mkRef none
 
 /-- Records an English visual QA `checkpoint` (`<name>`), plus the opposite light/dark simulator variant
 (`<name>-dark` or `<name>-light`). Prefers the exact `simulatorUdid` recorded by `scripts/ui-fixture start`
-so other booted simulators on the same host never collide. Headless records the checkpoint snapshot only. -/
+so other booted simulators on the same host never collide. -/
 def themedCheckpoint (name : String) (claim : String) (prepare : UI Unit := pure ()) : UI Unit := do
   checkpoint name claim
-  if (← read).mode == .wire then return
   prepare
   let simctl (args : Array String) : IO String := do
     let out ← IO.Process.output { cmd := "/usr/bin/xcrun", args := #["simctl"] ++ args }

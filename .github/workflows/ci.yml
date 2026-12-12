@@ -1,9 +1,9 @@
 name: CI
-# Unified single-job CI: checks out once, builds Lean and LeanApp once, runs all unit tests, the shared-bitcoind
-# regtest suites and headless wire journeys, builds Debug iOS Simulator once (reused by both the 5 unified UI
-# journeys and test-mode-check), generates journey-media + runs Vision OCR journey-qa, and builds Release
-# simulator + unsigned Release device builds. Running everything in one job eliminates 3x Lean rebuilds,
-# 2x Debug Xcode builds, and cross-runner simulator contention.
+# Unified single-job CI: checks out once, builds clean Lean/LeanApp (proofs, static checks, journeys host
+# driver, and uninstrumented Release iOS Simulator + unsigned Release Device builds) and a cached LeanCov
+# staged build (all 13 fast unit/fuzz suites, all 5 shared-bitcoind regtest suites, and instrumented Debug
+# iOS Simulator running all 5 unified English UI journeys), then generates journey-media + Vision OCR QA +
+# SPEC.md freshness check and merges all .cov profiles into a single LeanCov report (step summary + HTML).
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
@@ -21,7 +21,8 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  LEANNATIVE_REV: 0fd53622fe3352d3a643e4b5eb9c14df1cfb01fa
+  LEANNATIVE_REV: e52581ded0b037adcff6f71692ca2ebb585bd965
+  LEANCOV_VERSION: v0.6.0
   LEAN_PACKAGES: Lean LeanApp
   APP_DIR: LeanApp
   APP_ROOT: WinnowApp
@@ -42,19 +43,24 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
-      - name: PATH, LeanNative pin, and ffmpeg
+      - name: PATH, LeanNative pin, PR base ref, LeanCov, and ffmpeg
         run: |
           set -euo pipefail
           for d in /opt/homebrew/bin /usr/local/bin; do
             case ":$PATH:" in *":$d:"*) continue ;; esac
             if [ -d "$d" ]; then echo "$d" >> "$GITHUB_PATH"; PATH="$d:$PATH"; fi
           done
+          LEANCOV_ROOT="$(scripts/install-leancov)"
+          "$LEANCOV_ROOT/bin/leancov" --version
           {
             echo "LEANNATIVE_CI=$GITHUB_WORKSPACE/$APP_DIR/.lake/packages/leannative/framework/native/ci"
             echo "ELMLEAN_CI=$GITHUB_WORKSPACE/$APP_DIR/.lake/packages/leannative/framework/native/ci"
             echo "CI_RESULTS=$RUNNER_TEMP/leannative-ci/ci"
+            echo "LEANCOV_ROOT=$LEANCOV_ROOT"
+            echo "LEANCOV_BIN=$LEANCOV_ROOT/bin/leancov"
           } >> "$GITHUB_ENV"
           mkdir -p "$RUNNER_TEMP/leannative-ci/ci"
           found=$(/usr/bin/python3 - "$APP_DIR/lake-manifest.json" <<'PY'
@@ -64,6 +70,9 @@ jobs:
           )
           echo "lake-manifest.json: leannative $found; workflow: leannative $LEANNATIVE_REV"
           [ "$found" = "$LEANNATIVE_REV" ] || { echo "::error::$APP_DIR/lake-manifest.json pins LeanNative at '$found', but ci.yml expects $LEANNATIVE_REV"; exit 1; }
+          if [ "${GITHUB_EVENT_NAME:-}" = "pull_request" ] && [ -n "${GITHUB_BASE_REF:-}" ]; then
+            git fetch --no-tags origin "refs/heads/${GITHUB_BASE_REF}:refs/remotes/origin/${GITHUB_BASE_REF}"
+          fi
           if command -v ffmpeg >/dev/null && command -v ffprobe >/dev/null; then
             echo 0 > "$RUNNER_TEMP/ffmpeg.done"
           else
@@ -72,7 +81,7 @@ jobs:
               </dev/null >/dev/null 2>&1 &
           fi
 
-      - name: Cache key
+      - name: Cache keys
         id: key
         env:
           RUNS_ON: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.MACOS_RUNNER || 'macos-26' }}
@@ -87,20 +96,32 @@ jobs:
             specs+=("$p/*.lean")
           done
           deps_hash=$(cat "${deps[@]}" 2>/dev/null | shasum -a 256 | cut -c1-20)
+          cov_deps_hash=$(cat "${deps[@]}" leancov.toml scripts/leancov 2>/dev/null | shasum -a 256 | cut -c1-20)
           src_hash=$(git ls-files -z -- "${specs[@]}" | xargs -0 shasum -a 256 | shasum -a 256 | cut -c1-20)
           {
             echo "key=leannative-$RUNS_ON-$deps_hash-$src_hash"
             echo 'restore-keys<<KEYS'; echo "leannative-$RUNS_ON-$deps_hash-"; echo "leannative-$RUNS_ON-"; echo KEYS
             echo 'paths<<PATHS'; printf '%s\n' "${paths[@]}"; echo PATHS
+            echo "cov-key=leancov-$LEANCOV_VERSION-$RUNS_ON-$cov_deps_hash-$src_hash"
+            echo 'cov-restore-keys<<COVKEYS'; echo "leancov-$LEANCOV_VERSION-$RUNS_ON-$cov_deps_hash-"; echo "leancov-$LEANCOV_VERSION-$RUNS_ON-"; echo COVKEYS
+            echo 'cov-paths<<COVPATHS'; echo "build/leancov/Lean/.lake/build"; echo "build/leancov/LeanApp/.lake/build"; echo COVPATHS
           } >> "$GITHUB_OUTPUT"
 
-      - name: Restore Lean builds
+      - name: Restore clean Lean builds
         id: cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.key.outputs.paths }}
           key: ${{ steps.key.outputs.key }}
           restore-keys: ${{ steps.key.outputs.restore-keys }}
+
+      - name: Restore staged LeanCov builds
+        id: cov-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.key.outputs.cov-paths }}
+          key: ${{ steps.key.outputs.cov-key }}
+          restore-keys: ${{ steps.key.outputs.cov-restore-keys }}
 
       - name: elan and Lean toolchain
         run: |
@@ -120,17 +141,19 @@ jobs:
             awk '{print $1}' <<< "$have" | grep -qxF "$t" || "$ELAN" toolchain install "$t"
           done
 
-      - name: lake build (once for tests, simulator, and release)
-        env:
-          BUILD_TARGETS: |
-            Lean multisig-test ledger-test silent-payment-test card-keys-test card-regtest crypto-test segwit-test secpct-test io-test multisig-differential segwit-regtest census-check fuzz
-            LeanApp records-test multisig-app-test ledger-transport-test backend-test cloud-backup-test device-sync-test journeys
+      - name: Clean lake build (proofs, census-check, journeys, Release WinnowApp)
         run: |
           set -euo pipefail
           (cd "$APP_DIR" && lake env true)
-          "$LEANNATIVE_CI/lake-build"
+          SHOW='Built |error|✖|Build completed|^uncaught'
+          echo "▶ lake build clean Lean targets"
+          (cd Lean && lake build Secp SecpCt WinnowCore Winnow WinnowProofs census-check) \
+            2>&1 | "$LEANNATIVE_CI/progress" "$CI_RESULTS/lake-build-clean-Lean.log" "$SHOW"
+          echo "▶ lake build clean LeanApp targets"
+          (cd LeanApp && lake build WinnowApp ios-project journeys backend-test) \
+            2>&1 | "$LEANNATIVE_CI/progress" "$CI_RESULTS/lake-build-clean-LeanApp.log" "$SHOW"
 
-      - name: Save Lean builds
+      - name: Save clean Lean builds
         if: github.event_name != 'pull_request' && steps.cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -142,7 +165,7 @@ jobs:
           set -euo pipefail
           (scripts/import-census && cp build/census/peers-source.txt "$CI_RESULTS/") 2>&1 | "$LEANNATIVE_CI/progress" "$CI_RESULTS/prepare.log" .
 
-      - name: Lean, unit, shared-regtest, and headless wire journeys
+      - name: Static checks and script tests (clean tree)
         env:
           TESTS: |
             . scripts/check-core
@@ -151,41 +174,80 @@ jobs:
             . scripts/secp-vectors --check
             . Lean/.lake/build/bin/census-check build/census/peers.json
             . CENSUS_CHECK="$PWD/Lean/.lake/build/bin/census-check" python3 -m unittest discover -s scripts/tests -v
-            Lean .lake/build/bin/multisig-test
-            Lean .lake/build/bin/ledger-test
-            Lean .lake/build/bin/silent-payment-test
-            Lean .lake/build/bin/card-keys-test
-            Lean .lake/build/bin/crypto-test
-            Lean .lake/build/bin/segwit-test
-            Lean .lake/build/bin/secpct-test 2000
-            Lean .lake/build/bin/fuzz --iterations 10000 --seed "0x${GITHUB_SHA:0:16}"
-            LeanApp .lake/build/bin/records-test
-            LeanApp .lake/build/bin/multisig-app-test
-            LeanApp .lake/build/bin/ledger-transport-test
-            LeanApp .lake/build/bin/cloud-backup-test
-            LeanApp .lake/build/bin/device-sync-test
-            . scripts/ci-regtest differential segwit cards backend journeys io
         run: |
           set -euo pipefail
           "$LEANNATIVE_CI/run-tests"
 
-      - name: Simulator build, Debug
+      - name: Stage and build instrumented Lean + LeanApp (LeanCov)
         run: |
           set -euo pipefail
-          export DERIVED_DATA="$CI_RESULTS/DerivedData"
+          SHOW='Staged |Instrumented|Declarations:|Building |Built |error|✖|Build completed|^uncaught'
+          LEANCOV_DIR="$LEANCOV_ROOT" scripts/leancov --stage-only \
+            2>&1 | "$LEANNATIVE_CI/progress" "$CI_RESULTS/lake-build-leancov.log" "$SHOW"
+          [ -f build/leancov/sites.json ] || { echo "::error::leancov staging produced no build/leancov/sites.json"; exit 1; }
+
+      - name: Save staged LeanCov builds
+        if: github.event_name != 'pull_request' && steps.cov-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.key.outputs.cov-paths }}
+          key: ${{ steps.key.outputs.cov-key }}
+
+      - name: Instrumented unit, fuzz, and shared-bitcoind regtest suites
+        env:
+          TESTS: |
+            Lean "$LEANCOV_BIN" run --sites "$SITES" --profile "$PROFILES/multisig-test.cov" -- "$STAGE_LEAN/.lake/build/bin/multisig-test"
+            Lean "$LEANCOV_BIN" run --sites "$SITES" --profile "$PROFILES/ledger-test.cov" -- "$STAGE_LEAN/.lake/build/bin/ledger-test"
+            Lean "$LEANCOV_BIN" run --sites "$SITES" --profile "$PROFILES/silent-payment-test.cov" -- "$STAGE_LEAN/.lake/build/bin/silent-payment-test"
+            Lean "$LEANCOV_BIN" run --sites "$SITES" --profile "$PROFILES/card-keys-test.cov" -- "$STAGE_LEAN/.lake/build/bin/card-keys-test"
+            Lean "$LEANCOV_BIN" run --sites "$SITES" --profile "$PROFILES/crypto-test.cov" -- "$STAGE_LEAN/.lake/build/bin/crypto-test"
+            Lean "$LEANCOV_BIN" run --sites "$SITES" --profile "$PROFILES/segwit-test.cov" -- "$STAGE_LEAN/.lake/build/bin/segwit-test"
+            Lean "$LEANCOV_BIN" run --sites "$SITES" --profile "$PROFILES/secpct-test.cov" -- "$STAGE_LEAN/.lake/build/bin/secpct-test" 2000
+            Lean "$LEANCOV_BIN" run --sites "$SITES" --profile "$PROFILES/fuzz.cov" -- "$STAGE_LEAN/.lake/build/bin/fuzz" --iterations 10000 --seed "0x${GITHUB_SHA:0:16}"
+            LeanApp "$LEANCOV_BIN" run --sites "$SITES" --profile "$PROFILES/records-test.cov" -- "$STAGE_APP/.lake/build/bin/records-test"
+            LeanApp "$LEANCOV_BIN" run --sites "$SITES" --profile "$PROFILES/multisig-app-test.cov" -- "$STAGE_APP/.lake/build/bin/multisig-app-test"
+            LeanApp "$LEANCOV_BIN" run --sites "$SITES" --profile "$PROFILES/ledger-transport-test.cov" -- "$STAGE_APP/.lake/build/bin/ledger-transport-test"
+            LeanApp "$LEANCOV_BIN" run --sites "$SITES" --profile "$PROFILES/cloud-backup-test.cov" -- "$STAGE_APP/.lake/build/bin/cloud-backup-test"
+            LeanApp "$LEANCOV_BIN" run --sites "$SITES" --profile "$PROFILES/device-sync-test.cov" -- "$STAGE_APP/.lake/build/bin/device-sync-test"
+            . LEAN_DIR="$STAGE_LEAN" APP_DIR="$STAGE_APP" LEANCOV_BIN="$LEANCOV_BIN" LEANCOV_SITES="$SITES" LEANCOV_PROFILES="$PROFILES" scripts/ci-regtest differential segwit cards backend io
+        run: |
+          set -euo pipefail
+          export SITES="$PWD/build/leancov/sites.json"
+          export PROFILES="$PWD/build/leancov/profiles"
+          export STAGE_LEAN="$PWD/build/leancov/Lean"
+          export STAGE_APP="$PWD/build/leancov/LeanApp"
+          rm -rf "$PROFILES"
+          mkdir -p "$PROFILES"
+          "$LEANNATIVE_CI/run-tests"
+
+      - name: Simulator build, Debug (instrumented)
+        run: |
+          set -euo pipefail
+          export APP_DIR="$PWD/build/leancov/LeanApp"
+          export IOS_DIR="$PWD/LeanApp/ios"
+          export OUT="$PWD/build/leancov/ios-debug"
+          export DERIVED_DATA="$CI_RESULTS/DerivedData-Debug"
           BUILD_LOG="$CI_RESULTS/Debug-iossim.log" "$LEANNATIVE_CI/build-ios" Debug iossim
           "$LEANNATIVE_CI/check-no-swift" "$CI_RESULTS/Debug-iossim.log" "$DERIVED_DATA/Build/Products/Debug-iphonesimulator/$SCHEME.app"
 
-      - name: Simulator UI journeys (all 5 unified flows)
+      - name: Simulator UI journeys (all 5 unified flows, instrumented)
         env:
           UI_PREPARED: '1'
         run: |
           set -euo pipefail
-          UI_JOURNEY="$(cd "$APP_DIR" && pwd)/.lake/build/bin/journeys"
-          export UI_JOURNEY
-          DERIVED_DATA="$CI_RESULTS/DerivedData" UI_OUT="$CI_RESULTS/$UI_NAME" "$LEANNATIVE_CI/ui-tests"
+          SITES="$PWD/build/leancov/sites.json"
+          SIM_COV="$PWD/build/leancov/profiles/sim-journeys.cov"
+          rm -f "$SIM_COV"
+          SITE_COUNT=$(/usr/bin/python3 -c 'import json, sys; print(len(json.load(open(sys.argv[1]))["sites"]))' "$SITES")
+          export LEAN_COV_FILE="$SIM_COV"
+          export LEAN_COV_SITES="$SITE_COUNT"
+          unset LEAN_COV_DEFER_INIT
+          export UI_PROJECT_JSON="$PWD/build/leancov/ios-debug/project.json"
+          export UI_JOURNEY="$PWD/LeanApp/.lake/build/bin/journeys"
+          DERIVED_DATA="$CI_RESULTS/DerivedData-Debug" UI_OUT="$CI_RESULTS/$UI_NAME" "$LEANNATIVE_CI/ui-tests"
+          [ -s "$SIM_COV" ] || { echo "::error::Simulator UI journeys wrote no coverage profile at $SIM_COV"; exit 1; }
 
-      - name: Journey media and Vision OCR QA
+      - name: Journey media, Vision OCR QA, and SPEC.md check
         run: |
           set -euo pipefail
           for ((i = 0; i < 1200; i++)); do [ -f "$RUNNER_TEMP/ffmpeg.done" ] && break; sleep 0.5; done
@@ -201,8 +263,34 @@ jobs:
             --video videos/wallet-journey.mp4 --journeys LeanApp/Journeys.lean --test-prefix test --field network=regtest
           "$LEANNATIVE_CI/journey-qa" "$CI_RESULTS/$UI_NAME" \
             --backend heuristic --require-png --require-video --report "$CI_RESULTS/$UI_NAME/journey-qa-report.json"
+          if ! diff -u LeanApp/JOURNEYS_SPEC.md "$CI_RESULTS/$UI_NAME/SPEC.md"; then
+            echo "::error::LeanApp/JOURNEYS_SPEC.md is out of date; regenerate with scripts/journeys --spec"
+            exit 1
+          fi
+          echo "LeanApp/JOURNEYS_SPEC.md is up to date"
 
-      - name: Simulator build, Release, and test-mode check
+      - name: Unified LeanCov report (unit + fuzz + regtest + iOS Simulator)
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          if [ ! -f build/leancov/sites.json ] || ! ls build/leancov/profiles/*.cov >/dev/null 2>&1; then
+            echo "Skipping LeanCov report: no profiles generated"
+            exit 0
+          fi
+          GIT_DIFF_ARGS=()
+          if [ "${GITHUB_EVENT_NAME:-}" = "pull_request" ] && [ -n "${GITHUB_BASE_REF:-}" ] \
+              && git rev-parse --verify "origin/${GITHUB_BASE_REF}" >/dev/null 2>&1; then
+            GIT_DIFF_ARGS=(--git-diff "origin/${GITHUB_BASE_REF}")
+          fi
+          LEANCOV_DIR="$LEANCOV_ROOT" scripts/leancov --report --html --markdown \
+            ${GIT_DIFF_ARGS[@]+"${GIT_DIFF_ARGS[@]}"}
+          if [ -f build/leancov/report.md ]; then
+            cat build/leancov/report.md >> "$GITHUB_STEP_SUMMARY"
+            cp build/leancov/report.md "$CI_RESULTS/leancov-report.md"
+          fi
+          [ -f build/leancov/lcov.info ] && cp build/leancov/lcov.info "$CI_RESULTS/lcov.info"
+
+      - name: Simulator build, Release (clean), and test-mode check
         env:
           TEST_MODE_ENV: |
             WINNOW_E2E=1
@@ -215,18 +303,36 @@ jobs:
           RELEASE_MARKER: Library/Application Support/BTCSwift
         run: |
           set -euo pipefail
-          export DERIVED_DATA="$CI_RESULTS/DerivedData"
-          P="$DERIVED_DATA/Build/Products"
+          export DERIVED_DATA="$CI_RESULTS/DerivedData-Release"
+          REL_APP="$DERIVED_DATA/Build/Products/Release-iphonesimulator/$SCHEME.app"
+          DBG_APP="$CI_RESULTS/DerivedData-Debug/Build/Products/Debug-iphonesimulator/$SCHEME.app"
           BUILD_LOG="$CI_RESULTS/Release-iossim.log" "$LEANNATIVE_CI/build-ios" Release iossim
-          "$LEANNATIVE_CI/check-no-swift" "$CI_RESULTS/Release-iossim.log" "$P/Release-iphonesimulator/$SCHEME.app"
-          "$LEANNATIVE_CI/test-mode-check" "$P/Release-iphonesimulator/$SCHEME.app" "$P/Debug-iphonesimulator/$SCHEME.app"
+          "$LEANNATIVE_CI/check-no-swift" "$CI_RESULTS/Release-iossim.log" "$REL_APP"
+          test -x "$REL_APP/$SCHEME"
+          nm "$REL_APP/$SCHEME" > "$CI_RESULTS/release-iossim.nm"
+          if grep -qi 'leancov' "$CI_RESULTS/release-iossim.nm"; then
+            echo "::error::Release simulator binary contains leancov symbols"
+            grep -i 'leancov' "$CI_RESULTS/release-iossim.nm" | head -40
+            exit 1
+          fi
+          rm -f "$CI_RESULTS/release-iossim.nm"
+          "$LEANNATIVE_CI/test-mode-check" "$REL_APP" "$DBG_APP"
 
-      - name: Device build, Release (unsigned)
+      - name: Device build, Release (clean, unsigned)
         run: |
           set -euo pipefail
-          export DERIVED_DATA="$CI_RESULTS/DerivedData"
+          export DERIVED_DATA="$CI_RESULTS/DerivedData-Release"
+          REL_APP="$DERIVED_DATA/Build/Products/Release-iphoneos/$SCHEME.app"
           BUILD_LOG="$CI_RESULTS/Release-ios.log" "$LEANNATIVE_CI/build-ios" Release ios
-          "$LEANNATIVE_CI/check-no-swift" "$CI_RESULTS/Release-ios.log" "$DERIVED_DATA/Build/Products/Release-iphoneos/$SCHEME.app"
+          "$LEANNATIVE_CI/check-no-swift" "$CI_RESULTS/Release-ios.log" "$REL_APP"
+          test -x "$REL_APP/$SCHEME"
+          nm "$REL_APP/$SCHEME" > "$CI_RESULTS/release-ios.nm"
+          if grep -qi 'leancov' "$CI_RESULTS/release-ios.nm"; then
+            echo "::error::Release device binary contains leancov symbols"
+            grep -i 'leancov' "$CI_RESULTS/release-ios.nm" | head -40
+            exit 1
+          fi
+          rm -f "$CI_RESULTS/release-ios.nm"
 
       - name: Publish journey-media
         if: success()
@@ -238,6 +344,16 @@ jobs:
           retention-days: 90
           overwrite: true
 
+      - name: Upload LeanCov HTML report
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: leancov-html-report
+          path: build/leancov/html/
+          if-no-files-found: ignore
+          retention-days: 30
+          overwrite: true
+
       - name: Preserve evidence
         if: always()
         continue-on-error: true
@@ -246,7 +362,7 @@ jobs:
           name: ci-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/leannative-ci/ci/
-            !${{ runner.temp }}/leannative-ci/ci/DerivedData/
+            !${{ runner.temp }}/leannative-ci/ci/DerivedData*/
             !${{ runner.temp }}/leannative-ci/ci/**/private/
           if-no-files-found: warn
           retention-days: 14

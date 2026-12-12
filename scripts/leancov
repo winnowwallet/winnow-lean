@@ -2,19 +2,21 @@
 """Source-level Lean 4 coverage, McCabe CRAP, and Cognitive Complexity via `leancov`.
 
 Stages out-of-tree instrumented copies of `Lean/Winnow` and `LeanApp/WinnowApp`
-under `build/leancov/`, builds only the requested suites, runs them in parallel
-(including regtest suites and headless wire-journeys), and prints a strict
-source-level report plus JSON and LCOV outputs.
+under `build/leancov/`, builds only the requested suites, runs them (fast suites
+in parallel, regtest suites against one shared `bitcoind` via `scripts/ci-regtest`,
+and UI journeys on the real instrumented Debug iOS Simulator), and prints a strict
+source-level report plus JSON, LCOV, HTML, and Markdown outputs.
 
 Usage:
   scripts/leancov [options] [suite ...]     stage, build, run suites, and report
   scripts/leancov --fast [options]          run the 13 non-regtest, non-journey suites
+  scripts/leancov --stage-only [suite ...]  stage and build instrumented targets, then exit
   scripts/leancov --report [options] [suite ...]
                                             re-generate report from existing .cov profiles
   scripts/leancov --list                    list available suites
 
 Environment:
-  LEANCOV_DIR       Path to the `leancov` repository (default: <repo>/../leancov, else `leancov` on PATH)
+  LEANCOV_DIR       Path to the `leancov` bundle/repo (default: <repo>/../leancov, else `leancov` on PATH)
   COVERAGE_JOBS     Parallel suite workers (default: 4)
   CI_RESULTS        If set, copies the combined JSON report to $CI_RESULTS/leancov.json
 """
@@ -57,6 +59,13 @@ SUITES = {
     'journeys': ('LeanApp', []),
 }
 REGTEST = {'io-test', 'backend-test', 'multisig-differential', 'card-regtest', 'segwit-regtest'}
+REGTEST_ORDER = [
+    ('multisig-differential', 'differential'),
+    ('segwit-regtest', 'segwit'),
+    ('card-regtest', 'cards'),
+    ('backend-test', 'backend'),
+    ('io-test', 'io'),
+]
 FAST_SUITES = [s for s in SUITES if s not in REGTEST and s != 'journeys']
 
 LEAN_EXCLUDES = [
@@ -81,13 +90,20 @@ def _find_leancov_repo(exe_path):
     return None
 
 
+def _repo_binary(leancov_dir):
+    bundle_exe = leancov_dir / 'bin' / 'leancov'
+    if bundle_exe.exists():
+        return bundle_exe
+    return leancov_dir / '.lake' / 'build' / 'bin' / 'leancov'
+
+
 def resolve_leancov(arg_dir=None):
     explicit = arg_dir or os.environ.get('LEANCOV_DIR')
     if explicit:
         leancov_dir = Path(explicit).resolve()
         if not (leancov_dir / 'lakefile.lean').exists():
             sys.exit(f'leancov: repository not found at {leancov_dir} (set LEANCOV_DIR or pass --leancov-dir)')
-        exe = leancov_dir / '.lake' / 'build' / 'bin' / 'leancov'
+        exe = _repo_binary(leancov_dir)
         if not exe.exists():
             print(f'Building leancov in {leancov_dir}...', flush=True)
             run(['lake', 'build', 'leancov'], cwd=leancov_dir)
@@ -95,7 +111,7 @@ def resolve_leancov(arg_dir=None):
 
     sibling = (ROOT.parent / 'leancov').resolve()
     if (sibling / 'lakefile.lean').exists():
-        exe = sibling / '.lake' / 'build' / 'bin' / 'leancov'
+        exe = _repo_binary(sibling)
         if not exe.exists():
             print(f'Building leancov in {sibling}...', flush=True)
             run(['lake', 'build', 'leancov'], cwd=sibling)
@@ -151,13 +167,68 @@ def stage_packages(leancov_dir, leancov_exe):
 
 def build_suites(suites):
     lean_targets = sorted({s for s in suites if SUITES[s][0] == 'Lean'})
-    app_targets = sorted({s for s in suites if SUITES[s][0] == 'LeanApp'})
+    app_targets = sorted({
+        target
+        for s in suites if SUITES[s][0] == 'LeanApp'
+        for target in (['WinnowApp', 'ios-project'] if s == 'journeys' else [s])
+    })
     if lean_targets:
         print(f'Building Lean targets: {", ".join(lean_targets)}', flush=True)
         run(['lake', 'build', *lean_targets], cwd=STAGE_LEAN)
     if app_targets:
         print(f'Building LeanApp targets: {", ".join(app_targets)}', flush=True)
         run(['lake', 'build', *app_targets], cwd=STAGE_APP)
+
+
+def _run_sim_journeys(profile, log_file, base_env):
+    ci_dir = ROOT / 'LeanApp' / '.lake' / 'packages' / 'leannative' / 'framework' / 'native' / 'ci'
+    clean_app = ROOT / 'LeanApp'
+    journeys_exe = clean_app / '.lake' / 'build' / 'bin' / 'journeys'
+    if not journeys_exe.exists():
+        run(['lake', 'build', 'journeys'], cwd=clean_app)
+
+    ios_out = OUT / 'ios-debug'
+    derived = OUT / 'DerivedData-Debug'
+    sim_out = OUT / 'sim-journeys'
+    build_env = dict(
+        base_env,
+        APP_DIR=str(STAGE_APP),
+        APP_ROOT='WinnowApp',
+        SCHEME='WinnowLean',
+        IOS_DIR=str(clean_app / 'ios'),
+        OUT=str(ios_out),
+        DERIVED_DATA=str(derived),
+    )
+    code = subprocess.run(
+        [str(ci_dir / 'build-ios'), 'Debug', 'iossim'],
+        cwd=ROOT, stdout=log_file, stderr=subprocess.STDOUT, env=build_env,
+    ).returncode
+    if code != 0:
+        return code
+
+    site_count = len(json.loads(SITES.read_text())['sites'])
+    sim_env = dict(
+        base_env,
+        APP_DIR=str(clean_app),
+        APP_ROOT='WinnowApp',
+        SCHEME='WinnowLean',
+        IOS_DIR=str(clean_app / 'ios'),
+        DERIVED_DATA=str(derived),
+        UI_PREPARED='1',
+        UI_NAME='journey',
+        UI_OUT=str(sim_out),
+        UI_BEFORE=f'{ROOT / "scripts" / "ui-fixture"} start',
+        UI_AFTER=f'{ROOT / "scripts" / "ui-fixture"} stop',
+        UI_PROJECT_JSON=str(ios_out / 'project.json'),
+        UI_JOURNEY=str(journeys_exe),
+        LEAN_COV_FILE=str(profile),
+        LEAN_COV_SITES=str(site_count),
+    )
+    sim_env.pop('LEAN_COV_DEFER_INIT', None)
+    return subprocess.run(
+        [str(ci_dir / 'ui-tests')],
+        cwd=ROOT, stdout=log_file, stderr=subprocess.STDOUT, env=sim_env,
+    ).returncode
 
 
 def run_suite(leancov_exe, suite, base_env):
@@ -176,42 +247,7 @@ def run_suite(leancov_exe, suite, base_env):
 
     with open(log, 'w') as lf:
         if suite == 'journeys':
-            # Run journeys from an isolated directory so peers.json sits only beside journeys.
-            jdir = OUT / 'journeys-run'
-            shutil.rmtree(jdir, ignore_errors=True)
-            jdir.mkdir(parents=True)
-            jexe = jdir / 'journeys'
-            shutil.copy2(exe, jexe)
-            shutil.copy2(ROOT / 'build' / 'census' / 'peers.json', jdir / 'peers.json')
-
-            evidence = OUT / 'wire-journeys'
-            shutil.rmtree(evidence, ignore_errors=True)
-            evidence.mkdir(parents=True)
-            fixture = ROOT / 'scripts' / 'ui-fixture'
-            fenv = dict(base_env, APP_DIR=str(ROOT / 'LeanApp'), APP_ROOT='WinnowApp', SCHEME='WinnowLean')
-            try:
-                code = subprocess.run(
-                    [str(fixture), 'start', str(evidence)],
-                    stdout=lf, stderr=subprocess.STDOUT, env=fenv,
-                ).returncode
-                test_env = evidence / 'test-env'
-                if code == 0 and test_env.exists():
-                    for line in test_env.read_text().splitlines():
-                        if '=' in line:
-                            k, v = line.split('=', 1)
-                            fenv[k] = v
-                if code == 0:
-                    jenv = dict(fenv, LEANNATIVE_DRIVER='wire')
-                    code = subprocess.run(
-                        [str(leancov_exe), 'run', '--sites', str(SITES), '--profile', str(profile), '--',
-                         str(jexe), str(evidence)],
-                        cwd=src_pkg, stdout=lf, stderr=subprocess.STDOUT, env=jenv,
-                    ).returncode
-            finally:
-                subprocess.run(
-                    [str(fixture), 'stop', str(evidence), ''],
-                    stdout=lf, stderr=subprocess.STDOUT, env=fenv,
-                )
+            code = _run_sim_journeys(profile, lf, base_env)
         else:
             code = subprocess.run(
                 [str(leancov_exe), 'run', '--sites', str(SITES), '--profile', str(profile), '--',
@@ -222,6 +258,32 @@ def run_suite(leancov_exe, suite, base_env):
     mark = '✓' if code == 0 else '✗'
     print(f'  {mark} {suite} (exit {code})', flush=True)
     return suite, code
+
+
+def run_regtest_suites(leancov_exe, selected_regtest, base_env):
+    ordered = [(suite, ci_name) for suite, ci_name in REGTEST_ORDER if suite in selected_regtest]
+    PROFILES.mkdir(parents=True, exist_ok=True)
+    LOGS.mkdir(parents=True, exist_ok=True)
+    for suite, _ in ordered:
+        (PROFILES / f'{suite}.cov').unlink(missing_ok=True)
+    log = LOGS / 'ci-regtest.log'
+    env = dict(
+        base_env,
+        LEAN_DIR=str(STAGE_LEAN),
+        APP_DIR=str(STAGE_APP),
+        LEANCOV_BIN=str(leancov_exe),
+        LEANCOV_SITES=str(SITES),
+        LEANCOV_PROFILES=str(PROFILES),
+    )
+    with open(log, 'w') as lf:
+        code = subprocess.run(
+            [str(ROOT / 'scripts' / 'ci-regtest'), *(ci_name for _, ci_name in ordered)],
+            cwd=ROOT, stdout=lf, stderr=subprocess.STDOUT, env=env,
+        ).returncode
+    mark = '✓' if code == 0 else '✗'
+    names = ', '.join(suite for suite, _ in ordered)
+    print(f'  {mark} ci-regtest ({names}) (exit {code})', flush=True)
+    return {suite: code for suite, _ in ordered}
 
 
 def select_suites(suites, fast=False):
@@ -246,6 +308,7 @@ def parse_args(argv=None):
     p = argparse.ArgumentParser(description='Source-level Lean 4 coverage & CRAP via leancov')
     p.add_argument('suites', nargs='*', help='Suite names to run (or report with --report); default all')
     p.add_argument('--fast', action='store_true', help='Run the 13 fast suites (skip regtest and journeys)')
+    p.add_argument('--stage-only', action='store_true', help='Stage and build instrumented targets, then exit')
     p.add_argument('--report', action='store_true', help='Skip build/run and report from existing .cov profiles')
     p.add_argument('--no-build', action='store_true', help='Skip staging and lake build; run staged binaries as-is')
     p.add_argument('--clean', action='store_true', help='Delete build/leancov before staging')
@@ -253,7 +316,7 @@ def parse_args(argv=None):
     p.add_argument('--jobs', type=int, default=int(os.environ.get('COVERAGE_JOBS', '4')),
                    help='Parallel suite workers (default: COVERAGE_JOBS or 4)')
     p.add_argument('--leancov-dir', default=None,
-                   help='Path to leancov repo (default: $LEANCOV_DIR, ../leancov, or leancov on PATH)')
+                   help='Path to leancov bundle/repo (default: $LEANCOV_DIR, ../leancov, or leancov on PATH)')
     p.add_argument('--sort', choices=['cog', 'crap', 'cc', 'uncov', 'cov'], default='cog',
                    help='Sort order for top functions (default: cog)')
     p.add_argument('--top', type=int, default=20, help='Number of top functions to display (default: 20)')
@@ -269,6 +332,8 @@ def parse_args(argv=None):
                    help='Generate standalone HTML report (default: build/leancov/html)')
     p.add_argument('--markdown', nargs='?', const='default', default=None,
                    help='Write Markdown coverage summary (default: build/leancov/report.md)')
+    p.add_argument('--git-diff', default=None,
+                   help='Base git ref for PR patch coverage & diff-highlighted HTML')
     p.add_argument('--no-files', action='store_true', help='Omit per-file table')
     p.add_argument('--no-kinds', action='store_true', help='Omit per-branch-kind table')
     p.add_argument('--missed', action='store_true', help='Print missed line numbers under top functions')
@@ -293,6 +358,11 @@ def main():
     if args.clean and not args.report:
         shutil.rmtree(OUT, ignore_errors=True)
 
+    if args.stage_only:
+        stage_packages(leancov_dir, leancov_exe)
+        build_suites(selected)
+        return
+
     status_file = OUT / 'status.json'
     status = json.loads(status_file.read_text()) if (status_file.exists() and (args.suites or args.fast or args.report)) else {}
 
@@ -309,15 +379,23 @@ def main():
             shutil.rmtree(LOGS, ignore_errors=True)
 
         env = dict(os.environ)
-        if REGTEST & set(selected):
-            bitcoin = run([str(ROOT / 'scripts' / 'install-bitcoin')], capture_output=True).stdout.strip()
-            env.update(WINNOW_BITCOIND=f'{bitcoin}/bitcoind', WINNOW_BITCOIN_CLI=f'{bitcoin}/bitcoin-cli')
         if 'journeys' in selected and not (ROOT / 'build' / 'census' / 'peers.json').exists():
             run([str(ROOT / 'scripts' / 'import-census')])
 
+        fast_sel = [s for s in selected if s not in REGTEST and s != 'journeys']
+        reg_sel = [s for s in selected if s in REGTEST]
+        run_journeys = 'journeys' in selected
+
         print(f'Running {len(selected)} suite(s) with {args.jobs} worker(s)...', flush=True)
         with ThreadPoolExecutor(max_workers=max(1, args.jobs)) as pool:
-            codes = dict(pool.map(lambda s: run_suite(leancov_exe, s, env), selected))
+            reg_future = pool.submit(run_regtest_suites, leancov_exe, reg_sel, env) if reg_sel else None
+            if fast_sel:
+                codes.update(dict(pool.map(lambda s: run_suite(leancov_exe, s, env), fast_sel)))
+            if reg_future is not None:
+                codes.update(reg_future.result())
+        if run_journeys:
+            s_name, s_code = run_suite(leancov_exe, 'journeys', env)
+            codes[s_name] = s_code
 
         status.update({s: ('passed' if c == 0 else f'exit {c}') for s, c in codes.items()})
         OUT.mkdir(parents=True, exist_ok=True)
@@ -366,6 +444,8 @@ def main():
         report_cmd += ['--exclude-kind', ek]
     if args.exclude_instances:
         report_cmd.append('--exclude-instances')
+    if args.git_diff:
+        report_cmd += ['--git-diff', args.git_diff, '--repo', str(ROOT)]
     extra_artifacts = []
     if args.html is not None:
         dest_html = (OUT / 'html') if args.html == 'default' else Path(args.html)

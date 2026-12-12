@@ -1,0 +1,62 @@
+#!/bin/bash
+# The pinned LeanCov release bundle (CLI binary + LeanCov runtime package & c/leancov_rt.c), downloaded
+# once from GitHub Releases and verified against its SHA-256; prints the extracted `leancov` root directory.
+#
+#   LEANCOV_ROOT="$(scripts/install-leancov)"
+#   "$LEANCOV_ROOT/bin/leancov" --version
+set -euo pipefail
+
+VERSION="v0.6.0"
+case "$(uname -s)-$(uname -m)" in
+  Darwin-arm64)
+    TARGET="macos-arm64"
+    ARCHIVE_SHA256="bc45654859864f892f799e8f67b1c5ccc552a2ff6ab01c01e1a2b565f90ba44a"
+    ;;
+  Linux-x86_64)
+    TARGET="linux-x86_64"
+    ARCHIVE_SHA256="008b9b7ead59df04a8c072f6a24a4718db97451c849c47521771db0992af7470"
+    ;;
+  *)
+    echo "install-leancov: no LeanCov $VERSION release pinned for $(uname -s)-$(uname -m)" >&2
+    exit 1
+    ;;
+esac
+
+NAME="leancov-$VERSION-$TARGET.tar.gz"
+BASE="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
+ROOT="${LEANCOV_INSTALL_ROOT:-${BASE%/}/winnow-leancov-$VERSION}"
+ARCHIVE="$ROOT/$NAME"
+DEST="$ROOT/leancov"
+
+sha256_of() {
+  if command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$1" | awk '{print $1}'
+  else
+    sha256sum "$1" | awk '{print $1}'
+  fi
+}
+
+verified() { [ -f "$1" ] && [ "$(sha256_of "$1")" = "$ARCHIVE_SHA256" ]; }
+installed() {
+  verified "$ARCHIVE" && [ -x "$DEST/bin/leancov" ] && [ -f "$DEST/lakefile.lean" ] && [ -f "$DEST/c/leancov_rt.c" ]
+}
+
+if ! installed; then
+  install -d -m 700 "$ROOT"
+  WORK="$(mktemp -d "$ROOT/install.XXXXXX")"
+  trap 'rm -rf "$WORK"' EXIT
+  curl --fail --location --proto '=https' --tlsv1.2 --silent --show-error \
+    --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 \
+    "https://github.com/LeanNative/leancov/releases/download/$VERSION/$NAME" --output "$WORK/$NAME"
+  verified "$WORK/$NAME" || { echo "LeanCov archive checksum mismatch: expected $ARCHIVE_SHA256" >&2; exit 1; }
+  tar -xzf "$WORK/$NAME" -C "$WORK"
+  chmod +x "$WORK/leancov/bin/leancov"
+  /usr/bin/python3 -I -c 'import os, sys
+try: os.rename(sys.argv[1], sys.argv[2])
+except OSError: pass' "$WORK/leancov" "$DEST"
+  mv -f "$WORK/$NAME" "$ARCHIVE"
+fi
+
+{ test -x "$DEST/bin/leancov" && test -f "$DEST/lakefile.lean" && test -f "$DEST/c/leancov_rt.c"; } ||
+  { echo "install-leancov: $DEST is incomplete (not made by this script): delete it" >&2; exit 1; }
+printf '%s\n' "$DEST"

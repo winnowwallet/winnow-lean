@@ -1,19 +1,47 @@
 #!/bin/bash
-# Winnow's regtest integration suites and headless wire journeys against ONE shared disposable regtest bitcoind
+# Winnow's regtest integration suites against ONE shared disposable regtest bitcoind
 # of the pinned Bitcoin Core (scripts/install-bitcoin):
 #
-#   scripts/ci-regtest [differential] [segwit] [cards] [backend] [journeys] [io]
+#   scripts/ci-regtest [differential] [segwit] [cards] [backend] [io]
 #
 # Passing no arguments runs all five regtest suites on the shared node (`io` runs last because it mines 2,100
-# blocks for multi-batch header sync). Pass `journeys` as well to share the same bitcoind with `scripts/journeys --wire`.
+# blocks for multi-batch header sync).
 #
-#   MULTISIG_CASES  the differential's cases (default 9, six of them nested)
+#   MULTISIG_CASES    the differential's cases (default 9, six of them nested)
+#   LEAN_DIR          Lean package dir holding `.lake/build/bin` (default $ROOT/Lean)
+#   APP_DIR           LeanApp package dir holding `.lake/build/bin` (default $ROOT/LeanApp)
+#   LEAN_BIN          override bin dir for Lean regtest executables (default $LEAN_DIR/.lake/build/bin)
+#   APP_BIN           override bin dir for LeanApp regtest executables (default $APP_DIR/.lake/build/bin)
+#   LEANCOV_BIN       when set with LEANCOV_SITES and LEANCOV_PROFILES, wraps each suite with `leancov run`
+#                     writing `$LEANCOV_PROFILES/<exe>.cov`; otherwise inherits any LEAN_COV_* environment.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+abs_path() {
+  case "$1" in
+    /*) printf '%s\n' "$1" ;;
+    *) printf '%s\n' "$PWD/$1" ;;
+  esac
+}
+
+[ $# -gt 0 ] || set -- differential segwit cards backend io
+for suite in "$@"; do
+  case "$suite" in
+    differential|segwit|cards|backend|io) ;;
+    *) echo "ci-regtest: no suite $suite (differential, segwit, cards, backend, io)" >&2; exit 2 ;;
+  esac
+done
+
+LEAN_DIR="$(abs_path "${LEAN_DIR:-$ROOT/Lean}")"
+APP_DIR="$(abs_path "${APP_DIR:-$ROOT/LeanApp}")"
+LEAN_BIN="$(abs_path "${LEAN_BIN:-$LEAN_DIR/.lake/build/bin}")"
+APP_BIN="$(abs_path "${APP_BIN:-$APP_DIR/.lake/build/bin}")"
+[ -z "${LEANCOV_BIN:-}" ] || LEANCOV_BIN="$(abs_path "$LEANCOV_BIN")"
+[ -z "${LEANCOV_SITES:-}" ] || LEANCOV_SITES="$(abs_path "$LEANCOV_SITES")"
+[ -z "${LEANCOV_PROFILES:-}" ] || LEANCOV_PROFILES="$(abs_path "$LEANCOV_PROFILES")"
+
 BIN="$("$ROOT/scripts/install-bitcoin")"
 export WINNOW_BITCOIND="$BIN/bitcoind" WINNOW_BITCOIN_CLI="$BIN/bitcoin-cli"
 "$WINNOW_BITCOIN_CLI" -version | head -1
-[ $# -gt 0 ] || set -- differential segwit cards backend io
 
 FIXTURE_TMP="$(mktemp -d "${TMPDIR:-/tmp}/winnow-regtest-shared.XXXXXX")"
 cleanup() {
@@ -25,19 +53,27 @@ cleanup() {
 }
 trap cleanup EXIT
 
-"$ROOT/LeanApp/.lake/build/bin/backend-test" --fixture "$FIXTURE_TMP"
+LEAN_COV_FILE="" "$APP_BIN/backend-test" --fixture "$FIXTURE_TMP"
 export WINNOW_REGTEST_FIXTURE="$FIXTURE_TMP/fixture.json"
+
+run_suite() {
+  local name="$1" dir="$2"; shift 2
+  echo "▶ $name"
+  if [ -n "${LEANCOV_BIN:-}" ] && [ -n "${LEANCOV_SITES:-}" ] && [ -n "${LEANCOV_PROFILES:-}" ]; then
+    mkdir -p "$LEANCOV_PROFILES"
+    (cd "$dir" && "$LEANCOV_BIN" run --sites "$LEANCOV_SITES" --profile "$LEANCOV_PROFILES/$name.cov" -- "$@")
+  else
+    (cd "$dir" && "$@")
+  fi
+}
 
 for suite in "$@"; do
   case "$suite" in
-    io) echo "▶ io-test"; (cd "$ROOT/Lean" && .lake/build/bin/io-test) ;;
-    backend) echo "▶ backend-test"; (cd "$ROOT/LeanApp" && .lake/build/bin/backend-test) ;;
+    io) run_suite io-test "$ROOT/Lean" "$LEAN_BIN/io-test" ;;
+    backend) run_suite backend-test "$ROOT/LeanApp" "$APP_BIN/backend-test" ;;
     differential)
-      echo "▶ multisig-differential"
-      (cd "$ROOT/Lean" && .lake/build/bin/multisig-differential --cases "${MULTISIG_CASES:-9}") ;;
-    cards) echo "▶ card-regtest"; (cd "$ROOT/Lean" && .lake/build/bin/card-regtest) ;;
-    segwit) echo "▶ segwit-regtest"; (cd "$ROOT/Lean" && .lake/build/bin/segwit-regtest) ;;
-    journeys) echo "▶ journeys --wire"; "$ROOT/scripts/journeys" --wire ;;
-    *) echo "ci-regtest: no suite $suite (differential, segwit, cards, backend, journeys, io)" >&2; exit 2 ;;
+      run_suite multisig-differential "$ROOT/Lean" "$LEAN_BIN/multisig-differential" --cases "${MULTISIG_CASES:-9}" ;;
+    cards) run_suite card-regtest "$ROOT/Lean" "$LEAN_BIN/card-regtest" ;;
+    segwit) run_suite segwit-regtest "$ROOT/Lean" "$LEAN_BIN/segwit-regtest" ;;
   esac
 done
