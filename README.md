@@ -159,14 +159,15 @@ lake build backend-test records-test        # Lean toolchain leanprover/lean4:v4
 ./.lake/build/bin/records-test
 cd ..
 scripts/build-ios Debug                      # the app for the simulator, from a clean checkout
-scripts/journeys                             # the UI journeys (Lean) against a regtest fixture (--wire: headless)
+scripts/journeys                             # the UI journeys (Lean) on the iOS Simulator against a regtest fixture
 scripts/leancov                              # source-level Lean coverage, McCabe CRAP, and Cognitive Complexity
 ```
 
 `scripts/leancov` stages out-of-tree instrumented copies of `Lean/Winnow` and `LeanApp/WinnowApp` under
-`build/leancov/`, builds and runs CI's test suites and headless wire journeys in parallel, and prints a strict
-source-level branch coverage, McCabe CRAP, and Cognitive Complexity report alongside `build/leancov/coverage.json`
-and `build/leancov/lcov.info`. It resolves the `leancov` tool from `--leancov-dir`, `$LEANCOV_DIR`, `../leancov`,
+`build/leancov/`, builds and runs the fast test suites in parallel, the regtest suites against one shared
+`bitcoind`, and the instrumented Debug iOS Simulator journeys, and prints a strict source-level branch
+coverage, McCabe CRAP, and Cognitive Complexity report alongside `build/leancov/coverage.json` and
+`build/leancov/lcov.info`. It resolves the `leancov` tool from `--leancov-dir`, `$LEANCOV_DIR`, `../leancov`,
 or `PATH`. Use `scripts/leancov --fast` for the 13 non-regtest, non-journey suites, `scripts/leancov <suite ...>`
 to re-run specific suites, `scripts/leancov --report [suite ...]` to regenerate reports from existing `.cov`
 profiles, and `scripts/leancov --list` to list all available suites.
@@ -256,32 +257,30 @@ anything. Outside test mode, which only a Debug build resolves, none is named. H
 `journeys.json` says which of the app's messages and commands the journeys never sent or ran, and which failure
 screens (`host.failed.<context>`) they never showed.
 
-They run two ways, both LeanNative's runners with `scripts/ui-fixture` as their hooks (a regtest node; a SOCKS5 gateway in front of it for .onion and .i2p names,
-`scripts/socks-gateway`; and a proxy in front of it a journey tells to pass, drop or stall, `scripts/peer-proxy`). `scripts/journeys --wire`
-(LeanNative's `wire-journeys`) runs them against the app itself, headless: the journeys executable
-runs the app as a child of itself with a fake shell (LeanNative's `LEANNATIVE_DRIVER=wire`: a Keychain in a file,
-paths under the evidence directory, no network, no Bluetooth) and finds each element in the app's view tree, so
-they run against the fixture's node with no simulator; CI runs this in the `lean` job. What
-it does not test is the renderer and real touches, which the simulator run does.
-`scripts/journeys` runs them as CI does in the `app` job: LeanNative's `ui-tests` on a throwaway simulator (or `UI_SIMULATOR`)
+They run on the iOS Simulator with LeanNative's `ui-tests` and `scripts/ui-fixture` as their hooks (a regtest
+node and a SOCKS5 gateway in front of it for `.onion` and `.i2p` names, `scripts/socks-gateway`).
+`scripts/journeys` runs them as CI does: LeanNative's `ui-tests` on a throwaway simulator (or `UI_SIMULATOR`)
 with the journeys as `UI_JOURNEY`, and `scripts/ui-fixture` starting the node before and collecting the app's
 test-mode journals after; it keeps the result bundle, a screen recording, the screenshots, `journeys.json`
-(each journey's result and time) and the journals. `scripts/journeys silentPaymentSend` runs only the journeys
-named.
+(each journey's result and time), `SPEC.md` (diffed against `LeanApp/JOURNEYS_SPEC.md` on a full run), and the
+journals. `scripts/journeys walletPaymentsAndPrivacy` runs only the journeys named; `scripts/journeys --spec`
+regenerates `LeanApp/JOURNEYS_SPEC.md` from a full simulator run.
 
 ### CI and TestFlight
 
-`.github/workflows/ci.yml` calls LeanNative's reusable `ios-app` workflow on every pull request that is ready for
-review and changes more than the docs, on every push to main, and by hand, in three jobs on GitHub's own macOS runners (free for a public repository; a fork's pull request
-gets them too) that start at once and each build the Lean from the cache; every long step prints its progress as it
-goes. Every run is the same, full run:
+`.github/workflows/ci.yml` runs as one unified job on every pull request that is ready for review and changes
+more than the docs, on every push to main, and by hand, on macOS runners (free for a public repository; a
+fork's pull request gets them too):
 
-| job | what |
-|---|---|
-| `lean` | builds `Lean/` and `LeanApp/` (every proof) and the test executables, imports the census list, then runs at the same time: `scripts/check-core`, `scripts/secp-vectors --check`, census-check on that list, the scripts' tests, multisig-test, ledger-test, silent-payment-test, card-keys-test, crypto-test, segwit-test, secpct-test, fuzz, records-test, multisig-app-test, ledger-transport-test, cloud-backup-test, device-sync-test, and `scripts/ci-regtest`'s five suites as five lines, each against its own disposable regtest bitcoind: io-test, backend-test, multisig-differential (9 cases, six of them nested), card-regtest and segwit-regtest; and every journey headless, the twenty (LeanNative's `wire-journey`), with `coverage.json` among the evidence |
-| `app` (three at once) | the same build and census import; Debug for the simulator, checked for Swift; eighteen of the journeys split across the three, six each (`ui-journey-shards`; `scripts/ui-fixture` as the hooks); the three that fail on purpose, `torOnly`, `peerFailures`, `reorgBackToPending` and the three control journeys run headless only |
-| `media` | once both parts pass, the website's media from their evidence (LeanNative's `journey-media`: one video, the journeys in order) |
-| `release` | the same build and census import; Debug and Release for the simulator and Release for devices, each checked for Swift, and that Release ignores test mode (LeanNative's `test-mode-env`) |
+- **Clean tree**: builds `Lean` proofs and `census-check`, `LeanApp` (`WinnowApp`, `ios-project`, `journeys`,
+  `backend-test`), imports the census list, and runs static checks (`check-core`, `check-proofs`,
+  `check-shell-names`, `secp-vectors --check`, `census-check`, `scripts/tests`).
+- **LeanCov staged tree**: builds and runs all 13 fast unit/fuzz suites, all 5 shared-`bitcoind` regtest suites
+  (`scripts/ci-regtest`), and the instrumented Debug iOS Simulator build running all 5 unified English UI
+  journeys (`journey-media`, Vision OCR `journey-qa`, and `LeanApp/JOURNEYS_SPEC.md` diff), then merges every
+  `.cov` profile into a unified LeanCov report (step summary + standalone HTML artifact).
+- **Clean Release**: builds uninstrumented Release iOS Simulator (`test-mode-check`) and unsigned Release iOS
+  Device apps from the clean tree, each checked for zero Swift and zero `leancov` symbols.
 
 `.github/workflows/release.yml` calls LeanNative's release workflow (`ios-release.yml`, at the pinned commit):
 a `vMAJOR.MINOR.PATCH` tag finds a successful full CI run (main's push or one by hand: not a pull

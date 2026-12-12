@@ -19,14 +19,14 @@ a force-push, which starts no run, before tagging). Every run is the same full r
 While the repository variable `MACOS_RUNNER` is set, this repository's own
 branches run on that label (a self-hosted Mac) instead; a fork's pull request
 always runs on GitHub's.
-Three jobs start at once, and each builds the Lean from the cache.
+Everything runs in one unified `ci` job:
 
-| Job | What it runs |
+| Phase | What it runs |
 | --- | --- |
-| `lean` | Builds `Lean/` and `LeanApp/`, which checks every proof, and the test executables; imports the census peer list (`scripts/import-census`). Then, all at the same time: `scripts/check-core` (the core library's imports held to their list), `scripts/check-proofs` (nothing that runs imports a proof, modules that run state no theorem, no `sorry` or new axiom, no `!` indexing in the modules listed as bounds-clean), `scripts/check-shell-names` (the iOS project prepared without Xcode: no string in the app's C is a shell capability the manifest does not list), `census-check` on that list, the scripts' unit tests (`scripts/tests`), `multisig-test`, `ledger-test`, `silent-payment-test`, `card-keys-test`, `crypto-test`, `segwit-test`, `secpct-test` (2,000 keys), `scripts/secp-vectors --check`, `fuzz`, `records-test`, `multisig-app-test`, `ledger-transport-test`, `cloud-backup-test`, `device-sync-test`, and `scripts/ci-regtest`'s five suites as five lines, each against its own disposable regtest Bitcoin Core (the pinned release `scripts/install-bitcoin` downloads): `io-test`, `backend-test`, `multisig-differential` (`MULTISIG_CASES`, 9, six of them nested), `card-regtest` and `segwit-regtest` (a `wsh(sortedmulti(2, …))` account with one fixed key: Core's wallets and this one sign together, and Core's chain confirms; `backend-test` has the app's side of the same: the account joined from its descriptor, a payment Core built and co-signed checked, signed and broadcast by the app); and the fourteen journeys headless against the app itself (LeanNative's `wire-journey`). |
-| `app` (three at once) | The same build and import; the Debug simulator build, checked for Swift; the UI journeys split across three runners, four or five each (`ui-journey-shards`: create-receive-send, the 2-of-3, the fee bump and Retry on the first; the two Ledger journeys, census, silent payments and spent-elsewhere on the second; the card for one person, post-backup card restore, SegWit v0 multisig, the account that follows devices and two wallets on one device on the third). |
-| `media` | Once all three parts pass: their evidence joined into the `journey-media` artifact (one video, the journeys in order). |
-| `release` | The same build and import; the Debug and Release simulator builds and the Release device build, each checked for Swift; the test-mode check. |
+| Clean checks | Builds `Lean/` (every proof and `census-check`) and `LeanApp/` (`WinnowApp`, `ios-project`, `journeys`, `backend-test`), imports the census peer list (`scripts/import-census`), and runs `scripts/check-core`, `scripts/check-proofs`, `scripts/check-shell-names`, `scripts/secp-vectors --check`, `census-check`, and `scripts/tests`. |
+| Instrumented suites | Stages `Lean/Winnow` and `LeanApp/WinnowApp` with `leancov` and runs all 13 fast unit/fuzz suites in parallel alongside `scripts/ci-regtest`'s five suites on one shared regtest `bitcoind` (`differential`, `segwit`, `cards`, `backend`, `io`). |
+| Instrumented Simulator journeys | Builds the instrumented Debug simulator app (checked for Swift), runs all 5 unified English UI journeys with `LEAN_COV_FILE`/`LEAN_COV_SITES`, runs `journey-media`, Vision OCR `journey-qa --require-png --require-video`, checks `LeanApp/JOURNEYS_SPEC.md` against the emitted `SPEC.md`, and merges every `.cov` profile into a unified LeanCov report (step summary + standalone HTML artifact). |
+| Clean Release | Builds clean uninstrumented Release simulator and unsigned Release device apps (each checked for zero Swift and zero `leancov` symbols) and runs `test-mode-check`. |
 
 The test-mode check (LeanNative's `test-mode-check`, set by `ci.yml`'s
 `test-mode-env`) launches both simulator builds with test mode's environment:
@@ -175,12 +175,11 @@ scripts/journeys                             # the UI journeys against a regtest
 
 `scripts/journeys` runs the journeys as CI does, on a throwaway simulator
 unless `UI_SIMULATOR` names one, and keeps the result bundle, a screen
-recording, the screenshots, `journeys.json` (each journey's result and time)
-and the app's test-mode journals in `LeanApp/ios/build/ui-journey`. Name
-journeys to run only those, for example
-`scripts/journeys createReceiveSendConfirm`; `scripts/journeys --wire` runs
-them headless against the app itself, in under a minute, into
-`LeanApp/build/wire-journeys`.
+recording, the screenshots, `journeys.json` (each journey's result and time),
+`SPEC.md` (diffed against `LeanApp/JOURNEYS_SPEC.md` when all run), and the
+app's test-mode journals in `LeanApp/ios/build/ui-journey`. Name journeys to
+run only those, for example `scripts/journeys walletPaymentsAndPrivacy`; pass
+`--spec` to regenerate `LeanApp/JOURNEYS_SPEC.md` from a full simulator run.
 Tests find Bitcoin Core through `WINNOW_BITCOIND` and `WINNOW_BITCOIN_CLI`,
 Homebrew or the PATH; `scripts/ci-regtest` uses the pinned release that
 `scripts/install-bitcoin` downloads.

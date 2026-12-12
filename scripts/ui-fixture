@@ -7,12 +7,12 @@
 #                                              otherwise starting backend-test --fixture on random ports), a SOCKS5
 #                                              gateway in front of it for .onion and .i2p names (scripts/socks-gateway),
 #                                              and <out>/ui.json, the journeys' config
-#   scripts/ui-fixture stop <out> [simulator]  the app's test-mode journals copied out of the simulator (or,
-#                                              headless, out of <out>/wire), and the gateway (and owned node) stopped
+#   scripts/ui-fixture stop <out> [simulator]  the app's test-mode journals copied out of the simulator, and the
+#                                              gateway (and owned node) stopped
 #
 # The journeys (LeanApp/Journeys.lean, on the Mac) find ui.json through WINNOW_UI_CONFIG, which `start` leaves in
-# <out>/test-env (ui-tests passes test-env to them). The node's data directory is <out>/private/fixture, which CI keeps out of the evidence.
-# The same hooks serve LeanNative's wire-journeys (the headless run); scripts/journeys runs either locally.
+# <out>/test-env (ui-tests passes test-env to them). The node's data directory is <out>/private/fixture, which CI
+# keeps out of the evidence.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 APP="$ROOT/LeanApp"
@@ -22,17 +22,17 @@ case "$action" in
   start)
     BIN="$("$ROOT/scripts/install-bitcoin")"
     export WINNOW_BITCOIND="$BIN/bitcoind" WINNOW_BITCOIN_CLI="$BIN/bitcoin-cli"
-    # one lake at a time: a headless and a simulator run may start fixtures at once (a lock left
-    # by a killed run is given up on after two minutes)
-    LOCK="$APP/.lake/ui-fixture.lock"
-    for ((i = 0; i < 600; i++)); do mkdir "$LOCK" 2>/dev/null && break; sleep 0.2; done
-    built=0
-    (cd "$APP" && lake build backend-test >/dev/null) || built=$?
-    rmdir "$LOCK" 2>/dev/null || true
-    [ "$built" = 0 ] || exit "$built"
+    BACKEND_TEST="${WINNOW_BACKEND_TEST:-$APP/.lake/build/bin/backend-test}"
+    if [ -z "${WINNOW_BACKEND_TEST:-}" ] || [ ! -x "$BACKEND_TEST" ]; then
+      # serialize lake builds across concurrent fixture startups (stale lock abandoned after two minutes)
+      LOCK="$APP/.lake/ui-fixture.lock"
+      for ((i = 0; i < 600; i++)); do mkdir "$LOCK" 2>/dev/null && break; sleep 0.2; done
+      built=0
+      (cd "$APP" && lake build backend-test >/dev/null) || built=$?
+      rmdir "$LOCK" 2>/dev/null || true
+      [ "$built" = 0 ] || exit "$built"
+    fi
     mkdir -p "$OUT/private" "$OUT/screenshots"
-    # headless, the app reads the census list it bundles (CensusCatalog.bundled) beside the journeys executable
-    cp "$ROOT/build/census/peers.json" "$APP/.lake/build/bin/peers.json"
     if [ -n "${WINNOW_REGTEST_FIXTURE:-}" ] && [ -f "$WINNOW_REGTEST_FIXTURE" ]; then
       FIXTURE_DIR="$(cd "$(dirname "$WINNOW_REGTEST_FIXTURE")" && pwd)"
       FIXTURE_OWNED=0
@@ -40,7 +40,7 @@ case "$action" in
     else
       FIXTURE_DIR="$OUT/private/fixture"
       FIXTURE_OWNED=1
-      "$APP/.lake/build/bin/backend-test" --fixture "$FIXTURE_DIR" > "$OUT/fixture.log" 2>&1 \
+      "$BACKEND_TEST" --fixture "$FIXTURE_DIR" > "$OUT/fixture.log" 2>&1 \
         || { cat "$OUT/fixture.log"; exit 1; }
       tail -1 "$OUT/fixture.log"
     fi
@@ -68,7 +68,7 @@ for target in ([req] if req else []) + [throwaway]:
 PY
       )
     fi
-    /usr/bin/python3 - "$OUT" "$FIXTURE_DIR" "$FIXTURE_OWNED" "$WINNOW_BITCOIN_CLI" "$APP/.lake/build/bin/backend-test" "$SIM_UDID" <<'PY'
+    /usr/bin/python3 - "$OUT" "$FIXTURE_DIR" "$FIXTURE_OWNED" "$WINNOW_BITCOIN_CLI" "$BACKEND_TEST" "$SIM_UDID" <<'PY'
 import json, os, sys
 out, fixture_dir, owned, cli, backend_test, sim_udid = sys.argv[1:7]
 config = {"fixture": fixture_dir, "fixtureOwned": owned == "1", "bitcoinCli": cli, "backendTest": backend_test,
@@ -85,14 +85,14 @@ PY
     ;;
   stop)
     UDID="${3:-}"
-    if [ -z "$UDID" ]; then
-      # headless: the app's files are under <out>/wire
-      for j in "$OUT"/wire/Library/Application\ Support/BTCSwiftE2E-*/story-events.jsonl; do
-        [ -f "$j" ] && cp "$j" "$OUT/journal-$(basename "$(dirname "$j")").jsonl"
-      done
-    else
+    if [ -n "$UDID" ]; then
       # the app's bundle id, from the spec LeanNative's build-ios wrote from WinnowApp/Project.lean
-      BUNDLE_ID=$(/usr/bin/python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["targets"]["WinnowLean"]["settings"]["base"]["PRODUCT_BUNDLE_IDENTIFIER"])' "$APP/ios/build/project.json")
+      PROJECT_JSON="${UI_PROJECT_JSON:-$APP/ios/build/project.json}"
+      if [ -f "$PROJECT_JSON" ]; then
+        BUNDLE_ID=$(/usr/bin/python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["targets"]["WinnowLean"]["settings"]["base"]["PRODUCT_BUNDLE_IDENTIFIER"])' "$PROJECT_JSON")
+      else
+        BUNDLE_ID="com.btcswift.app"
+      fi
       # the app's test-mode journals (Application Support/BTCSwiftE2E-<run>/story-events.jsonl)
       if DATA=$(xcrun simctl get_app_container "$UDID" "$BUNDLE_ID" data 2>/dev/null); then
         for j in "$DATA/Library/Application Support"/BTCSwiftE2E-*/story-events.jsonl; do

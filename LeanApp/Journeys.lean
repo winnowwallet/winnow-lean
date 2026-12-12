@@ -1,19 +1,15 @@
 import LeanNative.Journey
-import LeanNative.Journey.Wire
 import LeanNative.Journey.English
-import WinnowApp.Main
 import Winnow.Wallet.SegwitSpendReview
 import Journeys.Screens
 import Journeys.Ledger
 import Journeys.Cards
 import Journeys.SyncProfiles
-import Journeys.Tags
 
 /-! # The unified UI journeys
 
-Five end-to-end English journeys covering the full user-facing Winnow app — running identically in the iOS
-Simulator (one unsharded CI job via `scripts/journeys`) and headlessly against the app itself via
-`scripts/journeys --wire` (sharing the regtest node in `scripts/ci-regtest`):
+Five end-to-end English journeys covering the full user-facing Winnow app — running in the iOS Simulator
+(one unsharded CI job via `scripts/journeys`):
 
 1. `walletPaymentsAndPrivacy` — create wallet, receive, send & confirm, relay fee floor + RBF fee bump,
    BIP352 silent payment, Offline + Retry reconnect, Tor-only manual routing via SOCKS5, and mainnet shipped
@@ -236,10 +232,8 @@ def walletPaymentsAndPrivacy : Journey :=
       click Find.back
       scrolled appVersion
       let shown ← text appVersion
-      if (← IO.getEnv "LEANNATIVE_DRIVER") == some "wire" then see (lbl "Version") is "Unknown"
-      else
-        expect (shown != "Unknown" && (digits shown).isSome && shown.endsWith ")") s!"bundle version: {shown}"
-        see (lbl "Version") is shown
+      expect (shown != "Unknown" && (digits shown).isSome && shown.endsWith ")") s!"bundle version: {shown}"
+      see (lbl "Version") is shown
       click (btn "Save a backup file")
       waitFor exportExplanation 10
       here (.nav "Backup file")
@@ -469,6 +463,6 @@ def all : List Journey :=
 
 end WinnowJourneys
 
-/-- The journeys, and the app itself for the headless driver (`LEANNATIVE_DRIVER=wire`: `scripts/journeys --wire`). -/
+/-- The UI journeys, run against the iOS Simulator via `scripts/journeys`. -/
 def main (args : List String) : IO UInt32 :=
-  LeanNative.Journey.main WinnowJourneys.all args (wire := some (LeanNative.Journey.Wire.app WinnowApp.taggedApp))
+  LeanNative.Journey.main WinnowJourneys.all args

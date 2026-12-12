@@ -45,6 +45,7 @@ class TestParseArgsAndSuites(unittest.TestCase):
             args = lc.parse_args([])
         self.assertEqual(args.suites, [])
         self.assertFalse(args.fast)
+        self.assertFalse(args.stage_only)
         self.assertFalse(args.report)
         self.assertFalse(args.no_build)
         self.assertFalse(args.clean)
@@ -53,6 +54,7 @@ class TestParseArgsAndSuites(unittest.TestCase):
         self.assertIsNone(args.leancov_dir)
         self.assertEqual(args.sort, 'cog')
         self.assertEqual(args.top, 20)
+        self.assertIsNone(args.git_diff)
         self.assertFalse(args.no_files)
         self.assertFalse(args.no_kinds)
         self.assertFalse(args.missed)
@@ -66,13 +68,15 @@ class TestParseArgsAndSuites(unittest.TestCase):
         self.assertEqual(env_args.jobs, 7)
 
         args = lc.parse_args([
-            '--fast', '--report', '--no-build', '--clean', '--jobs', '2',
+            '--fast', '--stage-only', '--report', '--no-build', '--clean', '--jobs', '2',
             '--leancov-dir', '/tmp/custom-leancov', '--sort', 'crap', '--top', '15',
+            '--git-diff', 'origin/main',
             '--no-files', '--no-kinds', '--missed',
             '--min-cov', '78.5', '--max-crap', '70', '--max-cog-crap', '90',
             'crypto-test', 'journeys',
         ])
         self.assertTrue(args.fast)
+        self.assertTrue(args.stage_only)
         self.assertTrue(args.report)
         self.assertTrue(args.no_build)
         self.assertTrue(args.clean)
@@ -80,6 +84,7 @@ class TestParseArgsAndSuites(unittest.TestCase):
         self.assertEqual(args.leancov_dir, '/tmp/custom-leancov')
         self.assertEqual(args.sort, 'crap')
         self.assertEqual(args.top, 15)
+        self.assertEqual(args.git_diff, 'origin/main')
         self.assertTrue(args.no_files)
         self.assertTrue(args.no_kinds)
         self.assertTrue(args.missed)
@@ -142,6 +147,33 @@ class TestSuitesAndExcludes(unittest.TestCase):
             self.assertIn(required, lc.LEAN_EXCLUDES)
         for required in ('Project.lean', 'Test.lean', 'Journeys.lean', 'IosProject.lean', 'FoundationVectors.lean'):
             self.assertIn(required, lc.APP_EXCLUDES)
+        # Keep scripts/leancov excludes in sync with leancov.toml.
+        toml_text = (SCRIPTS.parent / 'leancov.toml').read_text()
+        for pat in lc.LEAN_EXCLUDES + lc.APP_EXCLUDES:
+            self.assertIn(f'"{pat}"', toml_text)
+
+    def test_build_suites_maps_journeys_to_winnowapp_and_ios_project(self):
+        with mock.patch.object(lc, 'run') as mock_run:
+            lc.build_suites(['crypto-test', 'journeys'])
+        self.assertEqual(mock_run.call_args_list, [
+            mock.call(['lake', 'build', 'crypto-test'], cwd=lc.STAGE_LEAN),
+            mock.call(['lake', 'build', 'WinnowApp', 'ios-project'], cwd=lc.STAGE_APP),
+        ])
+
+    def test_wire_removed_from_journeys_and_ci_regtest(self):
+        res_j = subprocess.run(
+            [str(SCRIPTS / 'journeys'), '--wire'],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(res_j.returncode, 2)
+        self.assertIn('--wire', res_j.stderr)
+
+        res_r = subprocess.run(
+            [str(SCRIPTS / 'ci-regtest'), 'journeys'],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(res_r.returncode, 2)
+        self.assertIn('no suite journeys', res_r.stderr)
 
 
 class TestResolveLeancov(unittest.TestCase):
@@ -219,6 +251,19 @@ class TestResolveLeancov(unittest.TestCase):
         self.assertEqual((got_dir, got_exe), (repo, exe))
         mock_run.assert_called_once_with(['lake', 'build', 'leancov'], cwd=repo)
 
+    def test_resolves_prebuilt_release_bundle(self):
+        bundle = self.base / 'bundle' / 'leancov'
+        bundle.mkdir(parents=True)
+        (bundle / 'lakefile.lean').write_text('package leancov\n')
+        exe = bundle / 'bin' / 'leancov'
+        exe.parent.mkdir(parents=True)
+        exe.write_text('#!/bin/sh\nexit 0\n')
+        exe.chmod(0o755)
+        with mock.patch.object(lc, 'run') as mock_run:
+            got_dir, got_exe = lc.resolve_leancov(str(bundle))
+        self.assertEqual((got_dir, got_exe), (bundle, exe))
+        mock_run.assert_not_called()
+
     def test_stage_requires_repo_dir(self):
         exe = _make_standalone_bin(self.base / 'path3')
         with self.assertRaises(SystemExit) as ctx:
@@ -281,8 +326,8 @@ class TestReportInvocation(unittest.TestCase):
             self.assertIn('--max-crap', argv)
             self.assertIn('--max-cog-crap', argv)
 
-            # Full report uses --profile-dir
-            with mock.patch.object(sys, 'argv', ['leancov', '--report']):
+            # Full report uses --profile-dir and forwards --git-diff
+            with mock.patch.object(sys, 'argv', ['leancov', '--report', '--git-diff', 'origin/main']):
                 with self.assertRaises(SystemExit) as ctx:
                     lc.main()
             self.assertEqual(ctx.exception.code, 0)
@@ -291,6 +336,10 @@ class TestReportInvocation(unittest.TestCase):
             self.assertIn(str(self.profiles), argv)
             self.assertIn('--files', argv)
             self.assertIn('--kinds', argv)
+            self.assertIn('--git-diff', argv)
+            self.assertIn('origin/main', argv)
+            self.assertIn('--repo', argv)
+            self.assertIn(str(isolated_root), argv)
 
             # Missing profile exits non-zero
             with mock.patch.object(sys, 'argv', ['leancov', '--report', 'fuzz']):
