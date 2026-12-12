@@ -14,13 +14,15 @@ form (`SwiftDouble.jsonText`). -/
 namespace Winnow
 open SwiftJSON
 
-/-- What a Ledger's home screen said of its firmware when this phone read the signer's key (not from
+/-- What a Ledger's home screen and Bitcoin app said when this phone read the signer's key (not from
 upstream; `Winnow.Ledger.Firmware` judges it). A record without one was paired before Winnow asked. -/
 structure SignerFirmware where
   /-- Ledger's target id: the model. -/
   targetID : UInt32
   /-- The OS version as the device wrote it. -/
   os : String
+  /-- The Bitcoin app version as the device wrote it (`none` for records saved before Winnow recorded it). -/
+  bitcoinApp : Option String := none
   /-- `Date`: seconds since 2001-01-01 00:00 UTC. -/
   checkedAt : Float
   /-- The key was already filed, unchecked, when the firmware was first read: what the Ledger ran while
@@ -31,18 +33,20 @@ structure SignerFirmware where
 namespace SignerFirmware
 
 def toJV (f : SignerFirmware) : JV :=
-  obj [("targetID", some (ofInt f.targetID.toNat)), ("os", some (.str f.os)), ("checkedAt", some (ofDouble f.checkedAt)),
+  obj [("targetID", some (ofInt f.targetID.toNat)), ("os", some (.str f.os)),
+    ("bitcoinApp", f.bitcoinApp.map .str), ("checkedAt", some (ofDouble f.checkedAt)),
     ("keyPredates", if f.keyPredates then some (.bool true) else none)]
 
 def ofJV (v : JV) : D SignerFirmware := do
   let kvs ← asObject v
   let targetID ← key kvs "targetID" asUInt32
   let os ← key kvs "os" asString
+  let bitcoinApp ← keyIfPresent kvs "bitcoinApp" asString
   let checkedAt ← key kvs "checkedAt" asDouble
   let keyPredates ← keyIfPresent kvs "keyPredates" asBool
   -- a version is short text; a longer one is not something a Ledger wrote
-  unless os.length ≤ 32 do dataCorrupted
-  return { targetID, os, checkedAt, keyPredates := keyPredates.getD false }
+  unless os.length ≤ 32 && bitcoinApp.all (·.length ≤ 32) do dataCorrupted
+  return { targetID, os, bitcoinApp, checkedAt, keyPredates := keyPredates.getD false }
 
 end SignerFirmware
 

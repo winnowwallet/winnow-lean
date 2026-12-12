@@ -58,7 +58,8 @@ def journal (name : String) (fields : List (String × String) := []) : IO Unit :
 def e2eVariables : List String :=
   ["WINNOW_E2E", "WINNOW_E2E_ENTROPY", "WINNOW_E2E_RUN", "WINNOW_E2E_PEER",
    "WINNOW_E2E_RESET", "WINNOW_E2E_NETWORK", "WINNOW_E2E_CONTROL_FILE",
-   "WINNOW_E2E_LEDGER", "WINNOW_E2E_LEDGER_OS", "WINNOW_E2E_LEDGER_MODEL", "WINNOW_E2E_CLOUD"]
+   "WINNOW_E2E_LEDGER", "WINNOW_E2E_LEDGER_OS", "WINNOW_E2E_LEDGER_MODEL",
+   "WINNOW_E2E_LEDGER_APP", "WINNOW_E2E_LEDGER_IN_APP", "WINNOW_E2E_CLOUD"]
 
 /-- `E2EMode.current` in a Debug build: inactive, active, or — without pinned entropy — a stop, because a
 capture run that generated a real seed would publish it. -/
@@ -229,17 +230,22 @@ def chooseBackend (fx : Effects Host) (mode : Option E2E.Mode := none) : IO Unit
           | .ok master =>
             -- a test locked to regtest gets a device that shows regtest addresses
             let network := (mode.bind (·.forcedNetwork)).map Real.Network.tx |>.getD .signet
-            -- on its home screen, where a person leaves it to be paired; they open the Bitcoin app when asked
-            let sim := (Winnow.Ledger.Simulator.new master network).atHome
+            -- on its home screen by default, where a person leaves it to be paired; they open the Bitcoin app when asked
+            let sim :=
+              let base := Winnow.Ledger.Simulator.new master network
+              if (mode.map (·.ledgerInApp)).getD false then base else base.atHome
             let os := (mode.bind (·.ledgerOS)).getD sim.firmware.os
+            let app := (mode.bind (·.ledgerApp)).getD sim.appVersion
             let targetID := match mode.bind (·.ledgerModel) with
               | some "nanoS" => (0x3110_0004 : UInt32)
               | some "nanoX" => 0x3300_0004
               | some "nanoSPlus" => 0x3310_0004
               | some "stax" => 0x3320_0004
               | some "flex" => 0x3330_0004
+              | some "nanoGen5" => 0x3340_0004
+              | some "other" => 0x3399_0004
               | _ => sim.firmware.targetID
-            let device ← IO.mkRef (sim.withFirmware { targetID, os })
+            let device ← IO.mkRef ((sim.withFirmware { targetID, os }).withAppVersion app)
             pure (Real.simulatedLedger device)
           | .error _ => pure Real.noLedger
         | .error _ => pure Real.noLedger

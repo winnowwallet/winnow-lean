@@ -67,25 +67,29 @@ private def makePreFirmwareLedgerBundle (heightBefore : Nat) : IO (String × Str
   return (acct.id, bundle.serialized)
 
 /-- Complete Ledger product flow:
-1. Nearby Nano X (OS 2.6.0) setup card pairs the device, builds and registers `Ledger vault` (2-of-2), verifies
-   its receive address on the Ledger, transfers funds from the wallet (`Moved to Ledger vault`), co-signs a spend
-   with both phone and Ledger, confirms on Core, and shows the checked OS 2.6.0 firmware on signer detail;
-2. An outdated Nano X (`2.5.0 < 2.6.0`) is refused on `Pair a Ledger` without saving a signer;
-3. An unlisted `Stax` (`1.8.0`) pairs cleanly with the unjudged model note;
+1. Nearby Nano X (OS 2.8.2, Bitcoin app 2.6.0) setup card pairs the device, builds and registers `Ledger vault`
+   (2-of-2), verifies its receive address on the Ledger, transfers funds from the wallet (`Moved to Ledger vault`),
+   co-signs a spend with both phone and Ledger, confirms on Core, and shows the checked OS 2.8.2 and Bitcoin app
+   2.6.0 record on signer detail;
+2. An outdated Nano X OS (`2.8.0 < 2.8.2`) and an outdated Bitcoin app (`2.5.1 < 2.6.0` on current OS `2.8.2`)
+   are both refused on `Pair a Ledger` without saving a signer;
+3. An unlisted future model (`other`, OS `1.0.0`, Bitcoin app `2.6.0`) pairs cleanly with the unjudged OS note;
 4. Restoring a pre-firmware backup surfaces the unchecked Ledger caution on both Signers and the multisig account
    and opens the six-step `"Don't panic: Move to a new Ledger key"` guide. -/
 def ledgerOnboardingSpendAndFirmware : Journey :=
-  journey "Ledger nearby setup, address verification, co-signed spend, and firmware floor"
-    "A person sets up a nearby Nano X (OS 2.6.0) from the home card, verifies the derived receive address on the Ledger, transfers funds from the wallet and co-signs a two-of-two spend, then confirms an outdated Nano X (2.5.0) is refused, an unlisted Stax pairs as unjudged, and a pre-firmware backup opens the six-step Don't panic move guide."
+  journey "Ledger nearby setup, address verification, co-signed spend, and firmware/app floors"
+    "A person sets up a nearby Nano X (OS 2.8.2, Bitcoin app 2.6.0) from the home card, verifies the derived receive address on the Ledger, transfers funds from the wallet and co-signs a two-of-two spend, then confirms an outdated Nano X OS (2.8.0) and an outdated Bitcoin app (2.5.1) are refused, an unlisted model pairs as unjudged on OS, and a pre-firmware backup opens the six-step Don't panic move guide."
     (slug := "ledgerOnboardingSpendAndFirmware")
   where
     let r ← Run.new "ledger"
     let h := r.host
     let walletEntropy ← randomHex 16
+    let ledgerEntropy ← randomHex 16
 
     let address ← stepResult "Set up nearby 'Ledger Nano X nearby.' to create '2 of 2' account and verify on Ledger" do
       r.launch "ledger-main" [("WINNOW_E2E_ENTROPY", walletEntropy),
-                              ("WINNOW_E2E_LEDGER", ← randomHex 16), ("WINNOW_E2E_LEDGER_OS", "2.6.0")]
+                              ("WINNOW_E2E_LEDGER", ledgerEntropy),
+                              ("WINNOW_E2E_LEDGER_OS", "2.8.2"), ("WINNOW_E2E_LEDGER_APP", "2.6.0")]
       createWallet (bluetooth := true)
       click (btn "Continue")
       waitFor ledgerNearbyCard 30
@@ -128,7 +132,7 @@ def ledgerOnboardingSpendAndFirmware : Journey :=
       see (Find.id (historyPayment fundingTx)) is "Moved to Ledger vault" (within := 30)
       pure fundingTx
 
-    step "Co-sign with 'Sign with Ledger', broadcast, confirm, and inspect checked 'OS 2.6.0' firmware" do
+    step "Co-sign with 'Sign with Ledger', broadcast, confirm, and inspect checked 'OS 2.8.2' and 'Bitcoin app 2.6.0'" do
       click (btn "Ledger vault")
       waitForBalance funding multisigBalance
       let destination ← h.bankAddress
@@ -160,16 +164,16 @@ def ledgerOnboardingSpendAndFirmware : Journey :=
       see (Find.id (paymentAccount txid)) is "Ledger vault"
       openSettings
       click (btn "Hardware wallets and keys")
-      see "Nano X, OS 2.6.0: checked when this key was paired." (within := 10)
+      see "Nano X, OS 2.8.2, Bitcoin app 2.6.0: checked when this key was paired." (within := 10)
       click (btn "Nano X E2E0")
       waitFor signerNameField 10
-      scrolled (.beginning "Nano X, OS 2.6.0")
-      see "Nano X, OS 2.6.0: checked when this key was paired."
+      scrolled (.beginning "Nano X, OS 2.8.2, Bitcoin app 2.6.0")
+      see "Nano X, OS 2.8.2, Bitcoin app 2.6.0: checked when this key was paired."
       seeNo (Find.id ledgerMoveButton) (within := 1)
 
-    step "Block outdated 'Nano X, OS 2.5.0: too old.' with 'older than OS 2.6.0' on 'Pair a Ledger'" do
+    step "Block outdated 'Nano X, OS 2.8.0: too old.' and outdated 'Bitcoin Test app 2.5.1: too old.' on pairing and signing" do
       r.launch "ledger-main" [("WINNOW_E2E_RESET", "0"), ("WINNOW_E2E_ENTROPY", walletEntropy),
-                              ("WINNOW_E2E_LEDGER", ← randomHex 16), ("WINNOW_E2E_LEDGER_OS", "2.5.0")]
+                              ("WINNOW_E2E_LEDGER", ← randomHex 16), ("WINNOW_E2E_LEDGER_OS", "2.8.0")]
       waitFor receiveButton 60
       openSettings
       click (btn "Hardware wallets and keys")
@@ -178,26 +182,67 @@ def ledgerOnboardingSpendAndFirmware : Journey :=
       click (btn "Pair")
       waitFor ledgerPairError 30
       scrolled ledgerPairError
-      seeContains (Find.id ledgerPairError) "Nano X, OS 2.5.0: too old."
-      seeContains (Find.id ledgerPairError) "older than OS 2.6.0"
-      checkpoint "35-ledger-outdated" "Pair a Ledger displays 'Nano X, OS 2.5.0: too old.' and 'older than OS 2.6.0'"
+      seeContains (Find.id ledgerPairError) "Nano X, OS 2.8.0: too old."
+      seeContains (Find.id ledgerPairError) "older than 2.8.2"
+      checkpoint "35-ledger-outdated" "Pair a Ledger displays 'Nano X, OS 2.8.0: too old.' and '2.8.2'"
       click Find.back
       waitFor signersPairLedgerButton 10
       seeNo (btn "Old Nano X") (within := 1)
-
-    step "Pair unlisted 'Stax' showing 'no affected version is published for this model'" do
       r.launch "ledger-main" [("WINNOW_E2E_RESET", "0"), ("WINNOW_E2E_ENTROPY", walletEntropy),
                               ("WINNOW_E2E_LEDGER", ← randomHex 16),
-                              ("WINNOW_E2E_LEDGER_MODEL", "stax"), ("WINNOW_E2E_LEDGER_OS", "1.8.0")]
+                              ("WINNOW_E2E_LEDGER_OS", "2.8.2"), ("WINNOW_E2E_LEDGER_APP", "2.5.1")]
       waitFor receiveButton 60
-      Ledger.pair "Stax"
-      see "Stax, OS 1.8.0: no affected version is published for this model" (within := 10)
-      click (btn "Stax")
+      openSettings
+      click (btn "Hardware wallets and keys")
+      click (btn "Pair a Ledger")
+      enter "Old App Nano X" into "Name"
+      click (btn "Pair")
+      waitFor ledgerPairError 30
+      scrolled ledgerPairError
+      seeContains (Find.id ledgerPairError) "Bitcoin Test app 2.5.1: too old."
+      seeContains (Find.id ledgerPairError) "older than 2.6.0"
+      checkpoint "35b-ledger-app-outdated" "Pair a Ledger displays 'Bitcoin Test app 2.5.1: too old.' and '2.6.0'"
+      click Find.back
+      waitFor signersPairLedgerButton 10
+      seeNo (btn "Old App Nano X") (within := 1)
+      -- Signing on an already-paired account also refuses Bitcoin app < 2.6.0
+      r.launch "ledger-main" [("WINNOW_E2E_RESET", "0"), ("WINNOW_E2E_ENTROPY", walletEntropy),
+                              ("WINNOW_E2E_LEDGER", ledgerEntropy),
+                              ("WINNOW_E2E_LEDGER_OS", "2.8.2"), ("WINNOW_E2E_LEDGER_APP", "2.5.1"),
+                              ("WINNOW_E2E_LEDGER_IN_APP", "1")]
+      waitFor receiveButton 60
+      click (btn "Ledger vault")
+      waitFor multisigBalance 30
+      let destination ← h.bankAddress
+      click (btn "Send from this account")
+      waitFor sendSourceNote 10
+      Send.fill r destination payment
+      click (btn "Sign and continue")
+      waitUntil 90 "the collection step did not open" do
+        return (← exists? multisigSignatureCount) || (← exists? (.nav "Collect signatures"))
+      scrolled multisigSignatureCount
+      Collect.countIs "Signatures" "1 of 2"
+      click (btn "Sign with Ledger")
+      waitFor multisigError 30
+      scrolled multisigError
+      seeContains (Find.id multisigError) "Bitcoin Test app 2.5.1: too old."
+      seeContains (Find.id multisigError) "older than 2.6.0"
+      checkpoint "35c-ledger-sign-outdated" "Collect signatures displays 'Bitcoin Test app 2.5.1: too old.' and '2.6.0'"
+
+    step "Pair unlisted 'Future Ledger' showing 'no minimum OS version is listed for this model'" do
+      r.launch "ledger-main" [("WINNOW_E2E_RESET", "0"), ("WINNOW_E2E_ENTROPY", walletEntropy),
+                              ("WINNOW_E2E_LEDGER", ← randomHex 16),
+                              ("WINNOW_E2E_LEDGER_MODEL", "other"), ("WINNOW_E2E_LEDGER_OS", "1.0.0"),
+                              ("WINNOW_E2E_LEDGER_APP", "2.6.0")]
+      waitFor receiveButton 60
+      Ledger.pair "Future Ledger"
+      see "Ledger, OS 1.0.0, Bitcoin app 2.6.0: no minimum OS version is listed for this model" (within := 10)
+      click (btn "Future Ledger")
       waitFor signerNameField 10
-      scrolled (.beginning "Stax, OS 1.8.0")
-      see "no affected version is published for this model"
+      scrolled (.beginning "Ledger, OS 1.0.0, Bitcoin app 2.6.0")
+      see "no minimum OS version is listed for this model"
       seeNo (Find.id ledgerMoveButton) (within := 1)
-      checkpoint "36-ledger-stax" "Signer detail shows 'Stax, OS 1.8.0' with 'no affected version'"
+      checkpoint "36-ledger-unlisted" "Signer detail shows 'Ledger, OS 1.0.0, Bitcoin app 2.6.0' with 'no minimum OS'"
 
     step "Restore pre-firmware backup, inspect unchecked cautions, and verify the six-step \"Don't panic\" guide" do
       let heightBefore ← h.height
@@ -236,7 +281,7 @@ def ledgerOnboardingSpendAndFirmware : Journey :=
       see "Don't panic"
       see "Your coins are not behind the Ledger's key alone."
       for stepPrefix in [
-        "1. Update the Ledger in Ledger's own app",
+        "1. Update both the Ledger OS and the Bitcoin app",
         "2. Send the account's whole balance to this wallet",
         "3. Check that nothing else is held under the Ledger's recovery phrase",
         "4. Pair it here again, from its home screen",

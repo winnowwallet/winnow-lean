@@ -54,17 +54,17 @@ On one wallet, a person builds a two-of-three Taproot multisig account with two 
 - `24-segwit-join` — Join an account validates 'Exchange' with policy '2 of 3'
 - `25-segwit-signed` — Awaiting signatures shows '2 of 2' ready to 'Finalize and broadcast'
 
-## 3. Ledger nearby setup, address verification, co-signed spend, and firmware floor
+## 3. Ledger nearby setup, address verification, co-signed spend, and firmware/app floors
 
-A person sets up a nearby Nano X (OS 2.6.0) from the home card, verifies the derived receive address on the Ledger, transfers funds from the wallet and co-signs a two-of-two spend, then confirms an outdated Nano X (2.5.0) is refused, an unlisted Stax pairs as unjudged, and a pre-firmware backup opens the six-step Don't panic move guide.
+A person sets up a nearby Nano X (OS 2.8.2, Bitcoin app 2.6.0) from the home card, verifies the derived receive address on the Ledger, transfers funds from the wallet and co-signs a two-of-two spend, then confirms an outdated Nano X OS (2.8.0) and an outdated Bitcoin app (2.5.1) are refused, an unlisted model pairs as unjudged on OS, and a pre-firmware backup opens the six-step Don't panic move guide.
 
 ### Steps
 
 - ✓ Set up nearby 'Ledger Nano X nearby.' to create '2 of 2' account and verify on Ledger
 - ✓ Fund wallet to '10,000,000 sats', transfer to Ledger, and confirm 'Moved to Ledger vault'
-- ✓ Co-sign with 'Sign with Ledger', broadcast, confirm, and inspect checked 'OS 2.6.0' firmware
-- ✓ Block outdated 'Nano X, OS 2.5.0: too old.' with 'older than OS 2.6.0' on 'Pair a Ledger'
-- ✓ Pair unlisted 'Stax' showing 'no affected version is published for this model'
+- ✓ Co-sign with 'Sign with Ledger', broadcast, confirm, and inspect checked 'OS 2.8.2' and 'Bitcoin app 2.6.0'
+- ✓ Block outdated 'Nano X, OS 2.8.0: too old.' and outdated 'Bitcoin Test app 2.5.1: too old.' on pairing and signing
+- ✓ Pair unlisted 'Future Ledger' showing 'no minimum OS version is listed for this model'
 - ✓ Restore pre-firmware backup, inspect unchecked cautions, and verify the six-step "Don't panic" guide
 
 ### Visual Checkpoints
@@ -74,8 +74,10 @@ A person sets up a nearby Nano X (OS 2.6.0) from the home card, verifies the der
 - `32-ledger-verified` — Account page shows 'Verify on Ledger' and 'The Ledger derived this same address.'
 - `33-ledger-signed` — Collect signatures shows '2 of 2' after signing with the Ledger
 - `34-ledger-confirmed` — Send receipt displays 'Payment confirmed'
-- `35-ledger-outdated` — Pair a Ledger displays 'Nano X, OS 2.5.0: too old.' and 'older than OS 2.6.0'
-- `36-ledger-stax` — Signer detail shows 'Stax, OS 1.8.0' with 'no affected version'
+- `35-ledger-outdated` — Pair a Ledger displays 'Nano X, OS 2.8.0: too old.' and '2.8.2'
+- `35b-ledger-app-outdated` — Pair a Ledger displays 'Bitcoin Test app 2.5.1: too old.' and '2.6.0'
+- `35c-ledger-sign-outdated` — Collect signatures displays 'Bitcoin Test app 2.5.1: too old.' and '2.6.0'
+- `36-ledger-unlisted` — Signer detail shows 'Ledger, OS 1.0.0, Bitcoin app 2.6.0' with 'no minimum OS'
 - `37-ledger-unchecked` — Account page shows 'Firmware never checked.' and "Don't panic: Move to a new Ledger key"
 - `38-ledger-move-guide` — Move guide lists step '6. Send the coins'
 

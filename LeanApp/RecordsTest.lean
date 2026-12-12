@@ -2335,15 +2335,19 @@ def testModeSeed : IO Unit := do
       matches .missingPinnedEntropy)
   check "test mode: entropy that is not hex pins nothing" (resolve [("WINNOW_E2E_ENTROPY", "abandon")] matches .missingPinnedEntropy)
   check "test mode: nothing set pins nothing" (resolve [] matches .missingPinnedEntropy)
-  check "test mode: WINNOW_E2E_LEDGER_OS and WINNOW_E2E_LEDGER_MODEL resolve cleanly"
+  check "test mode: WINNOW_E2E_LEDGER_OS, MODEL, APP and IN_APP resolve cleanly"
     (match resolve [("WINNOW_E2E_ENTROPY", "000102030405060708090a0b0c0d0e0f"),
-                    ("WINNOW_E2E_LEDGER_OS", "2.5.0"), ("WINNOW_E2E_LEDGER_MODEL", "stax")] with
-     | .active m => m.ledgerOS == some "2.5.0" && m.ledgerModel == some "stax"
+                    ("WINNOW_E2E_LEDGER_OS", "2.8.0"), ("WINNOW_E2E_LEDGER_MODEL", "stax"),
+                    ("WINNOW_E2E_LEDGER_APP", "2.5.1"), ("WINNOW_E2E_LEDGER_IN_APP", "1")] with
+     | .active m => m.ledgerOS == some "2.8.0" && m.ledgerModel == some "stax" &&
+                    m.ledgerApp == some "2.5.1" && m.ledgerInApp
      | _ => false)
   check "test mode: the launch reads one seed variable and includes Ledger firmware overrides"
     (WinnowApp.e2eVariables.filter (fun v => v == "WINNOW_E2E_ENTROPY" || v == "WINNOW_E2E_MNEMONIC") == ["WINNOW_E2E_ENTROPY"] &&
      WinnowApp.e2eVariables.contains "WINNOW_E2E_LEDGER_OS" &&
-     WinnowApp.e2eVariables.contains "WINNOW_E2E_LEDGER_MODEL")
+     WinnowApp.e2eVariables.contains "WINNOW_E2E_LEDGER_MODEL" &&
+     WinnowApp.e2eVariables.contains "WINNOW_E2E_LEDGER_APP" &&
+     WinnowApp.e2eVariables.contains "WINNOW_E2E_LEDGER_IN_APP")
 
 /-- A network's wallets on disk: the first in the network's own directory, the others in numbered slots,
 found by their `wallet.json` and by nothing else; which was open last is one small file that may be wrong. -/

@@ -1,23 +1,31 @@
 import Winnow.Ledger.Client
 
-/-! # The Ledger's firmware, read before its key is trusted
+/-! # The Ledger's firmware and Bitcoin app, checked before trusting or signing with its key
 
-Not from upstream. On 2026-12-10 a public report said Ledger devices running an OS older than 2.6.0 can
-expose the private key of a Taproot address "under certain conditions", and that Taproot funds were being
-taken. As of this writing Ledger has confirmed nothing, the mechanism is not public, and the report names
-no device model. Every account Winnow builds with a Ledger is Taproot (`tr(NUMS, sortedmulti_a(…))`), so
-the Ledger's key in such an account is the kind of key the report is about.
+Not from upstream. In December 2026 Ledger confirmed a signing randomness flaw affecting:
+
+* older versions of Ledger's Bitcoin app (below 2.6.0, which used `CX_RND_TRNG` instead of BIP-340
+  synthetic nonces `CX_RND_PROVIDED` for Taproot Schnorr signatures);
+* older Ledger OS releases whose underlying SDK randomness API carried the bias (fixed in Nano X 2.8.2,
+  Nano S Plus 1.7.2, Stax 1.11.2, Flex 1.7.2, and Nano Gen5 1.2.2).
+
+Every account Winnow builds with a Ledger is Taproot (`tr(NUMS, sortedmulti_a(…))`), so the Ledger's key
+in such an account is directly affected.
 
 What this module does about it, and no more:
 
-* reads the OS version and the model from the Ledger's home screen (the Bitcoin app cannot say what OS it
-  runs on, so the check happens before the app is opened);
+* reads the OS version and model from the Ledger's home screen (the Bitcoin app cannot say what OS it
+  runs on, so pairing checks the OS before the app is opened);
+* reads the Bitcoin app's name and version (`0xB0 0x01`) whenever the Bitcoin app is open — at pairing,
+  policy registration, and signing — and refuses any Bitcoin app older than `bitcoinAppFloor` (2.6.0) on
+  every model;
 * holds the lowest OS version this phone accepts per model, in one table (`floor?`);
-* gives a verdict the app shows and acts on (`verdict`).
+* gives verdicts the app shows and acts on (`verdict`, `bitcoinAppVerdict`).
 
-A model the report gives no version for is `unlisted`, not `current`: the phone says it could not judge.
-A key that signed on older firmware is not made safe by updating; `Winnow.SignerFirmware` records what a
-key's Ledger ran when the key was read, and the app treats a key with no record as unchecked. -/
+An unknown model with no published floor is `unlisted`, not `current`: the phone says it could not judge
+its OS, while still enforcing the Bitcoin app floor. A key that signed on older firmware or an older
+Bitcoin app is not made safe by updating; `Winnow.SignerFirmware` records what a key's Ledger ran when
+the key was read, and the app treats a key with no record as unchecked. -/
 
 namespace Winnow.Ledger
 open Keys
@@ -60,9 +68,9 @@ def text (v : Version) : String := s!"{v.major}.{v.minor}.{v.patch}"
 
 end Version
 
-/-- The models Ledger's target ids name. -/
+/-- The models Ledger's target ids name (`LedgerHQ/ledger-secure-sdk` `bolos_target.h`). -/
 inductive Model where
-  | nanoS | nanoX | nanoSPlus | stax | flex
+  | nanoS | nanoX | nanoSPlus | stax | flex | nanoGen5
   | other (targetID : UInt32)
   deriving Inhabited, BEq, Repr
 
@@ -73,20 +81,31 @@ def Model.ofTargetID (id : UInt32) : Model :=
   | 0x3310_0004 => .nanoSPlus
   | 0x3320_0004 => .stax
   | 0x3330_0004 => .flex
+  | 0x3340_0004 => .nanoGen5
   | unknown => .other unknown
 
 def Model.name : Model → String
   | .nanoS => "Nano S" | .nanoX => "Nano X" | .nanoSPlus => "Nano S Plus" | .stax => "Stax" | .flex => "Flex"
-  | .other _ => "Ledger"
+  | .nanoGen5 => "Nano Gen5" | .other _ => "Ledger"
 
-/-- The oldest OS this phone accepts on a model, where a version is known for it.
-
-The one entry is the report's: "below OS 2.6.0", and the Nano X is the model whose OS is numbered 2.x.
-The report names no model and Ledger has published nothing, so every other model has no entry and is
-judged `unlisted`. When Ledger publishes the affected versions, this table is the one place to change. -/
+/-- The oldest OS this phone accepts on a model, from Ledger's December 2026 SDK randomness-API advisory.
+Nano S (no BLE, end-of-life without Bitcoin app 2.6.0) and unknown future target IDs stay `unlisted` here
+while the Bitcoin app floor (`bitcoinAppFloor`) still applies to every model. -/
 def floor? : Model → Option Version
-  | .nanoX => some { major := 2, minor := 6, patch := 0 }
+  | .nanoX => some { major := 2, minor := 8, patch := 2 }
+  | .nanoSPlus => some { major := 1, minor := 7, patch := 2 }
+  | .stax => some { major := 1, minor := 11, patch := 2 }
+  | .flex => some { major := 1, minor := 7, patch := 2 }
+  | .nanoGen5 => some { major := 1, minor := 2, patch := 2 }
   | _ => none
+
+/-- The oldest Ledger Bitcoin app this phone accepts on any model: version 2.6.0 switched Taproot Schnorr
+signing from `CX_RND_TRNG` to BIP-340 synthetic nonces (`CX_RND_PROVIDED`). -/
+def bitcoinAppFloor : Version := { major := 2, minor := 6, patch := 0 }
+
+/-- Ledger Bitcoin app names (`LedgerHQ/app-bitcoin` `Makefile` `APPNAME`). -/
+def isBitcoinAppName (name : String) : Bool :=
+  name == "Bitcoin" || name == "Bitcoin Test" || name == "Bitcoin Recovery"
 
 end Firmware
 
@@ -97,11 +116,17 @@ structure DeviceFirmware where
   os : String
   deriving Inhabited, BEq, Repr
 
+/-- What the Ledger's Bitcoin app said about itself via `0xB0 0x01`. -/
+structure BitcoinApp where
+  name : String
+  version : String
+  deriving Inhabited, BEq, Repr
+
 namespace Firmware
 
-/-- What the phone makes of a Ledger's firmware. -/
+/-- What the phone makes of a Ledger's firmware or Bitcoin app version. -/
 inductive Verdict where
-  /-- At or above the floor for its model. -/
+  /-- At or above the floor for its model (or for the Bitcoin app). -/
   | current
   /-- Below the floor: the version it must reach. -/
   | outdated (floor : Version)
@@ -121,25 +146,50 @@ def verdictOf (targetID : UInt32) (os : String) : Verdict :=
 
 def verdict (f : DeviceFirmware) : Verdict := verdictOf f.targetID f.os
 
-/-- A new key may be read from this Ledger: everything but firmware known to be too old. An `unlisted`
-model is let through, said as such; refusing it would refuse every Stax and Flex on a report that does
-not name them. -/
+def bitcoinAppVerdict (version : String) : Verdict :=
+  match Version.parse? version with
+  | none => .unreadable
+  | some v => if v.older bitcoinAppFloor then .outdated bitcoinAppFloor else .current
+
+/-- A new key may be read from this Ledger's OS: everything except firmware known to be too old. An
+`unlisted` future model is let through on OS (and said as such) while still checked by `allowsBitcoinApp`. -/
 def Verdict.allowsPairing : Verdict → Bool
   | .outdated _ => false
   | _ => true
 
-/-- "Nano X, OS 2.6.1". -/
+/-- Whether a Bitcoin app version may pair, register a policy, or sign Taproot spends: only `current`
+(>= 2.6.0). Unreadable or outdated versions fail closed. -/
+def Verdict.allowsBitcoinApp : Verdict → Bool
+  | .current => true
+  | _ => false
+
+/-- "Nano X, OS 2.8.2". -/
 def describe (f : DeviceFirmware) : String := s!"{(Model.ofTargetID f.targetID).name}, OS {f.os}"
 
-/-- The verdict in a sentence, for the pairing screen and the signer's detail. -/
+/-- "Nano X, OS 2.8.2, Bitcoin app 2.6.0", or "Nano X, OS 2.8.0" when no Bitcoin app version was recorded. -/
+def describeWithApp (f : DeviceFirmware) (bitcoinApp : Option String) : String :=
+  match bitcoinApp with
+  | some app => s!"{describe f}, Bitcoin app {app}"
+  | none => describe f
+
+/-- The OS verdict in a sentence, for the pairing screen and the signer's detail. -/
 def Verdict.sentence (v : Verdict) (f : DeviceFirmware) : String :=
   match v with
   | .current => s!"{describe f}: checked."
   | .outdated floor =>
-    s!"{describe f}: too old. A report says a Ledger older than OS {floor.text} can expose Taproot keys. Update it in Ledger's own app, then check again."
+    s!"{describe f}: too old. Ledger OS older than {floor.text} has a signing randomness flaw. Update it in Ledger's own app, then check again."
   | .unlisted =>
-    s!"{describe f}: no affected version is published for this model, so Winnow could not judge it. Keep it on Ledger's latest."
+    s!"{describe f}: no minimum OS version is listed for this model, so Winnow could not judge its OS. Keep it on Ledger's latest."
   | .unreadable => s!"{describe f}: Winnow could not read that version."
+
+/-- The Bitcoin app verdict in a sentence, for pairing, policy registration, and signing refusals. -/
+def Verdict.bitcoinAppSentence (v : Verdict) (app : BitcoinApp) : String :=
+  match v with
+  | .current => s!"{app.name} app {app.version}: checked."
+  | .outdated floor =>
+    s!"{app.name} app {app.version}: too old. Ledger's Bitcoin app older than {floor.text} can leak Taproot keys when signing. Update the Bitcoin app in Ledger's own app, then try again."
+  | .unlisted | .unreadable =>
+    s!"{app.name} app {app.version}: Winnow could not read that version. Update the Bitcoin app to {bitcoinAppFloor.text} or later in Ledger's own app, then try again."
 
 end Firmware
 
@@ -203,6 +253,13 @@ def readFirmware : Program FirmwareReading := do
   unless firmware.os == version do
     throw (LedgerError.mismatch "the Ledger gave two different firmware versions")
   return .home firmware
+
+/-- Reads the open Bitcoin app's name and version (`0xB0 0x01`). Throws `appNotOpen` when the Ledger is
+on its home screen (`BOLOS`) or another app is open. -/
+def readBitcoinApp : Program BitcoinApp := do
+  let (name, version) ← appAndVersion
+  unless Firmware.isBitcoinAppName name do throw .appNotOpen
+  return { name, version }
 
 end Client
 end Winnow.Ledger

@@ -52,7 +52,7 @@ account" builds one from this phone, other Winnows' keys and a Ledger, for
 example a 2-of-3 of two phones and a Ledger, with an optional recovery path: a
 coin that has not moved for a chosen number of blocks can then be spent by
 fewer of the same signers, or by a separate recovery key. A Ledger (Bitcoin
-app 2.1.2 or later; 2.2.1 for a recovery path) can be a signer: Winnow pairs with it
+app 2.6.0 or later) can be a signer: Winnow pairs with it
 over Bluetooth, registers the account on it, and asks it to sign after it shows
 the payment on its own screen ([Ledger signer](Lean/Winnow/Ledger)).
 Before it reads a Ledger's key, Winnow reads the Ledger's firmware version from its home

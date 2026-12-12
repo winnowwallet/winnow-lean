@@ -307,7 +307,7 @@ def answer {α} (replies : List ByteArray) (p : Program α) : Except LedgerError
     | [] => throw (LedgerError.transport "no more replies")).run replies).map (·.1)
 
 def firmwareTests : IO Unit := do
-  say "firmware: versions, floors, the home screen"
+  say "firmware: versions, floors, the home screen, Bitcoin app"
   let v (t : String) := Firmware.Version.parse? t
   check "versions parse" (v "2.6.0" == some { major := 2, minor := 6, patch := 0 } && v "2.6" == some { major := 2, minor := 6, patch := 0 }
     && v "2.6.0-rc1" == some { major := 2, minor := 6, patch := 0, pre := true })
@@ -316,29 +316,58 @@ def firmwareTests : IO Unit := do
   check "older" (older "2.5.9" "2.6.0" && older "1.9.9" "2.0.0" && older "2.6.0" "2.6.1" && older "2.6.0-rc1" "2.6.0"
     && !older "2.6.0" "2.6.0" && !older "2.10.0" "2.6.0" && !older "3.0.0" "2.6.0" && !older "2.6.0" "2.6.0-rc1")
   let nanoX : UInt32 := 0x3300_0004
-  check "models" ([0x3110_0004, 0x3300_0004, 0x3310_0004, 0x3320_0004, 0x3330_0004, 0x1234_5678].map (fun t => (Firmware.Model.ofTargetID t).name)
-    == ["Nano S", "Nano X", "Nano S Plus", "Stax", "Flex", "Ledger"])
-  check "a Nano X below 2.6.0 is outdated" (["2.5.1", "2.0.0", "1.3.0", "2.6.0-rc1"].all fun os =>
-    Firmware.verdictOf nanoX os == .outdated { major := 2, minor := 6, patch := 0 })
-  check "a Nano X at 2.6.0 or later is current" (["2.6.0", "2.6.1", "2.10.0", "3.0.0"].all fun os => Firmware.verdictOf nanoX os == .current)
-  check "a model with no published version is unlisted, never current" ([0x3310_0004, 0x3320_0004, 0x3330_0004, 0x3110_0004, 0x1234_5678].all fun t =>
+  let nanoSPlus : UInt32 := 0x3310_0004
+  let stax : UInt32 := 0x3320_0004
+  let flex : UInt32 := 0x3330_0004
+  let nanoGen5 : UInt32 := 0x3340_0004
+  check "models" ([0x3110_0004, nanoX, nanoSPlus, stax, flex, nanoGen5, 0x1234_5678].map (fun t => (Firmware.Model.ofTargetID t).name)
+    == ["Nano S", "Nano X", "Nano S Plus", "Stax", "Flex", "Nano Gen5", "Ledger"])
+  check "a Nano X below 2.8.2 is outdated" (["2.8.1", "2.8.0", "2.6.0", "2.5.1", "2.8.2-rc1"].all fun os =>
+    Firmware.verdictOf nanoX os == .outdated { major := 2, minor := 8, patch := 2 })
+  check "a Nano X at 2.8.2 or later is current" (["2.8.2", "2.8.3", "2.10.0", "3.0.0"].all fun os => Firmware.verdictOf nanoX os == .current)
+  check "every listed model enforces its December 2026 OS floor"
+    (Firmware.verdictOf nanoSPlus "1.7.1" == .outdated { major := 1, minor := 7, patch := 2 }
+      && Firmware.verdictOf nanoSPlus "1.7.2" == .current
+      && Firmware.verdictOf stax "1.11.1" == .outdated { major := 1, minor := 11, patch := 2 }
+      && Firmware.verdictOf stax "1.11.2" == .current
+      && Firmware.verdictOf flex "1.7.1" == .outdated { major := 1, minor := 7, patch := 2 }
+      && Firmware.verdictOf flex "1.7.2" == .current
+      && Firmware.verdictOf nanoGen5 "1.2.1" == .outdated { major := 1, minor := 2, patch := 2 }
+      && Firmware.verdictOf nanoGen5 "1.2.2" == .current)
+  check "an unlisted model (Nano S or unknown target) is unlisted, never current" ([0x3110_0004, 0x1234_5678].all fun t =>
     Firmware.verdictOf t "1.4.0" == .unlisted && Firmware.verdictOf t "9.9.9" == .unlisted)
-  check "text that is not a version is unreadable, on any model" (Firmware.verdictOf nanoX "latest" == .unreadable && Firmware.verdictOf 0x3320_0004 "" == .unreadable)
-  check "only outdated firmware refuses a new key" (Firmware.Verdict.allowsPairing .current && Firmware.Verdict.allowsPairing .unlisted
-    && Firmware.Verdict.allowsPairing .unreadable && !Firmware.Verdict.allowsPairing (.outdated { major := 2, minor := 6, patch := 0 }))
-  check "the outdated sentence names both versions"
-    (((Firmware.verdict { targetID := nanoX, os := "2.5.1" }).sentence { targetID := nanoX, os := "2.5.1" }) ==
-      "Nano X, OS 2.5.1: too old. A report says a Ledger older than OS 2.6.0 can expose Taproot keys. Update it in Ledger's own app, then check again.")
+  check "text that is not a version is unreadable, on any model" (Firmware.verdictOf nanoX "latest" == .unreadable && Firmware.verdictOf stax "" == .unreadable)
+  check "only outdated OS firmware refuses pairing" (Firmware.Verdict.allowsPairing .current && Firmware.Verdict.allowsPairing .unlisted
+    && Firmware.Verdict.allowsPairing .unreadable && !Firmware.Verdict.allowsPairing (.outdated { major := 2, minor := 8, patch := 2 }))
+  check "the outdated OS sentence names both versions"
+    (((Firmware.verdict { targetID := nanoX, os := "2.8.0" }).sentence { targetID := nanoX, os := "2.8.0" }) ==
+      "Nano X, OS 2.8.0: too old. Ledger OS older than 2.8.2 has a signing randomness flaw. Update it in Ledger's own app, then check again.")
+  -- Bitcoin app floor (>= 2.6.0 on every model)
+  check "Bitcoin app below 2.6.0 is outdated" (["2.5.1", "2.4.0", "2.1.2", "2.6.0-rc1"].all fun ver =>
+    Firmware.bitcoinAppVerdict ver == .outdated { major := 2, minor := 6, patch := 0 }
+      && !(Firmware.bitcoinAppVerdict ver).allowsBitcoinApp)
+  check "Bitcoin app 2.6.0 or later is current" (["2.6.0", "2.6.1", "2.10.0", "3.0.0"].all fun ver =>
+    Firmware.bitcoinAppVerdict ver == .current && (Firmware.bitcoinAppVerdict ver).allowsBitcoinApp)
+  check "unreadable Bitcoin app version fails closed"
+    (Firmware.bitcoinAppVerdict "dev" == .unreadable && !(Firmware.bitcoinAppVerdict "dev").allowsBitcoinApp)
+  check "Bitcoin app names" (Firmware.isBitcoinAppName "Bitcoin" && Firmware.isBitcoinAppName "Bitcoin Test"
+    && Firmware.isBitcoinAppName "Bitcoin Recovery" && !Firmware.isBitcoinAppName "BOLOS" && !Firmware.isBitcoinAppName "Ethereum")
+  check "the outdated Bitcoin app sentence names both versions"
+    ((Firmware.bitcoinAppVerdict "2.5.1").bitcoinAppSentence { name := "Bitcoin", version := "2.5.1" } ==
+      "Bitcoin app 2.5.1: too old. Ledger's Bitcoin app older than 2.6.0 can leak Taproot keys when signing. Update the Bitcoin app in Ledger's own app, then try again.")
   check "APDU bytes: the OS's commands take P2 0" (Client.appAndVersionAPDU.serialized.toOption.map hex == some "b001000000"
     && Client.osVersionAPDU.serialized.toOption.map hex == some "e001000000")
-  -- the home screen
+  -- the home screen and Bitcoin app
   let device := (Simulator.new testMasters[1]!).atHome (opens := false)
   let read (s : Simulator) := (runSim Client.readFirmware s).toOption.map (·.1)
-  check "home screen: the firmware" (read device == some (.home { targetID := nanoX, os := "2.6.0" }))
-  check "home screen: an older OS is read as it is" (read (device.withFirmware { targetID := nanoX, os := "2.5.1" })
-    == some (.home { targetID := nanoX, os := "2.5.1" }))
-  check "in the Bitcoin app: its name and version, and no firmware" (read device.openBitcoin == some (.inApp "Bitcoin Test" "2.4.0"))
-  check "in the Bitcoin app on mainnet" (read (Simulator.new testMasters[1]! .mainnet) == some (.inApp "Bitcoin" "2.4.0"))
+  check "home screen: the firmware" (read device == some (.home { targetID := nanoX, os := "2.8.2" }))
+  check "home screen: an older OS is read as it is" (read (device.withFirmware { targetID := nanoX, os := "2.8.0" })
+    == some (.home { targetID := nanoX, os := "2.8.0" }))
+  check "in the Bitcoin app: its name and version, and no firmware" (read device.openBitcoin == some (.inApp "Bitcoin Test" "2.6.0"))
+  check "in the Bitcoin app on mainnet" (read (Simulator.new testMasters[1]! .mainnet) == some (.inApp "Bitcoin" "2.6.0"))
+  check "readBitcoinApp reads the open Bitcoin app and refuses the home screen"
+    ((runSim Client.readBitcoinApp device.openBitcoin).toOption.map (·.1) == some { name := "Bitcoin Test", version := "2.6.0" }
+      && errName ((runSim Client.readBitcoinApp device).map (·.1)) == "appNotOpen")
   check "the home screen refuses the Bitcoin app's commands" (errName ((runSim Client.masterFingerprint device).map (·.1)) == "appNotOpen")
   check "the Bitcoin app refuses the firmware command" (errName ((runSim Client.osVersion device.openBitcoin).map (·.1)) == "appNotOpen")
   check "a person asked to opens the Bitcoin app" (match runSim Client.masterFingerprint (Simulator.new testMasters[1]!).atHome with
@@ -349,18 +378,25 @@ def firmwareTests : IO Unit := do
   let lv (t : String) := bytes [t.length] ++ t.toUTF8
   let bolos (os : String) := bytes [1] ++ lv "BOLOS" ++ lv os ++ bytes [1, 0] ++ ok
   let version (os : String) := bytes [0x33, 0, 0, 4] ++ lv os ++ bytes [4, 0, 0, 0, 0] ++ lv "2.30" ++ ok
-  check "two answers that agree" ((answer [bolos "2.6.1", version "2.6.1"] Client.readFirmware).toOption == some (.home { targetID := nanoX, os := "2.6.1" }))
-  check "two answers that disagree are a mismatch" (errName (answer [bolos "2.6.1", version "2.5.1"] Client.readFirmware) == "mismatch")
-  check "an unknown format" (errName (answer [bytes [2] ++ lv "BOLOS" ++ lv "2.6.0" ++ ok] Client.appAndVersion) == "protocolViolation")
+  check "two answers that agree" ((answer [bolos "2.8.2", version "2.8.2"] Client.readFirmware).toOption == some (.home { targetID := nanoX, os := "2.8.2" }))
+  check "two answers that disagree are a mismatch" (errName (answer [bolos "2.8.2", version "2.8.0"] Client.readFirmware) == "mismatch")
+  check "readBitcoinApp refuses a non-Bitcoin app" (errName (answer [bytes [1] ++ lv "Ethereum" ++ lv "1.12.0" ++ ok] Client.readBitcoinApp) == "appNotOpen")
+  check "an unknown format" (errName (answer [bytes [2] ++ lv "BOLOS" ++ lv "2.8.2" ++ ok] Client.appAndVersion) == "protocolViolation")
   check "a truncated answer" (errName (answer [bytes [1, 5, 0x42] ++ ok] Client.appAndVersion) == "protocolViolation"
     && errName (answer [bytes [0x33, 0, 0] ++ ok] Client.osVersion) == "protocolViolation")
   check "a version that is not ASCII" (errName (answer [bytes [1] ++ lv "BOLOS" ++ bytes [2, 0xC3, 0xA9] ++ ok] Client.appAndVersion) == "protocolViolation")
   check "a locked Ledger" (errName (answer [bytes [0x55, 0x15]] Client.readFirmware) == "deviceLocked")
   -- the record
-  let f : SignerFirmware := { targetID := nanoX, os := "2.6.0", checkedAt := 1000 }
-  check "firmware JSON round trip" ((SignerFirmware.ofJV f.toJV).toOption == some f
-    && (SignerFirmware.ofJV { f with keyPredates := true }.toJV).toOption == some { f with keyPredates := true })
-  check "an overlong version is refused" ((SignerFirmware.ofJV { f with os := String.ofList (List.replicate 33 '1') }.toJV).toOption.isNone)
+  let f : SignerFirmware := { targetID := nanoX, os := "2.8.2", bitcoinApp := some "2.6.0", checkedAt := 1000 }
+  let fLegacy : SignerFirmware := { targetID := nanoX, os := "2.8.0", checkedAt := 1000 }
+  check "firmware JSON round trip (with and without bitcoinApp)"
+    ((SignerFirmware.ofJV f.toJV).toOption == some f
+      && (SignerFirmware.ofJV fLegacy.toJV).toOption == some fLegacy
+      && !((SwiftJSON.write fLegacy.toJV).splitOn "bitcoinApp").length > 1
+      && (SignerFirmware.ofJV { f with keyPredates := true }.toJV).toOption == some { f with keyPredates := true })
+  check "an overlong version is refused"
+    ((SignerFirmware.ofJV { f with os := String.ofList (List.replicate 33 '1') }.toJV).toOption.isNone
+      && (SignerFirmware.ofJV { f with bitcoinApp := some (String.ofList (List.replicate 33 '1')) }.toJV).toOption.isNone)
   let key := "[08914939/87'/1'/0']tpubDCtest/<0;1>/*"
   let record : SignerRecord := { id := "a", kind := .ledger, name := "Nano X", keys := #[key], masterFingerprint := some 0x08914939, addedAt := 5 }
   check "a signer without a firmware record writes none" (!((SwiftJSON.write record.toJV).splitOn "firmware").length > 1

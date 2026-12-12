@@ -692,18 +692,26 @@ def signerFingerprint (key : String) (network : Tx.BitcoinNetwork) : String :=
 def signerKeysText (r : SignerRecord) (network : Tx.BitcoinNetwork) : String :=
   " · ".intercalate (r.keys.toList.map (signerFingerprint · network))
 
-/-- How a Ledger's key stands, from the firmware on its record judged by today's table (a floor raised
-since the key was read makes the record outdated). -/
+/-- How a Ledger's key stands, from the firmware and Bitcoin app on its record judged by today's floors
+(a floor raised since the key was read makes the record outdated). -/
 def ledgerStanding (firmware : Option SignerFirmware) : LedgerStanding :=
   match firmware with
   | none => .unchecked
   | some f =>
     match Ledger.Firmware.verdictOf f.targetID f.os with
     | .outdated floor => .outdated floor.text
-    | .unlisted | .unreadable => .unjudged
-    | .current => if f.keyPredates then .predates else .checked
+    | osVerdict =>
+      let appOutdated := match f.bitcoinApp with
+        | some app => !(Ledger.Firmware.bitcoinAppVerdict app).allowsBitcoinApp
+        | none => false
+      if appOutdated then .appOutdated Ledger.Firmware.bitcoinAppFloor.text
+      else match osVerdict with
+        | .unlisted | .unreadable => .unjudged
+        | .current => if f.keyPredates then .predates else .checked
+        | .outdated floor => .outdated floor.text
 
-def firmwareText (f : SignerFirmware) : String := Ledger.Firmware.describe { targetID := f.targetID, os := f.os }
+def firmwareText (f : SignerFirmware) : String :=
+  Ledger.Firmware.describeWithApp { targetID := f.targetID, os := f.os } f.bitcoinApp
 
 def signerInfo (r : SignerRecord) (network : Tx.BitcoinNetwork) (elsewhere : Array UInt32 := #[]) : SignerInfo :=
   { id := r.id, isLedger := r.isLedger, name := r.name, keys := r.keys.toList, keysText := signerKeysText r network,
@@ -726,42 +734,68 @@ def firmwareFirstText : String :=
 
 /-- The firmware passed; the key needs the Bitcoin app. -/
 def firmwareCheckedOpenAppText (f : Ledger.DeviceFirmware) : String :=
-  s!"{(Ledger.Firmware.verdict f).sentence f} Now open the Bitcoin app on the Ledger (Bitcoin Test on signet) and tap Pair again."
+  s!"{(Ledger.Firmware.verdict f).sentence f} Now open the Bitcoin app (version {Ledger.Firmware.bitcoinAppFloor.text} or later; Bitcoin Test on signet) on the Ledger and tap Pair again."
+
+/-- Checks an already-read Bitcoin app version against `Firmware.bitcoinAppFloor` (2.6.0). -/
+private def checkBitcoinApp (env : Env) (app : Ledger.BitcoinApp) : IO Ledger.BitcoinApp := do
+  let verdict := Ledger.Firmware.bitcoinAppVerdict app.version
+  env.journal "ledger.bitcoinAppRead"
+    [("app", app.name), ("version", app.version), ("accepted", toString verdict.allowsBitcoinApp)]
+  unless verdict.allowsBitcoinApp do failText (verdict.bitcoinAppSentence app)
+  return app
+
+/-- Reads and checks the Ledger's open Bitcoin app (`0xB0 0x01`) before registering a policy or signing
+a PSBT, refusing any Bitcoin app older than `Firmware.bitcoinAppFloor` (2.6.0) on every model. -/
+private def requireBitcoinApp (env : Env) (session : LedgerSession) : IO Ledger.BitcoinApp := do
+  let app ← runOn session Ledger.Client.readBitcoinApp
+  checkBitcoinApp env app
 
 /-- `pairLedger(name:)`: reads the Ledger's signer key over Bluetooth and files it under `name` among this
 phone's signers, for the account builder and the Join screen's member share. Nothing is registered on
 the Ledger until an account uses it. Pairing the same Ledger again renames it.
 
-Not from upstream: the firmware is read first, from the Ledger's home screen (`Winnow.Ledger.Firmware`),
-and a Ledger known to be too old gives no key. On a real Ledger this is two taps: the home screen answers
-the first, the Bitcoin app the second. -/
+Not from upstream: the OS firmware is read first from the Ledger's home screen (`Winnow.Ledger.Firmware`),
+then the open Bitcoin app version (`>= 2.6.0`) is checked before filing the key. A Ledger whose OS or
+Bitcoin app is too old gives no key. On a real Ledger this is two taps: the home screen answers the
+first, the Bitcoin app the second. -/
 def pairLedger (env : Env) (a : MultisigApp) (name : String) : IO SignerRecord := do
   unless (DisplayName.normalized name).isSome do
     failText (SignerStorageError.invalidState "a signer needs a short, single-line name").description
   let network ← currentNetwork env
   let now ← referenceDateNow
-  let (firmware, expression, fingerprint) ← a.withSession fun session => do
+  let (firmware, bitcoinApp, expression, fingerprint) ← a.withSession fun session => do
     -- the firmware first: from the home screen now, or as the home screen gave it a little while ago
-    let firmware ← match ← runOn session Ledger.Client.readFirmware with
+    let (firmware, appFromRead) ← match ← runOn session Ledger.Client.readFirmware with
       | .home f =>
         let verdict := Ledger.Firmware.verdict f
         env.journal "ledger.firmwareRead" [("firmware", Ledger.Firmware.describe f), ("accepted", toString verdict.allowsPairing)]
         unless verdict.allowsPairing do failText (verdict.sentence f)
         a.firmwareChecked.set (some (f, now))
-        pure f
-      | .inApp .. =>
+        pure (f, none)
+      | .inApp appName appVersion =>
         match ← a.firmwareChecked.get with
         | some (f, checkedAt) =>
-          if checkedAt ≤ now && now - checkedAt ≤ firmwareCheckSeconds then pure f else failText firmwareFirstText
+          if checkedAt ≤ now && now - checkedAt ≤ firmwareCheckSeconds then
+            unless Ledger.Firmware.isBitcoinAppName appName do failText (firmwareCheckedOpenAppText f)
+            let app ← checkBitcoinApp env { name := appName, version := appVersion }
+            pure (f, some app)
+          else failText firmwareFirstText
         | none => failText firmwareFirstText
     -- then the key, which only the Bitcoin app gives
-    match ← (Ledger.Program.runIO session.exchange (Ledger.Multisig.signerExpression network)).run with
-    | .ok (expression, fingerprint) => pure (firmware, expression, fingerprint)
-    | .error .appNotOpen => failText (firmwareCheckedOpenAppText firmware)
-    | .error e => failText e.description
+    let (expression, fingerprint) ← match ← (Ledger.Program.runIO session.exchange (Ledger.Multisig.signerExpression network)).run with
+      | .ok r => pure r
+      | .error .appNotOpen => failText (firmwareCheckedOpenAppText firmware)
+      | .error e => failText e.description
+    -- when the home screen answered first and the simulator opened the Bitcoin app automatically,
+    -- check the Bitcoin app version now before filing the key
+    let app ← match appFromRead with
+      | some app => pure app
+      | none => requireBitcoinApp env session
+    pure (firmware, app, expression, fingerprint)
   let id ← uuidString
   a.ledgerAnswered fingerprint
-  let read : SignerFirmware := { targetID := firmware.targetID, os := firmware.os, checkedAt := now }
+  let read : SignerFirmware :=
+    { targetID := firmware.targetID, os := firmware.os, bitcoinApp := some bitcoinApp.version, checkedAt := now }
   let record ← a.withSigners fun s =>
     s.addLedger a.signers.keys a.signers.writeData name expression fingerprint id now (some read)
   env.journal "signer.ledgerPaired" [("id", record.id), ("fingerprint", Wallet.hex8 fingerprint)]
@@ -847,6 +881,7 @@ def registerLedger (env : Env) (a : MultisigApp) (id : String) : IO MultisigAcco
   unless Ledger.WalletPolicy.isValidName r.name do failText invalidNameText
   let account ← taprootAccount (← accountOf r (← currentNetwork env)) noLedgerForAccountText
   let registration ← a.withSession fun session => do
+    discard <| requireBitcoinApp env session
     let fingerprint ← runOn session Ledger.Client.masterFingerprint
     runOn session (Ledger.Multisig.register account r.name fingerprint)
   a.ledgerAnswered registration.masterFingerprint
@@ -899,6 +934,7 @@ def signMultisigSpendWithLedger (env : Env) (a : MultisigApp) (id text : String)
   let psbt ← parsePSBT text
   discard <| reviewSpend env r account psbt
   let signed ← a.withSession fun session => do
+    discard <| requireBitcoinApp env session
     match ← runOn session (Ledger.Multisig.sign psbt taproot registration) with
     | .ok (signed, _) => pure signed
     | .error e => failText (signErrorText e)
