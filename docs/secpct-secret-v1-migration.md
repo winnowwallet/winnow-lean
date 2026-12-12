@@ -68,7 +68,7 @@ Verified x86-64 ELF disassembly (`-O3 -DNDEBUG -mno-implicit-float -fno-vectoriz
 | `lp_winnow_SecpCt_Fe_sameVar` *(public-only negative control)* | 21 | 3 (`jne`) | 0 | 0 | 0 |
 | `lp_winnow_SecpCt_Sc_sameVar` *(public-only negative control)* | 21 | 3 (`jne`) | 0 | 0 | 0 |
 
-Both `Fe.ctEq` and `Sc.ctEq` lower to an identical 15-instruction straight-line scalar sequence (`movq`, `xorq`, `orq`, `xorl`, `sete %al`, `retq`).
+Both `Fe.ctEq` and `Sc.ctEq` lower to an identical 17-instruction straight-line scalar function (2-instruction frame prologue, 13-instruction `movq`/`xorq`/`orq`/`xorl`/`sete %al` body, 2-instruction `popq`/`retq` epilogue, plus 1 trailing alignment `nopw` for 18 disassembly lines total).
 
 ---
 
