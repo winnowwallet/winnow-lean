@@ -48,8 +48,12 @@ structure Mode where
   ledgerEntropy : Option (Option ByteArray) := none
   /-- Optional `WINNOW_E2E_LEDGER_OS` firmware version override for the simulated Ledger. -/
   ledgerOS : Option String := none
-  /-- Optional `WINNOW_E2E_LEDGER_MODEL` (`nanoS`, `nanoX`, `nanoSPlus`, `stax`, `flex`) for the simulated Ledger. -/
+  /-- Optional `WINNOW_E2E_LEDGER_MODEL` (`nanoS`, `nanoX`, `nanoSPlus`, `stax`, `flex`, `nanoGen5`, `other`) for the simulated Ledger. -/
   ledgerModel : Option String := none
+  /-- Optional `WINNOW_E2E_LEDGER_APP` Bitcoin app version override for the simulated Ledger. -/
+  ledgerApp : Option String := none
+  /-- Optional `WINNOW_E2E_LEDGER_IN_APP=1` to start the simulated Ledger with the Bitcoin app open. -/
+  ledgerInApp : Bool := false
   /-- `WINNOW_E2E_CLOUD`: a directory standing in for the person's iCloud. -/
   cloudDirectory : Option String := none
 
@@ -86,6 +90,8 @@ def resolve (env : String → Option String) : Resolution :=
           (Wire.dataOfHex? h).filter fun e => 16 ≤ e.size && e.size ≤ 32 && e.size % 4 == 0
         ledgerOS := env "WINNOW_E2E_LEDGER_OS"
         ledgerModel := env "WINNOW_E2E_LEDGER_MODEL"
+        ledgerApp := env "WINNOW_E2E_LEDGER_APP"
+        ledgerInApp := env "WINNOW_E2E_LEDGER_IN_APP" == some "1"
         cloudDirectory := (env "WINNOW_E2E_CLOUD").filter (·.startsWith "/") }
 
 namespace Mode

@@ -59,9 +59,9 @@ structure Simulator where
   stand-in for "now open the Bitcoin app"). Off, the home screen refuses the command as a device does. -/
   opensAppWhenAsked : Bool := true
   /-- What the home screen says of the device: a Nano X on the first OS the firmware check accepts. -/
-  firmware : DeviceFirmware := { targetID := 0x3300_0004, os := "2.6.0" }
+  firmware : DeviceFirmware := { targetID := 0x3300_0004, os := "2.8.2" }
   /-- The Bitcoin app's version, as the app itself reports it. -/
-  appVersion : String := "2.4.0"
+  appVersion : String := "2.6.0"
   deriving Inhabited
 
 namespace Simulator
@@ -77,6 +77,8 @@ def atHome (s : Simulator) (opens : Bool := true) : Simulator := { s with screen
 def openBitcoin (s : Simulator) : Simulator := { s with screen := .bitcoin }
 
 def withFirmware (s : Simulator) (firmware : DeviceFirmware) : Simulator := { s with firmware }
+
+def withAppVersion (s : Simulator) (appVersion : String) : Simulator := { s with appVersion }
 
 /-- The Bitcoin app's name: "Bitcoin" on mainnet, "Bitcoin Test" elsewhere. -/
 def appName (s : Simulator) : String := if s.network == .mainnet then "Bitcoin" else "Bitcoin Test"

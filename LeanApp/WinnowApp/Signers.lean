@@ -148,7 +148,7 @@ def signerDetailSections (m : Model) (id : String) : List H :=
     , .section "Keys" "" (s.keys.map fun k => literalRow m s!"signer.key.{k}" k s!"signerKeyCopy-{String.ofList (k.toList.drop (k.length - 8))}")
     ] ++
     (if s.isLedger then
-      [.section "Firmware" "Winnow reads the firmware from the Ledger's home screen when it pairs. It cannot read it while the Bitcoin app is open, and it cannot know what the Ledger ran before."
+      [.section "Firmware" "Winnow reads the OS version from the Ledger's home screen when it pairs, checks that the Bitcoin app is 2.6.0 or later when pairing, registering and signing, and cannot know what the Ledger ran before."
         ([.identified (Ids.signerFirmware s.id)
             (if s.standing.needsAttention then warningRow (s.standing.caption s.firmware) else caption (s.standing.caption s.firmware))] ++
          (if s.standing.needsAttention then
@@ -163,7 +163,7 @@ def signerDetailSections (m : Model) (id : String) : List H :=
 step. The account's coins need the Ledger's old key to move, so they leave the account before the Ledger
 gets a new recovery phrase. Each step is a screen the app already has. -/
 def ledgerMoveSteps : List String :=
-  [ "1. Update the Ledger in Ledger's own app, from ledger.com. Ledger does not email asking you to update, and nothing genuine asks for your 24 words."
+  [ "1. Update both the Ledger OS and the Bitcoin app (to 2.6.0 or later) in Ledger's own app, from ledger.com. Ledger does not email asking you to update, and nothing genuine asks for your 24 words."
   , "2. Send the account's whole balance to this wallet: open the account, Send, with this wallet's receive address. This phone and the updated Ledger both sign. Wait until it confirms."
   , "3. Check that nothing else is held under the Ledger's recovery phrase. Then, in the Ledger's own settings, reset it and set it up as a new device with a new recovery phrase, written down."
   , "4. Pair it here again, from its home screen: Winnow reads the firmware, then the new key. It is listed as a second Ledger."
@@ -176,7 +176,7 @@ def ledgerMoveSections : List H :=
         [ body "Your coins are not behind the Ledger's key alone. An account that needs two keys needs this phone's key too, so someone holding only the Ledger's key can move nothing."
         , body "That is what multisig is for: one key can fail without the coins going with it. You have time to do this carefully, and the same two keys that protect the coins now are the ones that move them." ])]
   , .section "What happened" "Until the move, the account is as safe as this phone's key: one key fewer than it was built with."
-      [caption "A report of 10 December 2026 says a Ledger running an OS older than 2.6.0 can expose the private key of a Taproot address. Ledger has not confirmed it and the cause is not public. Winnow's accounts with a Ledger are Taproot, so a Ledger key that was used on older firmware, or whose history Winnow cannot vouch for, is best replaced."]
+      [caption "In December 2026 Ledger confirmed a signing randomness flaw in older Ledger OS releases and Bitcoin app versions older than 2.6.0. Repeated Taproot spends signed on affected versions can leak a Taproot private key. Winnow's accounts with a Ledger are Taproot, so a Ledger key used on older firmware or an older Bitcoin app, or whose history Winnow cannot vouch for, is best replaced."]
   , .section "Steps" "Between steps 2 and 6 the coins are held by this phone's key alone."
       [.identified Ids.ledgerMoveSteps (.col (ledgerMoveSteps.map body))]
   , .section "" "Keeping the same recovery phrase and only updating does not make a key that older firmware handled a new key."
@@ -190,7 +190,7 @@ def ledgerPairSections (m : Model) : List H :=
   , .section "Steps" ""
       [ body "1. Unlock the Ledger and leave it on its home screen, with no app open."
       , body "2. Tap Pair. The first time, confirm the same pairing code on the phone and the Ledger. Winnow reads the firmware version; a Ledger known to be too old is not paired."
-      , body "3. When Winnow says so, open the Ledger's Bitcoin app, version 2.1.2 or later (Bitcoin Test on signet), and tap Pair again."
+      , body "3. When Winnow says so, open the Ledger's Bitcoin app, version 2.6.0 or later (Bitcoin Test on signet), and tap Pair again."
       , body "4. The Ledger's multisig key is saved here. Nothing is approved on the Ledger until an account uses it." ]
   , .section "" ""
       ([.identified Ids.ledgerPairButton

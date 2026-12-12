@@ -3296,54 +3296,116 @@ def storeTests : List (String × IO Unit) :=
 
 def hasText (hay needle : String) : Bool := (hay.splitOn needle).length > 1
 
-/-- The firmware check (not from upstream): what pairing reads from the Ledger's home screen, refuses, and
-records; and what the lists then say of a key. -/
+/-- The firmware and Bitcoin app checks (not from upstream): what pairing reads from the Ledger's home
+screen and Bitcoin app, what registration and signing refuse, and what the lists say of a key. -/
 def testFirmwareIsReadBeforeTheKey : IO Unit := do
   let nanoX : UInt32 := 0x3300_0004
-  let strict (byte : UInt8) (os : String) (target : UInt32 := nanoX) : IO (IO.Ref Ledger.Simulator) := do
-    IO.mkRef (((Ledger.Simulator.new (← master byte)).atHome (opens := false)).withFirmware { targetID := target, os })
+  let stax : UInt32 := 0x3320_0004
+  let unknownModel : UInt32 := 0x3399_0004
+  let strict (byte : UInt8) (os : String) (app : String := "2.6.0") (target : UInt32 := nanoX) : IO (IO.Ref Ledger.Simulator) := do
+    IO.mkRef ((((Ledger.Simulator.new (← master byte)).atHome (opens := false)).withFirmware { targetID := target, os }).withAppVersion app)
   let message (act : IO String) : IO String := do
     try discard act; pure "" catch e => pure (toString e)
-  -- a Nano X below the floor gives no key
+  -- a Nano X below 2.8.2 (such as 2.8.0) gives no key
   let phone ← phoneWith 0xA7
-  let old ← strict 0xB7 "2.5.1"
+  let old ← strict 0xB7 "2.8.0"
   phone.useLedger old
   let refusal ← message (phone.backend.pairLedger "Nano X")
-  check "an outdated Ledger is refused, with both versions" (hasText refusal "Nano X, OS 2.5.1: too old" && hasText refusal "OS 2.6.0") refusal
+  check "an outdated Nano X OS (2.8.0) is refused, with both versions"
+    (hasText refusal "Nano X, OS 2.8.0: too old" && hasText refusal "2.8.2") refusal
   check "…and no signer is filed" (← phone.signers).isEmpty
   old.modify (·.openBitcoin)
   check "…nor from its Bitcoin app afterwards" ((← message (phone.backend.pairLedger "Nano X")) == Real.firmwareFirstText && (← phone.signers).isEmpty)
+  -- an outdated Stax (1.8.0 < 1.11.2) is also refused now that Stax has a published OS floor
+  let oldStax ← strict 0xB7 "1.8.0" "2.6.0" stax
+  phone.useLedger oldStax
+  let staxRefusal ← message (phone.backend.pairLedger "Stax")
+  check "an outdated Stax OS (1.8.0) is refused, naming 1.11.2"
+    (hasText staxRefusal "Stax, OS 1.8.0: too old" && hasText staxRefusal "1.11.2") staxRefusal
   -- the Bitcoin app alone cannot vouch for the firmware
   let fresh ← phoneWith 0xA8
   let inApp ← IO.mkRef (Ledger.Simulator.new (← master 0xB8))
   fresh.useLedger inApp
   check "a Ledger with its Bitcoin app open and no firmware read is asked for its home screen"
     ((← message (fresh.backend.pairLedger "Nano X")) == Real.firmwareFirstText && (← fresh.signers).isEmpty)
-  -- two taps: the home screen, then the Bitcoin app
-  let current ← strict 0xB8 "2.6.1"
+  -- current OS (2.8.2) + outdated Bitcoin app (2.5.1): OS passes tap 1, Bitcoin app is blocked on tap 2
+  let oldApp ← strict 0xB8 "2.8.2" "2.5.1"
+  fresh.useLedger oldApp
+  let firstOldApp ← message (fresh.backend.pairLedger "Nano X")
+  check "first tap with OS 2.8.2 passes and asks for Bitcoin app 2.6.0+"
+    (hasText firstOldApp "Nano X, OS 2.8.2: checked." && hasText firstOldApp "2.6.0") firstOldApp
+  oldApp.modify (·.openBitcoin)
+  let appRefusal ← message (fresh.backend.pairLedger "Nano X")
+  check "second tap refuses outdated Bitcoin app 2.5.1 before filing any key"
+    (hasText appRefusal "Bitcoin Test app 2.5.1: too old" && hasText appRefusal "2.6.0" && (← fresh.signers).isEmpty) appRefusal
+  -- single-tap simulator auto-open also blocks outdated Bitcoin app 2.5.1
+  let autoOldApp ← IO.mkRef ((((Ledger.Simulator.new (← master 0xB8)).atHome).withFirmware { targetID := nanoX, os := "2.8.2" }).withAppVersion "2.5.1")
+  fresh.useLedger autoOldApp
+  let autoRefusal ← message (fresh.backend.pairLedger "Nano X")
+  check "auto-open pairing refuses outdated Bitcoin app 2.5.1"
+    (hasText autoRefusal "Bitcoin Test app 2.5.1: too old" && (← fresh.signers).isEmpty) autoRefusal
+  -- two taps: current OS (2.8.2), then current Bitcoin app (2.6.0)
+  let current ← strict 0xB8 "2.8.2" "2.6.0"
   fresh.useLedger current
   let first ← message (fresh.backend.pairLedger "Nano X")
   check "first tap: the firmware is read and the Bitcoin app asked for"
-    (hasText first "Nano X, OS 2.6.1: checked." && hasText first "Now open the Bitcoin app" && (← fresh.signers).isEmpty) first
+    (hasText first "Nano X, OS 2.8.2: checked." && hasText first "Now open the Bitcoin app" && (← fresh.signers).isEmpty) first
   current.modify (·.openBitcoin)
   let id ← fresh.backend.pairLedger "Nano X"
   let some paired := (← fresh.signers).find? (·.id == id) | throw (IO.userError "no Ledger")
-  check "second tap: the key, filed with the firmware read before it"
-    (paired.standing == .checked && paired.firmware == some "Nano X, OS 2.6.1" && !paired.standing.needsAttention)
+  check "second tap: the key, filed with both OS and Bitcoin app read before it"
+    (paired.standing == .checked && paired.firmware == some "Nano X, OS 2.8.2, Bitcoin app 2.6.0" && !paired.standing.needsAttention)
   let (account, _, _) ← fresh.backend.createMultisigAccount "Checked" 2 ([[← fresh.keyExpression], paired.keys].map (·, none)) none
   check "an account with a checked Ledger carries no caution"
     (((← fresh.accounts).find? (·.id == account)).map (·.ledgerCaution) == some none)
+  -- signing and registering refuse an outdated Bitcoin app (< 2.6.0) even on an already-paired account
+  let rec ← fresh.record account
+  let acct ← need "account" (MultisigAccount.make (← needE "desc" unnamed (Descriptor.parse rec.descriptor)) signet)
+  let h := rec.createdAtHeight + 1
+  discard <| fresh.multisig.applyMatch (fakeMatch h #[coinbaseAt h, fundingTx 0x44 (← spk acct 0)]) signet
+  let dest ← do
+    let d ← needE "dest desc" unnamed (Descriptor.parse s!"tr({← keyExpression (← masters)[2]!})")
+    pure ((← needE "derived" unnamed (d.derived 0 signet))[0]!.address)
+  let created ← Real.createMultisigSpend fresh.env fresh.multisig account dest 40_000 2.0 false
+  current.modify (·.withAppVersion "2.5.1")
+  let signRefusal ← do
+    try discard <| Real.signMultisigSpendWithLedger fresh.env fresh.multisig account created.psbt; pure ""
+    catch e => pure (toString e)
+  check "signing refuses Bitcoin app 2.5.1 before signing"
+    (hasText signRefusal "Bitcoin Test app 2.5.1: too old" && hasText signRefusal "2.6.0") signRefusal
+  let regRefusal ← do
+    try discard <| Real.registerLedger fresh.env fresh.multisig account; pure ""
+    catch e => pure (toString e)
+  check "policy registration refuses Bitcoin app 2.5.1"
+    (hasText regRefusal "Bitcoin Test app 2.5.1: too old" && hasText regRefusal "2.6.0") regRefusal
+  -- updating Bitcoin app to 2.6.0 lets the spend sign cleanly (even if OS record is older)
+  current.modify (·.withAppVersion "2.6.0")
+  let signed ← Real.signMultisigSpendWithLedger fresh.env fresh.multisig account created.psbt
+  check "signing succeeds once Bitcoin app is 2.6.0" ((← screenOf signed).signatures == [(false, 1, 2)])
   -- the check lapses
   fresh.multisig.firmwareChecked.modify (·.map fun (f, at') => (f, at' - Real.firmwareCheckSeconds - 1))
   check "an old home-screen answer does not stand for a key read now"
     ((← message (fresh.backend.pairLedger "Nano X")) == Real.firmwareFirstText)
-  -- a model the report gives no version for
+  -- a Stax at 1.11.2 + Bitcoin app 2.6.0 is checked; an unknown future model is unjudged on OS
   let other ← phoneWith 0xA9
-  other.useLedger (← IO.mkRef (((Ledger.Simulator.new (← master 0xB9)).atHome).withFirmware { targetID := 0x3320_0004, os := "1.8.0" }))
+  other.useLedger (← IO.mkRef (((Ledger.Simulator.new (← master 0xB9)).atHome).withFirmware { targetID := stax, os := "1.11.2" }))
   let staxID ← other.backend.pairLedger "Stax"
-  let some stax := (← other.signers).find? (·.id == staxID) | throw (IO.userError "no Stax")
-  check "a Stax is paired and said to be unjudged" (stax.standing == .unjudged && stax.firmware == some "Stax, OS 1.8.0" &&
-    hasText (stax.standing.caption stax.firmware) "could not judge")
+  let some staxSigner := (← other.signers).find? (·.id == staxID) | throw (IO.userError "no Stax")
+  check "a Stax at 1.11.2 + Bitcoin app 2.6.0 is checked"
+    (staxSigner.standing == .checked && staxSigner.firmware == some "Stax, OS 1.11.2, Bitcoin app 2.6.0")
+  other.useLedger (← IO.mkRef (((Ledger.Simulator.new (← master 0xBB)).atHome).withFirmware { targetID := unknownModel, os := "1.0.0" }))
+  let unkID ← other.backend.pairLedger "Future Ledger"
+  let some unk := (← other.signers).find? (·.id == unkID) | throw (IO.userError "no unknown Ledger")
+  check "an unlisted future model is paired and said to be unjudged on OS"
+    (unk.standing == .unjudged && unk.firmware == some "Ledger, OS 1.0.0, Bitcoin app 2.6.0" &&
+      hasText (unk.standing.caption unk.firmware) "could not judge")
+  -- an existing signer saved with OS 2.8.0 (e.g. before the floor moved to 2.8.2) now surfaces as outdated
+  check "saved OS 2.8.0 without bitcoinApp reads as outdated (2.8.2)"
+    (Real.ledgerStanding (some { targetID := nanoX, os := "2.8.0", checkedAt := 10 }) == .outdated "2.8.2" &&
+      (Real.ledgerStanding (some { targetID := nanoX, os := "2.8.0", checkedAt := 10 })).needsAttention)
+  check "saved Bitcoin app 2.5.1 on current OS reads as appOutdated (2.6.0)"
+    (Real.ledgerStanding (some { targetID := nanoX, os := "2.8.2", bitcoinApp := some "2.5.1", checkedAt := 10 }) == .appOutdated "2.6.0" &&
+      (Real.ledgerStanding (some { targetID := nanoX, os := "2.8.2", bitcoinApp := some "2.5.1", checkedAt := 10 })).needsAttention)
   -- a key filed before Winnow read firmware
   let earlier ← phoneWith 0xAA
   let device ← IO.mkRef (Ledger.Simulator.new (← master 0xBA))
@@ -3356,7 +3418,7 @@ def testFirmwareIsReadBeforeTheKey : IO Unit := do
   let some before := (← earlier.signers).find? (·.id == filed.id) | throw (IO.userError "no earlier Ledger")
   check "a Ledger paired before the check: never checked" (before.standing == .unchecked && before.firmware.isNone && before.standing.needsAttention)
   let (legacy, _, registration) ← earlier.backend.createMultisigAccount "Earlier" 2 ([[← earlier.keyExpression], before.keys].map (·, none)) none
-  check "it still registers and signs: nothing of an existing account is blocked" (registration matches some (.ok _))
+  check "it still registers and signs once Bitcoin app is 2.6.0+: sweeps are not blocked" (registration matches some (.ok _))
   let caution := ((← earlier.accounts).find? (·.id == legacy)).bind (·.ledgerCaution)
   check "its account says so" (caution == some "Firmware never checked. Pair this Ledger again from its home screen.") s!"{caution}"
   let shown := (LeanNative.Html.toWire (.col (multisigAccountSections { (default : Model) with multisig := ← earlier.backend.multisigOverview } legacy))).toJson.compress
@@ -3376,8 +3438,8 @@ def testFirmwareIsReadBeforeTheKey : IO Unit := do
   device.modify (·.atHome)
   let again ← earlier.backend.pairLedger "Nano X"
   let some after := (← earlier.signers).find? (·.id == again) | throw (IO.userError "no Ledger after")
-  check "pairing it again reads the firmware, and the key stays marked as older than the check"
-    (again == filed.id && after.standing == .predates && after.firmware == some "Nano X, OS 2.6.0" && after.standing.needsAttention)
+  check "pairing it again reads OS and Bitcoin app, and the key stays marked as older than the check"
+    (again == filed.id && after.standing == .predates && after.firmware == some "Nano X, OS 2.8.2, Bitcoin app 2.6.0" && after.standing.needsAttention)
   check "…and so does its account" ((((← earlier.accounts).find? (·.id == legacy)).bind (·.ledgerCaution)).any (hasText · "paired before Winnow checked firmware"))
   device.modify (·.atHome)
   discard <| earlier.backend.pairLedger "Nano X"
