@@ -105,6 +105,11 @@ def neg (a : Fe) : Fe := sub zero a
 /-- 1 if the element is zero, else 0. -/
 def isZero (a : Fe) : UInt64 := nonzero (a.a0 ||| a.a1 ||| a.a2 ||| a.a3) ^^^ 1
 
+/-- Constant-time equality: 1 if `a` and `b` are the same four words, else 0.
+Combines all four word differences unconditionally via XOR/OR and `nonzero`; never short-circuits. -/
+def ctEq (a b : Fe) : UInt64 :=
+  nonzero ((a.a0 ^^^ b.a0) ||| (a.a1 ^^^ b.a1) ||| (a.a2 ^^^ b.a2) ||| (a.a3 ^^^ b.a3)) ^^^ 1
+
 /-- 1 if the element is odd, else 0. -/
 def isOdd (a : Fe) : UInt64 := a.a0 &&& 1
 
@@ -134,20 +139,21 @@ def ofBytes (b : ByteArray) : Fe := canon (wordAt b 24) (wordAt b 16) (wordAt b 
 What follows branches on what it is given. It is for public data: a public key's coordinates, a signature
 someone else made. -/
 
-/-- Whether two elements are the same four words. -/
-def same (a b : Fe) : Bool := a.a0 == b.a0 && a.a1 == b.a1 && a.a2 == b.a2 && a.a3 == b.a3
+/-- Whether two elements are the same four words (short-circuiting, variable-time).
+For public values only; secret comparisons must use `Fe.ctEq`. -/
+def sameVar (a b : Fe) : Bool := a.a0 == b.a0 && a.a1 == b.a1 && a.a2 == b.a2 && a.a3 == b.a3
 
 /-- The element 32 bytes spell, most significant first, if that number is below P. -/
 def ofBytes? (b : ByteArray) : Option Fe :=
   if b.size != 32 then none else
   let reduced := ofBytes b
-  if same reduced ⟨wordAt b 24, wordAt b 16, wordAt b 8, wordAt b 0⟩ then some reduced else none
+  if sameVar reduced ⟨wordAt b 24, wordAt b 16, wordAt b 8, wordAt b 0⟩ then some reduced else none
 
 /-- A square root of `a`, if it has one: `a` to the power (P + 1)/4, which is a root whenever there is one
 (P is 3 modulo 4), kept only if it squares back to `a`. -/
 def sqrt? (a : Fe) : Option Fe :=
   let root := power a 0xFFFFFFFFBFFFFF0C 0xFFFFFFFFFFFFFFFF 0xFFFFFFFFFFFFFFFF 0x3FFFFFFFFFFFFFFF
-  if same (sqr root) a then some root else none
+  if sameVar (sqr root) a then some root else none
 
 /-- The element as 32 bytes, most significant first. -/
 def bytes (a : Fe) : ByteArray :=

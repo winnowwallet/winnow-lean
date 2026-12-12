@@ -158,4 +158,38 @@ theorem Sc.negIf_one (a : Sc) : Sc.negIf 1 a = Sc.neg a := Sc.choose_one _ _
 
 theorem Sc.negIf_zero (a : Sc) : Sc.negIf 0 a = a := Sc.choose_zero _ _
 
+/-- `Sc.ctEq` is 1 iff the two scalars have identical four-word representations, else 0. -/
+theorem Sc.ctEq_spec (a b : Sc) : Sc.ctEq a b = if Sc.sameVar a b then 1 else 0 := by
+  cases a with | mk a0 a1 a2 a3 =>
+  cases b with | mk b0 b1 b2 b3 =>
+  simp only [Sc.ctEq, nonzero_spec, Sc.sameVar]
+  by_cases h : a0 = b0 ∧ a1 = b1 ∧ a2 = b2 ∧ a3 = b3
+  · obtain ⟨rfl, rfl, rfl, rfl⟩ := h
+    simp
+  · have hnz : ¬ ((a0 ^^^ b0) ||| (a1 ^^^ b1) ||| (a2 ^^^ b2) ||| (a3 ^^^ b3) = 0) := by
+      intro hz
+      obtain ⟨h0, h1, h2, h3⟩ := or_zero _ _ _ _ hz
+      exact h ⟨(xor_eq_zero_iff a0 b0).mp h0, (xor_eq_zero_iff a1 b1).mp h1,
+               (xor_eq_zero_iff a2 b2).mp h2, (xor_eq_zero_iff a3 b3).mp h3⟩
+    have hfalse : (a0 == b0 && a1 == b1 && a2 == b2 && a3 == b3) = false := by
+      by_cases h0 : a0 = b0 <;> by_cases h1 : a1 = b1 <;> by_cases h2 : a2 = b2 <;> by_cases h3 : a3 = b3
+      · exact absurd ⟨h0, h1, h2, h3⟩ h
+      all_goals simp [h0, h1, h2, h3]
+    simp [hnz, hfalse]
+
+/-- `Sc.ctEq a b = 1` iff `a = b`. -/
+theorem Sc.ctEq_eq_one_iff (a b : Sc) : Sc.ctEq a b = 1 ↔ a = b := by
+  rw [Sc.ctEq_spec]
+  cases a with | mk a0 a1 a2 a3 =>
+  cases b with | mk b0 b1 b2 b3 =>
+  simp only [Sc.sameVar]
+  by_cases h0 : a0 = b0 <;> by_cases h1 : a1 = b1 <;> by_cases h2 : a2 = b2 <;> by_cases h3 : a3 = b3
+  · subst h0 h1 h2 h3; simp
+  all_goals simp [h0, h1, h2, h3]
+
+/-- `Sc.ctEq` agrees with the short-circuiting public-only `Sc.sameVar` on all inputs. -/
+theorem Sc.ctEq_eq_sameVar (a b : Sc) : (Sc.ctEq a b == 1) = Sc.sameVar a b := by
+  rw [Sc.ctEq_spec]
+  cases Sc.sameVar a b <;> rfl
+
 end SecpCt

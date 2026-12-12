@@ -31,11 +31,15 @@ curve's abelian group law, and generator order `N` are proved unconditionally. N
 #assert_axioms SecpCt.mul_spec
 #assert_axioms SecpCt.canon_spec
 #assert_axioms SecpCt.inv_spec
+#assert_axioms SecpCt.Fe.ctEq_spec
+#assert_axioms SecpCt.Fe.ctEq_eq_sameVar
 #assert_axioms SecpCt.Sc.add_spec
 #assert_axioms SecpCt.Sc.neg_spec
 #assert_axioms SecpCt.Sc.mul_spec
 #assert_axioms SecpCt.Sc.inv_spec
 #assert_axioms SecpCt.Sc.isHigh_spec
+#assert_axioms SecpCt.Sc.ctEq_spec
+#assert_axioms SecpCt.Sc.ctEq_eq_sameVar
 -- keys and BIP 340: the public key is the specification's, the signature the reference's (`Secp.Bip340.signWith`)
 #assert_axioms SecpCt.publicKey_spec
 #assert_axioms SecpCt.addRaw_spec

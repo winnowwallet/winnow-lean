@@ -691,4 +691,52 @@ theorem Fe.choose_one (a b : Fe) : Fe.choose (mask 1) a b = a := by
 theorem Fe.choose_zero (a b : Fe) : Fe.choose (mask 0) a b = b := by
   simp only [Fe.choose, select_zero]
 
+/-- Two 64-bit words XOR to zero iff they are equal. -/
+theorem xor_eq_zero_iff (x y : UInt64) : x ^^^ y = 0 ↔ x = y := by
+  constructor
+  · intro h
+    apply UInt64.toNat_inj.mp
+    apply Nat.eq_of_testBit_eq
+    intro i
+    have hi := congrArg (fun u : UInt64 => u.toNat.testBit i) h
+    simp only [UInt64.toNat_xor, Nat.testBit_xor, show (0 : UInt64).toNat = 0 from rfl, Nat.zero_testBit] at hi
+    cases hx : x.toNat.testBit i <;> cases hy : y.toNat.testBit i <;> simp_all
+  · intro h
+    subst h
+    simp
+
+/-- `Fe.ctEq` is 1 iff the two field elements have identical four-word representations, else 0. -/
+theorem Fe.ctEq_spec (a b : Fe) : Fe.ctEq a b = if Fe.sameVar a b then 1 else 0 := by
+  cases a with | mk a0 a1 a2 a3 =>
+  cases b with | mk b0 b1 b2 b3 =>
+  simp only [Fe.ctEq, nonzero_spec, Fe.sameVar]
+  by_cases h : a0 = b0 ∧ a1 = b1 ∧ a2 = b2 ∧ a3 = b3
+  · obtain ⟨rfl, rfl, rfl, rfl⟩ := h
+    simp
+  · have hnz : ¬ ((a0 ^^^ b0) ||| (a1 ^^^ b1) ||| (a2 ^^^ b2) ||| (a3 ^^^ b3) = 0) := by
+      intro hz
+      obtain ⟨h0, h1, h2, h3⟩ := or_zero _ _ _ _ hz
+      exact h ⟨(xor_eq_zero_iff a0 b0).mp h0, (xor_eq_zero_iff a1 b1).mp h1,
+               (xor_eq_zero_iff a2 b2).mp h2, (xor_eq_zero_iff a3 b3).mp h3⟩
+    have hfalse : (a0 == b0 && a1 == b1 && a2 == b2 && a3 == b3) = false := by
+      by_cases h0 : a0 = b0 <;> by_cases h1 : a1 = b1 <;> by_cases h2 : a2 = b2 <;> by_cases h3 : a3 = b3
+      · exact absurd ⟨h0, h1, h2, h3⟩ h
+      all_goals simp [h0, h1, h2, h3]
+    simp [hnz, hfalse]
+
+/-- `Fe.ctEq a b = 1` iff `a = b`. -/
+theorem Fe.ctEq_eq_one_iff (a b : Fe) : Fe.ctEq a b = 1 ↔ a = b := by
+  rw [Fe.ctEq_spec]
+  cases a with | mk a0 a1 a2 a3 =>
+  cases b with | mk b0 b1 b2 b3 =>
+  simp only [Fe.sameVar]
+  by_cases h0 : a0 = b0 <;> by_cases h1 : a1 = b1 <;> by_cases h2 : a2 = b2 <;> by_cases h3 : a3 = b3
+  · subst h0 h1 h2 h3; simp
+  all_goals simp [h0, h1, h2, h3]
+
+/-- `Fe.ctEq` agrees with the short-circuiting public-only `Fe.sameVar` on all inputs. -/
+theorem Fe.ctEq_eq_sameVar (a b : Fe) : (Fe.ctEq a b == 1) = Fe.sameVar a b := by
+  rw [Fe.ctEq_spec]
+  cases Fe.sameVar a b <;> rfl
+
 end SecpCt

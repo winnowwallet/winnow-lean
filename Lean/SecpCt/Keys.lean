@@ -57,7 +57,7 @@ def Point.toAffine? (p : Point) : Option Affine :=
   if coordinates.2.2 == 1 then none else some ⟨coordinates.1, coordinates.2.1⟩
 
 /-- Whether `y² = x³ + 7`. -/
-def onCurve (x y : Fe) : Bool := Fe.same (Fe.sqr y) (Fe.add (Fe.mul (Fe.sqr x) x) seven)
+def onCurve (x y : Fe) : Bool := Fe.sameVar (Fe.sqr y) (Fe.add (Fe.mul (Fe.sqr x) x) seven)
 
 /-- The point with this x and an even y (`lift_x`), if there is one. -/
 def liftX? (x : Fe) : Option Affine :=
@@ -124,7 +124,7 @@ def verify (signature message key : ByteArray) : Bool :=
     (scalar? (signature.extract 32 64)).bind fun s =>
       let e := Sc.ofBytes (Secp.Sha256.tagged "BIP0340/challenge" (r.bytes ++ p.x.bytes ++ message))
       (Point.add (Point.mulPublic s Point.generator) (Point.mulPublic e p.point).neg).toAffine?.filter fun sum =>
-        !sum.isOdd && Fe.same sum.x r).isSome
+        !sum.isOdd && Fe.sameVar sum.x r).isSome
 
 /-- The BIP 340 signature of `message` under `secret`, checked under the signer's own public key before it is
 returned. `none` if `secret` is not a key or `aux` is not 32 bytes. -/

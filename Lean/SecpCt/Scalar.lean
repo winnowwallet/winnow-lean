@@ -53,6 +53,11 @@ def add (a b : Sc) : Sc :=
 /-- 1 if the scalar is zero, else 0. -/
 def isZero (a : Sc) : UInt64 := nonzero (a.a0 ||| a.a1 ||| a.a2 ||| a.a3) ^^^ 1
 
+/-- Constant-time equality: 1 if `a` and `b` are the same four words, else 0.
+Combines all four word differences unconditionally via XOR/OR and `nonzero`; never short-circuits. -/
+def ctEq (a b : Sc) : UInt64 :=
+  nonzero ((a.a0 ^^^ b.a0) ||| (a.a1 ^^^ b.a1) ||| (a.a2 ^^^ b.a2) ||| (a.a3 ^^^ b.a3)) ^^^ 1
+
 /-- `−a`: N − a, and zero for zero. -/
 def neg (a : Sc) : Sc :=
   let (t0, b) := sbb n0 a.a0 0
@@ -154,8 +159,9 @@ def isHigh (a : Sc) : UInt64 :=
   let (_, b) := sbb half3 a.a3 b
   b
 
-/-- Whether two scalars are the same four words. For values that are not secret. -/
-def same (a b : Sc) : Bool := a.a0 == b.a0 && a.a1 == b.a1 && a.a2 == b.a2 && a.a3 == b.a3
+/-- Whether two scalars are the same four words (short-circuiting, variable-time).
+For public values only; secret comparisons must use `Sc.ctEq`. -/
+def sameVar (a b : Sc) : Bool := a.a0 == b.a0 && a.a1 == b.a1 && a.a2 == b.a2 && a.a3 == b.a3
 
 /-- Bit `i` of the scalar (1 or 0), for a position that is not a secret. -/
 @[inline] def bit (a : Sc) (i : Nat) : UInt64 :=

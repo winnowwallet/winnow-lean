@@ -48,17 +48,17 @@ theorem Fe.toF_inj {a b : Fe} (ha : a.Valid) (hb : b.Valid) (h : a.toF = b.toF) 
   rw [Fe.toF_val, Fe.toF_val, Nat.mod_eq_of_lt ha, Nat.mod_eq_of_lt hb] at hv
   exact hv
 
-@[simp] theorem Fe.same_refl (a : Fe) : Fe.same a a = true := by
-  cases a; simp [Fe.same]
+@[simp] theorem Fe.sameVar_refl (a : Fe) : Fe.sameVar a a = true := by
+  cases a; simp [Fe.sameVar]
 
-@[simp] theorem Sc.same_refl (a : Sc) : Sc.same a a = true := by
-  cases a; simp [Sc.same]
+@[simp] theorem Sc.sameVar_refl (a : Sc) : Sc.sameVar a a = true := by
+  cases a; simp [Sc.sameVar]
 
-theorem Fe.same_iff {a b : Fe} : Fe.same a b = true ↔ a = b :=
-  ⟨Fe.same_eq, fun h => h ▸ Fe.same_refl a⟩
+theorem Fe.sameVar_iff {a b : Fe} : Fe.sameVar a b = true ↔ a = b :=
+  ⟨Fe.sameVar_eq, fun h => h ▸ Fe.sameVar_refl a⟩
 
-theorem Sc.same_iff {a b : Sc} : Sc.same a b = true ↔ a = b :=
-  ⟨Sc.same_eq, fun h => h ▸ Sc.same_refl a⟩
+theorem Sc.sameVar_iff {a b : Sc} : Sc.sameVar a b = true ↔ a = b :=
+  ⟨Sc.sameVar_eq, fun h => h ▸ Sc.sameVar_refl a⟩
 
 theorem Fe.neg_neg {y : Fe} (hy : y.Valid) : Fe.neg (Fe.neg y) = y := by
   apply Fe.toF_inj (valid_neg _ (valid_neg _ hy)) hy
@@ -601,7 +601,7 @@ private theorem verify_eq_of_parts {sig msg key : ByteArray} {p : Affine} {r : F
     verify sig msg key =
       ((Point.add (Point.mulPublic s Point.generator)
         (Point.mulPublic (Sc.ofBytes (Sha256.tagged "BIP0340/challenge" (r.bytes ++ p.x.bytes ++ msg))) p.point).neg
-        ).toAffine?.filter fun sum => !sum.isOdd && Fe.same sum.x r).isSome := by
+        ).toAffine?.filter fun sum => !sum.isOdd && Fe.sameVar sum.x r).isSome := by
   unfold verify
   rw [hsz, beq_self_eq_true, Bool.true_and, hp, bind_some_eq, hr, bind_some_eq, hs, bind_some_eq]
 
@@ -736,7 +736,7 @@ theorem verify_sign {secret message aux sig : ByteArray}
     obtain ⟨sumAff, htoAff, hsum_aff_spec, hsum_good⟩ := toAffine?_complete hRgood.2.2 hrep_sum
     have hsum_eq : sumAff = R_ev := Affine.ext_spec hsum_good hRgood hsum_aff_spec
     rw [htoAff, hsum_eq, filter_some_eq]
-    simp only [hReven, Bool.not_false, Fe.same_refl, Bool.and_self, ↓reduceIte, Option.isSome_some]
+    simp only [hReven, Bool.not_false, Fe.sameVar_refl, Bool.and_self, ↓reduceIte, Option.isSome_some]
   · simp [hok_eq] at h
 
 /-- **`signVerified` is extensionally identical to `sign`.** -/
@@ -764,12 +764,12 @@ private theorem ecdsa_verify_eq_of_parts {sig digest key : ByteArray} {q : Affin
     Ecdsa.verify sig digest key =
       ((Point.add (Point.mulPublic (Sc.mul (Sc.ofBytes digest) (Sc.inv s)) Point.generator)
         (Point.mulPublic (Sc.mul r (Sc.inv s)) q.point)).toAffine?.filter fun sum =>
-          Sc.same (Sc.reduceOnce sum.x.a0 sum.x.a1 sum.x.a2 sum.x.a3 0) r).isSome := by
+          Sc.sameVar (Sc.reduceOnce sum.x.a0 sum.x.a1 sum.x.a2 sum.x.a3 0) r).isSome := by
   unfold Ecdsa.verify
   dsimp only
   rw [hr_eq, hs_eq]
   generalize Sc.inv s = w at hsw ⊢
-  simp +zetaHave only [hsz, hdig, hr_key, hs_key, hs_low, hsw, Sc.same_refl, beq_self_eq_true, Bool.true_and]
+  simp +zetaHave only [hsz, hdig, hr_key, hs_key, hs_low, hsw, Sc.sameVar_refl, beq_self_eq_true, Bool.true_and]
   rw [hq, bind_some_eq]
 
 private theorem sub_prod_id (n a b : Nat) (ha : a ≤ n) (hb : b ≤ n) :
@@ -1015,7 +1015,7 @@ theorem Ecdsa.verify_sign {secret digest aux sig : ByteArray}
     obtain ⟨sumAff, htoAff, hsum_spec, hsum_good⟩ := toAffine?_complete hTgood.2.2 hrep_sum
     have hsum_eq : sumAff = T := Affine.ext_spec hsum_good hTgood hsum_spec
     rw [htoAff, hsum_eq, filter_some_eq]
-    simp only [hTx, hr, Sc.same_refl, ↓reduceIte, Option.isSome_some]
+    simp only [hTx, hr, Sc.sameVar_refl, ↓reduceIte, Option.isSome_some]
   · simp [hok_eq] at h
 
 /-- **`Ecdsa.signVerified` is extensionally identical to `sign`.** -/

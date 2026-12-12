@@ -83,12 +83,12 @@ def verify (signature digest key : ByteArray) : Bool :=
   let w := Sc.inv s
   signature.size == 64 && digest.size == 32 &&
   -- r and s from 1 to N − 1, s in the lower half, and the division checked
-  Sc.isKey rBytes == 1 && Sc.isKey sBytes == 1 && Sc.isHigh s == 0 && Sc.same (Sc.mul s w) Sc.one &&
+  Sc.isKey rBytes == 1 && Sc.isKey sBytes == 1 && Sc.isHigh s == 0 && Sc.sameVar (Sc.mul s w) Sc.one &&
   ((parseCompressed key).bind fun q =>
     (Point.add (Point.mulPublic (Sc.mul (Sc.ofBytes digest) w) Point.generator)
         (Point.mulPublic (Sc.mul r w) q.point)).toAffine?.filter fun sum =>
       -- the sum's x is below P, which is below 2N: one subtraction of N brings it below N
-      Sc.same (Sc.reduceOnce sum.x.a0 sum.x.a1 sum.x.a2 sum.x.a3 0) r).isSome
+      Sc.sameVar (Sc.reduceOnce sum.x.a0 sum.x.a1 sum.x.a2 sum.x.a3 0) r).isSome
 
 /-- The signature `sign` makes, checked under the signer's own public key before it is returned. -/
 def signVerified (secret digest aux : ByteArray) : Option ByteArray :=
