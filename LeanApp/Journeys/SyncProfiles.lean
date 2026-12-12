@@ -113,6 +113,8 @@ def profilesAndDeviceSync : Journey :=
       Collect.countIs "Signatures" "1 of 2"
       click (btn "Add this phone's signature")
       Collect.countIs "Signatures" "2 of 2" 60
+      scrolled multisigBroadcastButton
+      isEnabled (btn "Finalize and broadcast")
       checkpoint "52-profiles-cosigned" "Awaiting signatures shows '2 of 2' ready to 'Finalize and broadcast'"
       let before ← h.mempool
       click (btn "Finalize and broadcast")
