@@ -29,9 +29,21 @@ structure Node where
   pid : UInt32 := 0
   bitcoinCli : String
 
-/-- A node already running (the UI fixture's), reached through `$WINNOW_BITCOIN_CLI`. -/
+/-- A node already running (the UI fixture's or shared regtest runner's), reached through `$WINNOW_BITCOIN_CLI`. -/
 def Node.attach (datadir : String) (rpc : UInt16) (p2p : UInt16 := 0) : IO Node := do
   return { datadir, rpc, p2p, bitcoinCli := ← findTool "WINNOW_BITCOIN_CLI" "bitcoin-cli" }
+
+/-- Attaches to a running fixture described by `fixture.json` (`datadir`, `rpc`, `p2p`). Its `pid` is left 0 so
+callers do not stop the shared node when a suite finishes. -/
+def Node.attachFromFixture (fixtureJson : String) : IO Node := do
+  let text ← IO.FS.readFile fixtureJson
+  match Json.parse text with
+  | .error e => throw (IO.userError s!"fixture.json ({fixtureJson}): {e}")
+  | .ok j =>
+    let some datadir := (j.getObjValAs? String "datadir").toOption | throw (IO.userError "fixture.json missing datadir")
+    let some rpc := (j.getObjValAs? Nat "rpc").toOption | throw (IO.userError "fixture.json missing rpc")
+    let p2p := (j.getObjValAs? Nat "p2p").toOption.getD 0
+    Node.attach datadir rpc.toUInt16 p2p.toUInt16
 
 /-- bitcoin-cli's standard output, trimmed; a nonzero exit throws its standard error. -/
 def Node.cli (n : Node) (args : Array String) : IO String := do
@@ -159,15 +171,35 @@ def Node.stop (n : Node) : IO Unit := do
     return r.exitCode != 0 || r.stdout.trimAscii.toString.startsWith "Z"
   killPid n.pid "-KILL"
 
-/-- `body` against a node started in `dir`, stopped after, also on failure; a watchdog kills the node and the
-process (exit 2) after `watchdogMs`. -/
+/-- Ensures the funded regtest bank wallet (`wallet`, default `"w"`) is loaded and has mature coinbase outputs
+(mining up to `minHeight` blocks when the chain is fresh), returning a fresh mining address from that wallet. -/
+def Node.ensureBankWallet (n : Node) (wallet := "w") (minHeight : Nat := 110) : IO String := do
+  let loaded ← match ← n.json #["listwallets"] with
+    | .arr xs => pure (xs.any fun | .str s => s == wallet | _ => false)
+    | _ => pure false
+  unless loaded do
+    discard <| n.cli #["-named", "createwallet", s!"wallet_name={wallet}"]
+  let addr ← n.wallet #["getnewaddress"] wallet
+  let h ← n.height
+  if h < minHeight then
+    n.mine (minHeight - h) addr
+    if n.p2p != 0 then n.waitFilterIndex
+  return addr
+
+/-- `body` against a shared running node (`WINNOW_REGTEST_FIXTURE`) or a fresh disposable node started in `dir`
+and stopped after, also on failure; a watchdog kills a self-started node and exits (status 2) after `watchdogMs`. -/
 def withNode (dir : String) (body : Node → IO Unit) (filters := true) (watchdogMs : Nat := 900_000) : IO Unit := do
-  let n ← startNode dir filters
+  let (n, owned) ← match ← IO.getEnv "WINNOW_REGTEST_FIXTURE" with
+    | some path =>
+      if !path.isEmpty then pure (← Node.attachFromFixture path, false)
+      else pure (← startNode dir filters, true)
+    | none => pure (← startNode dir filters, true)
   discard <| IO.asTask (prio := .dedicated) do
     IO.sleep watchdogMs.toUInt32
     say s!"  FAIL watchdog: the test ran for {watchdogMs / 60_000} minutes"
-    killPid n.pid "-KILL"
+    if owned then killPid n.pid "-KILL"
     (IO.Process.exit 2 : IO Unit)
-  try body n finally n.stop
+  try body n finally
+    if owned then n.stop
 
 end TestKit.Regtest

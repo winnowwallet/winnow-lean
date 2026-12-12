@@ -58,7 +58,7 @@ def tally (agrees : Bool) (kind : String) (detail : String) : IO Unit := do
 
 /-! ## The node -/
 
-open TestKit.Regtest (Node startNode)
+open TestKit.Regtest (Node withNode)
 
 initialize nodeRef : IO.Ref (Option Node) ← IO.mkRef none
 
@@ -82,7 +82,7 @@ def jstr (j : Json) (k : String) : IO String := match j.getObjValAs? String k wi
 
 def height : IO UInt32 := do return (← cli #["getblockcount"]).toNat!.toUInt32
 
-def bank := "bank"
+def bank := "w"
 
 def ensureWallet (name : String) : IO Unit := do
   if ((← cli #["listwallets"]).splitOn s!"\"{name}\"").length > 1 then return
@@ -669,27 +669,25 @@ def main (args : List String) : IO UInt32 := do
   runMain "multisig-differential" do
     let dir := s!"/tmp/winnow-multisig-core-{← IO.monoNanosNow}"
     IO.FS.createDirAll dir
-    let n ← startNode dir (filters := false)
-    nodeRef.set (some n)
     try
-      let chain ← jstr (← cliJson #["getblockchaininfo"]) "chain"
-      unless chain == "regtest" do throw (IO.userError s!"the node reports {chain}")
-      ensureWallet bank
-      mine 110
-      for number in [0:cases] do
-        rngState.set (seed + number.toUInt64 * 0x9E37_79B9)
-        let tag := s!"seed {String.ofList (Nat.toDigits 16 seed.toNat)} case {number}"
-        let start ← IO.monoMsNow
-        try
-          let c ← generate number
-          say s!"case {number}: {c.summary}"
-          checkCase c tag
-        catch e => tally false "case completed" s!"{tag}: {e}"
-        say s!"  ({(← IO.monoMsNow) - start} ms)"
-      if cases ≥ 3 then
-        check "nested cases ran" ((← agreed.get).any (·.1 == "members read back"))
-          "no nested account reached Core"
+      withNode dir (filters := false) fun n => do
+        nodeRef.set (some n)
+        let chain ← jstr (← cliJson #["getblockchaininfo"]) "chain"
+        unless chain == "regtest" do throw (IO.userError s!"the node reports {chain}")
+        discard <| n.ensureBankWallet bank
+        for number in [0:cases] do
+          rngState.set (seed + number.toUInt64 * 0x9E37_79B9)
+          let tag := s!"seed {String.ofList (Nat.toDigits 16 seed.toNat)} case {number}"
+          let start ← IO.monoMsNow
+          try
+            let c ← generate number
+            say s!"case {number}: {c.summary}"
+            checkCase c tag
+          catch e => tally false "case completed" s!"{tag}: {e}"
+          say s!"  ({(← IO.monoMsNow) - start} ms)"
+        if cases ≥ 3 then
+          check "nested cases ran" ((← agreed.get).any (·.1 == "members read back"))
+            "no nested account reached Core"
     finally
-      n.stop
       discard <| IO.Process.output { cmd := "rm", args := #["-rf", dir] }
     for (kind, k) in ← agreed.get do say s!"  {kind}: {k}"

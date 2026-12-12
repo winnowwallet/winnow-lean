@@ -71,9 +71,7 @@ def cardCoins (w : Wallet) : IO (Array (UInt32 × Int64)) := do
 
 def cardChecks (n : Node) : IO Unit := do
   say s!"node: bitcoind regtest pid {n.pid}, p2p {n.p2p}"
-  discard <| n.cli #["createwallet", "w"]
-  let mineAddress ← n.wallet #["getnewaddress"]
-  n.mine 101 mineAddress
+  let mineAddress ← n.ensureBankWallet
   let pool ← PeerPool.new regtest (manualPeers := #[n.endpoint]) (seedResolver := some { lookup := fun _ _ _ => pure #[] })
   pool.start
   check "the node is the wallet's one peer" (← waitUntil 10_000 (do return (← pool.connectedPeers).size == 1))

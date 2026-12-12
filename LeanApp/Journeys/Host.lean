@@ -45,11 +45,8 @@ structure Host extends Node where
   .onion and .i2p name reaches the node; and its log of each CONNECT (`<name>:<port> ok|refused`) -/
   socksGateway : Nat := 0
   socksLog : String := ""
-  /-- the fixture's proxy in front of the node (scripts/peer-proxy), the file that says what it does (`{"mode":
-  "pass" | "drop" | "stall"}`), and its log -/
-  peerProxy : Nat := 0
-  peerProxyControl : String := ""
-  peerProxyLog : String := ""
+  /-- The exact simulator UDID recorded by `scripts/ui-fixture start`, when running under `ui-tests`. -/
+  simulatorUdid : Option String := none
 
 namespace Host
 
@@ -65,9 +62,7 @@ def load : IO Host := do
            datadir := ← field f "datadir", rpc := rpc.toUInt16, p2p := p2p.toUInt16,
            socksGateway := (c.getObjValAs? Nat "socksGateway").toOption.getD 0,
            socksLog := (c.getObjValAs? String "socksLog").toOption.getD "",
-           peerProxy := (c.getObjValAs? Nat "peerProxy").toOption.getD 0,
-           peerProxyControl := (c.getObjValAs? String "peerProxyControl").toOption.getD "",
-           peerProxyLog := (c.getObjValAs? String "peerProxyLog").toOption.getD "" }
+           simulatorUdid := (c.getObjValAs? String "simulatorUdid").toOption }
 
 /-- A host program's standard output, trimmed; a nonzero exit fails the journey with its standard error.
 backend-test reaches the node through the same pinned Core (WINNOW_BITCOIN_CLI). -/
@@ -106,9 +101,24 @@ def confirmed (h : Host) (txid : String) : IO Bool := do
 /-- backend-test's silent payment test receiver (written from BIP352's receiving side): its code, and the
 output script it finds in a transaction on the node. -/
 def silentPaymentCode (h : Host) : IO String := h.run h.backendTest #["--sp-code"]
-/-- The address payment `index` of a person card's code goes to, derived from the card's text alone. -/
-def cardAddress (h : Host) (card : String) (index : Nat) : IO String :=
-  h.run h.backendTest #["--card-address", card, toString index]
+/-- The address payment `index` of a person card's code goes to, derived in-process from the card text alone. -/
+def cardAddress (_h : Host) (card : String) (index : Nat) : IO String := do
+  let parsed := do
+    let payTo ← (← (Winnow.PersonPaste.parse card .regtest).toOption).payTo
+    unless payTo.isCard do none
+    (payTo.addressAt index.toUInt32 .regtest).toOption
+  match parsed with
+  | some a => return a
+  | none => failure "not a person card with a test-network code"
+
+/-- The node as a canonical 56-character v3 `.onion` name for the fixture's SOCKS5 gateway. -/
+def onionPeer (h : Host) : String :=
+  s!"{String.ofList ((List.replicate 4 "winnowregtestnode".toList).flatten.take 56)}.onion:{h.p2p}"
+
+/-- Whether the SOCKS5 gateway accepted a CONNECT request for `peer`. -/
+def gatewayGave (h : Host) (peer : String) : IO Bool := do
+  let text ← try IO.FS.readFile h.socksLog catch _ => pure ""
+  return (text.splitOn "\n").contains s!"{peer} ok"
 
 def silentPaymentExpectedScript (h : Host) (txid : String) : IO String :=
   h.run h.backendTest #["--sp-expected", h.datadir, toString h.rpc, txid]
@@ -120,7 +130,7 @@ def tipTransactions (h : Host) : IO (List String) := do
 /-- The one transaction that enters the mempool after `before`, within `within` seconds. -/
 def newMempoolTransaction (h : Host) (before : Array String) (within : Float) : UI String := do
   let found ← IO.mkRef (none : Option String)
-  waitUntil within "the node never received the payment" (every := 0.25) do
+  waitUntil within "the node never received the payment" (every := 0.1) do
     let now ← h.mempool
     found.set (now.find? (!before.contains ·))
     return (← found.get).isSome

@@ -2182,9 +2182,7 @@ def oldWalletWritesFlow (dir : String) (n : Node) : IO Unit := do
 set_option maxRecDepth 4096 in
 def flow (dir : String) (n : Node) : IO Unit := do
   say s!"node: bitcoind regtest pid {n.pid}, p2p {n.p2p}"
-  discard <| n.cli #["createwallet", "w"]
-  let mineAddr ← n.wallet #["getnewaddress"]
-  n.mine 101 mineAddr
+  let mineAddr ← n.ensureBankWallet
   n.waitFilterIndex
   let settings := regtestSettings n
   let keysA ← IO.mkRef ({} : Keys.InMemorySecrets)
@@ -2571,36 +2569,16 @@ def flow (dir : String) (n : Node) : IO Unit := do
   check "journal: no field carries the recovery phrase"
     ((← journalEvents.get).all fun (_, _, f) => f.all fun (_, v) => (v.splitOn phrase).length == 1)
 
-/-- `backend-test --fixture <dir>`: a regtest node left running (for driving the iOS app against it) and a
-funded wallet's watch-only backup at `<dir>/bundle.json`; prints the node's pid and ports. -/
+/-- `backend-test --fixture <dir>`: a regtest node left running with a funded bank wallet `w` (for driving
+regtest suites and UI journeys against one shared bitcoind); writes `<dir>/fixture.json` and prints its pid/ports. -/
 def fixture (dir : String) : IO UInt32 := do
   IO.FS.createDirAll dir
   let n ← startNode dir
-  discard <| n.cli #["createwallet", "w"]
-  let mineAddr ← n.wallet #["getnewaddress"]
-  n.mine 101 mineAddr
-  n.waitFilterIndex
-  let keys ← IO.mkRef ({} : Keys.InMemorySecrets)
-  let (a, _) ← Backend.realWithEnv (deps keys)
-  let wdir := s!"{dir}/wallet/regtest"
-  IO.FS.createDirAll wdir
-  discard <| a.openWallet .regtest wdir
-  a.startNetworking (regtestSettings n)
-  discard <| a.createWallet .regtest wdir
-  a.finishOnboarding
-  let addr ← a.receiveAddress false
-  discard <| n.wallet #["sendtoaddress", addr, "0.5"]
-  n.mine 1 mineAddr
-  n.waitFilterIndex
+  discard <| n.ensureBankWallet
   let tip ← n.height
-  let (s, _) ← syncUntil a 90_000 fun s _ => s.tipHeight == tip && s.balance > 0
-  IO.FS.writeFile s!"{dir}/bundle.json" (← a.exportBundle false)
-  -- with the recovery phrase: imported, it can spend (the UI test's normal-mode send)
-  IO.FS.writeFile s!"{dir}/bundle-seed.json" (← a.exportBundle true)
   IO.FS.writeFile s!"{dir}/fixture.json"
     s!"\{\"p2p\": {n.p2p}, \"rpc\": {n.rpc}, \"pid\": {n.pid}, \"datadir\": \"{n.datadir}\"}"
-  a.stopNetworking
-  say s!"fixture: node pid {n.pid} p2p {n.p2p} rpc {n.rpc} datadir {n.datadir}; wallet balance {s.balance} at {tip}"
+  say s!"fixture: node pid {n.pid} p2p {n.p2p} rpc {n.rpc} datadir {n.datadir}; height {tip}"
   return 0
 
 def main (args : List String) : IO UInt32 := do

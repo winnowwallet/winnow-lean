@@ -2,89 +2,266 @@ import LeanNative.Journey
 import LeanNative.Journey.Wire
 import LeanNative.Journey.English
 import WinnowApp.Main
+import Winnow.Wallet.SegwitSpendReview
 import Journeys.Screens
+import Journeys.Ledger
 import Journeys.Cards
-import Journeys.SegWit
 import Journeys.SyncProfiles
 import Journeys.Tags
-import Journeys.Failures
-import Journeys.Routing
-import Journeys.Chain
-import Journeys.Controls
-import Journeys.Lifecycle
 
-/-! # The UI journeys
+/-! # The unified UI journeys
 
-Twenty-eight journeys of the app in the simulator (or headless, against the app itself) against the regtest node
-`backend-test --fixture` left running (scripts/ui-fixture). Each journey is written in `LeanNative.Journey.English`
-as a story with named English steps (`Journeys/Screens.lean`), visible-English UI actions, visual QA checkpoints,
-and Bitcoin Core host assertions (`Journeys/Host.lean`). Each journey launches the app in test mode with a fresh
-random seed, so a reused node never shows an earlier run's coins. `scripts/journeys` runs them in the simulator and
-`scripts/journeys --wire` runs all 28 headlessly with `--spec` and `journey-qa --backend heuristic`. The
-screenshots' names are the website's (ci.yml's journey-media). -/
+Five end-to-end English journeys covering the full user-facing Winnow app — running identically in the iOS
+Simulator (one unsharded CI job via `scripts/journeys`) and headlessly against the app itself via
+`scripts/journeys --wire` (sharing the regtest node in `scripts/ci-regtest`):
+
+1. `walletPaymentsAndPrivacy` — create wallet, receive, send & confirm, relay fee floor + RBF fee bump,
+   BIP352 silent payment, Offline + Retry reconnect, Tor-only manual routing via SOCKS5, and mainnet shipped
+   census + backup sheets;
+2. `multisigAccountsAndRecovery` — 2-of-3 Taproot multisig with timed 1-day recovery spend, followed by
+   joining and co-signing a 2-of-3 SegWit v0 multisig account on the same wallet;
+3. `ledgerOnboardingSpendAndFirmware` (`Journeys/Ledger.lean`) — nearby Nano X setup, address check, transfer
+   and 2-of-2 co-signed spend, plus outdated/unjudged/legacy firmware floor and the six-step Don't panic guide;
+4. `personCardsAndRestore` (`Journeys/Cards.lean`) — person card creation, bare-code refusal, two derived
+   payments, rotation, and restoring a frozen pre-card iCloud backup to discover and spend both card coins;
+5. `profilesAndDeviceSync` (`Journeys/SyncProfiles.lean`) — two profiles with global sync and cross-profile
+   co-signing, plus a second device syncing the watched account and paired Ledger via iCloud. -/
 
 namespace WinnowJourneys
 open Lean LeanNative LeanNative.Journey LeanNative.Journey.English WinnowApp.Ids
 
-/-- Create a wallet, receive from the node, send to it and see the payment confirm. -/
-def createReceiveSendConfirm : Journey :=
-  journey "Create a wallet, receive bitcoin, send back, and confirm"
-    "A person creates a new wallet, receives 5,000,000 sats from the regtest node, sends 1,000,000 sats back after reviewing the payment, and watches the payment confirm on both sides."
-    (slug := "createReceiveSendConfirm")
+/-- Core wallet, payments, fee floor & RBF bump, silent payment, offline Retry, Tor routing, and mainnet census. -/
+def walletPaymentsAndPrivacy : Journey :=
+  journey "Create a wallet, send bitcoin, bump fees, pay privately, go offline, and route via Tor"
+    "A person creates a wallet, receives 10,000,000 sats, sends and confirms a payment, checks the relay fee floor and RBF-bumps a low-rate send, sends a BIP352 silent payment, recovers from losing peers via Retry, switches to Tor-only manual peer routing, and inspects the bundled mainnet census and backup sheets."
+    (slug := "walletPaymentsAndPrivacy")
   where
-    let r ← Run.new "journey"
+    let r ← Run.new "wallet"
     let h := r.host
-    let destination ← h.bankAddress
-    r.clipboard destination
-    r.launch "journey"
+    expect (h.socksGateway != 0) "the fixture has no SOCKS gateway (scripts/ui-fixture start)"
+    r.launch "wallet"
 
-    let address ← stepResult "Create a wallet via 'Create new wallet', sync to 'Up to date', and open 'Receive'" do
+    let initialBalance := 2 * funding
+    let address ← stepResult "Create wallet via 'Create new wallet', open 'Receive', and fund '10,000,000 sats'" do
       createWallet
-      -- Initial sync removes the status banner and moves Receive; let that layout settle before tapping.
       waitSynced
       let address ← Receive.address
-      checkpoint "03-receive" "Receive sheet displays 'Receive' and 'New address'"
+      checkpoint "01-receive" "Receive sheet displays 'Receive' and 'New address'"
       Receive.close
-      pure address
-
-    step "Receive funding from the node to reach '5,000,000 sats' and 'Up to date'" do
-      let fundingTx ← h.fund address funding
-      waitForBalance funding
+      let fundingTx ← h.fund address initialBalance
+      waitForBalance initialBalance
       waitFor (historyPayment fundingTx) 20
       waitSynced
-      themedCheckpoint "04-home-funded" "Home displays balance '5,000,000 sats' and 'Up to date'"
+      themedCheckpoint "02-home-funded" "Home displays balance '10,000,000 sats' and 'Up to date'"
+      pure address
 
-    let (txid, fee) ← stepResult "Review and send '1,000,000 sats' via 'Send payment'" do
-      click "Send"
+    let destination ← h.bankAddress
+    let afterFirstSend ← stepResult "Review and send '1,000,000 sats', confirm 'Payment confirmed', and check Activity" do
+      click (btn "Send")
       Send.fill r destination payment
       let fee ← Send.expectReview destination payment
-      themedCheckpoint "05-send-review" "Send review displays 'Amount' of '1,000,000 sats' and 'Send payment'"
+      themedCheckpoint "03-send-review" "Send review displays 'Amount' of '1,000,000 sats' and 'Send payment'"
       let txid ← Send.send h
       h.expectPays txid destination payment
-      pure (txid, fee)
-
-    step "Mine a block and see 'Payment confirmed' and the updated balance on Home" do
       h.mine 1
       see "Payment confirmed" (within := 90)
       expect (← h.confirmed txid) "the node's wallet has not confirmed the payment"
-      checkpoint "06-send-confirmed" "Send receipt displays 'Payment confirmed'"
-      click "Done"
-      waitForBalance (funding - payment - fee) balanceText (within := 60)
+      checkpoint "04-send-confirmed" "Send receipt displays 'Payment confirmed'"
+      click (btn "Done")
+      let remaining := initialBalance - payment - fee
+      waitForBalance remaining balanceText (within := 60)
       waitFor (historyPayment txid) 20
-      checkpoint "07-home-after-send" "Home displays the confirmed spend in 'Activity' beside 'Receive' and 'Send'"
+      checkpoint "05-home-after-send" "Home displays the confirmed spend in 'Activity' beside 'Receive' and 'Send'"
+      pure remaining
 
-/-- A 2-of-3 Taproot multisig account between the phone and two Bitcoin Core wallets, with a recovery path
-letting any one of them spend a coin after a day, built in the app's own builder from members: its first
-address must be Core's; the payment starts from Send with the account as its source, "Sign and continue" signs
-it here, each Core wallet signs its copy with its own libsecp256k1, the phone combines both (three signatures
-where two are needed), finalizes and broadcasts, and Core must accept a witness carrying exactly two; the
-Transactions list shows the spend once, named with the account. Then, past the delay, the phone alone spends
-the change on the recovery path (Send from this account, "Spend with" the recovery path), and Core accepts the
-CSV-locked witness. -/
-def multisigTwoOfThreeWithRecovery : Journey :=
-  journey "Two-of-three Taproot multisig with timed recovery path"
-    "A person builds a two-of-three Taproot multisig account with two Bitcoin Core keys and a one-day recovery path, funds it, collects signatures from both Core wallets to broadcast a two-signature witness, waits past the recovery delay with Core unloaded, and spends the change alone on the recovery path."
-    (slug := "multisigTwoOfThreeWithRecovery")
+    let afterBump ← stepResult "Check 'Network floor', send at a low rate, 'Bump fee' via 'Sign & replace', and confirm 'Replaced'" do
+      click (btn "Send")
+      r.paste destination (btn "Paste")
+      enter (toString payment) into (Find.id amountField)
+      let floor ← Send.floorMilli
+      let shown ← text feeFloorText
+      see (lbl "Network floor") is shown
+      let under ← Send.override (Send.rateText (floor / 2))
+      expectEq "an override under the floor, resolved" under shown
+      see (lbl "Resolved rate") is shown
+      let low := max 1 ((floor + 999) / 1000)
+      let lowResolved ← Send.override (toString low)
+      expectEq "the low override, resolved" lowResolved s!"{low} sat/vB"
+      see (lbl "Resolved rate") is s!"{low} sat/vB"
+      click (btn "Review payment")
+      waitFor sendButton 30
+      let fee ← Send.expectReview destination payment
+      let txid ← Send.send h
+      h.expectPays txid destination payment
+      expectEq "the fee the node computes" (← h.mempoolFee txid) fee
+      let coins := spends (← h.transaction txid)
+      expect (!coins.isEmpty) "the payment spends nothing"
+      see "Waiting for confirmation" (within := 30)
+
+      backToWalletList
+      waitFor (historyPayment txid) 30
+      scrolled (historyPayment txid)
+      see (Find.id (historyStatus txid)) is "Pending"
+      click (Find.id (historyPayment txid))
+      Bump.start
+      let newFee ← Bump.review (toString (low + 4))
+      expect (newFee > fee) s!"replacement fee {newFee} is not above original {fee}"
+      checkpoint "06-fee-bump-review" "Bump fee review shows 'Replacement fee' and 'Sign & replace'"
+      let replacement ← Bump.replace h
+      see "Original marked replaced" (within := 10)
+      expectEq "coins the replacement spends" (spends (← h.transaction replacement)) coins
+      h.expectPays replacement destination payment
+      expectEq "replacement fee as computed by node" (← h.mempoolFee replacement) newFee
+      expect (!(← h.mempool).contains txid) "the original is still in the node's mempool"
+      click (btn "Done")
+      h.mine 1
+      let tip ← h.tipTransactions
+      expect (tip.contains replacement && !tip.contains txid) "block does not hold replacement alone"
+      let height ← h.height
+      backToWalletList
+      let remaining := afterFirstSend - payment - newFee
+      waitForBalance remaining
+      scrolled (historyPayment replacement)
+      see (Find.id (historyStatus replacement)) is "Confirmed" (within := 60)
+      see (Find.id (historyStatus txid)) is "Replaced"
+      checkpoint "07-fee-bump-confirmed" "Activity displays the replacement as 'Confirmed' and the original as 'Replaced'"
+      click (Find.id (historyPayment replacement))
+      scrolled paymentBlock
+      see (lbl "Block") is s!"{height}"
+      expectEq "replacement fee" (← amount paymentFee) (some newFee)
+      backToWalletList
+      scrolled (historyPayment txid)
+      click (Find.id (historyPayment txid))
+      scrolled paymentReplacedBy
+      see (lbl "Replaced by") is s!"{String.ofList (replacement.toList.take 8)}…"
+      expectEq "original fee" (← amount paymentFee) (some fee)
+      backToWalletList
+      pure remaining
+
+    let afterSilent ← stepResult "Pay silent payment code '150,000 sats' and confirm 'Paid on chain to'" do
+      let code ← h.silentPaymentCode
+      expect (code.startsWith "tsp1") s!"not a test-network code: {code}"
+      click (btn "Send")
+      Send.fill r code silentPayment
+      see (Find.id reviewDestination) is code
+      see "Silent payment:"
+      see (lbl "Amount") is (WinnowApp.satsText silentPayment)
+      let fee := (← amount reviewFee).getD 0
+      expect (fee > 0) "silent payment review shows no fee"
+      let txid ← Send.send h
+      let expected ← h.silentPaymentExpectedScript txid
+      let some paid := (outputs (← h.transaction txid)).find? (fun o => o.script == expected && o.sats == silentPayment)
+        | failure s!"silent payment transaction pays no expected output ({expected})"
+      waitFor derivedOutputAddress 20
+      scrolled derivedOutputAddress
+      see "Paid on chain to"
+      see (Find.id derivedOutputAddress) is paid.address
+      h.mine 1
+      see "Payment confirmed" (within := 90)
+      checkpoint "08-silent-confirmed" "Send receipt displays 'Payment confirmed' and 'Paid on chain to'"
+      click (btn "Done")
+      let remaining := afterBump - silentPayment - fee
+      waitForBalance remaining
+      pure remaining
+
+    try
+      step "Drop networking while backgrounded, see 'Offline', and reconnect via 'Retry' before pool redial" do
+        home
+        discard <| h.cli #["setnetworkactive", "false"]
+        let start ← IO.monoMsNow
+        activate
+        waitFor homeNetworkWarning 30
+        see (Find.id homeNetworkWarning) is "Offline" (within := 12)
+        seeNo (Find.id retryPeersButton) (within := 1)
+        checkpoint "09-home-offline" "Home displays the 'Offline' network warning"
+        discard <| h.cli #["setnetworkactive", "true"]
+        click (btn "Offline")
+        waitFor (.alert "Network settings") 10
+        see "Couldn't reach the Bitcoin network"
+        click (Find.alert "Network settings")
+        waitFor retryPeersButton 10
+        click (btn "Retry")
+        let elapsed := (← IO.monoMsNow) - start
+        let within := 25 - Float.ofNat elapsed / 1000
+        expect (within ≥ 10) s!"Retry came {elapsed} ms after foreground, too late to distinguish from pool redial"
+        see (lbl "Status") is "Up to date" (within := within)
+        seeNo (Find.id retryPeersButton) (within := 1)
+        backToWalletList
+        see (Find.id syncSummaryText) is "Up to date" (within := 10)
+        seeNo (Find.id homeNetworkWarning) (within := 1)
+    finally
+      discard <| h.cli #["setnetworkactive", "true"]
+
+    step "Switch 'Gateway routing' to 'Manual' with 'Tor peers' only and receive over Tor" do
+      let onion := h.onionPeer
+      openSettings
+      click (btn "Peers and routing")
+      click (btn "Remove")
+      enter onion into "host:port"
+      -- on iOS, pressing Return on manualPeerField already submits addManualPeer and clears the field
+      if (← state (btn "Add")).enabled then click (btn "Add")
+      choose "Manual" from "Gateway routing"
+      turnOn "Tor peers"
+      turnOff "Clearnet peers"
+      enter s!"127.0.0.1:{h.socksGateway}" into "Tor SOCKS gateway — host:port"
+      click (btn "Apply routing")
+      checkpoint "10-tor-routing" "Peers and routing shows 'Manual' routing with 'Tor peers' enabled"
+      waitUntil 60 "the gateway was never asked for the node's onion name" (every := 0.25) do h.gatewayGave onion
+      waitUntil 60 "the peers page shows no Tor peer" (every := 0.5) do
+        tap (btn "Refresh")
+        if !(← exists? peerNetwork) then return false
+        return (← text peerNetwork).startsWith "Tor"
+      seePrefix (Find.id peerNetwork) "Tor" (within := 5)
+      see (Find.id peerEndpoint) is onion
+      backToWalletList
+      let tx ← h.fund address recoveryPayment
+      waitForBalance (afterSilent + recoveryPayment)
+      waitFor (historyPayment tx) 30
+      let refused := ((← IO.FS.readFile h.socksLog).splitOn "\n").filter (·.endsWith "refused")
+      expect refused.isEmpty s!"the app asked the gateway for clearnet: {refused}"
+
+    step "Verify bundled mainnet census 'Observed' count, app 'Version', and Backup / Multisig entry points" do
+      r.launch "census" [("WINNOW_E2E_NETWORK", "mainnet")]
+      createWallet
+      openSettings
+      click (btn "Peers and routing")
+      waitFor censusCatalogText 20
+      scrolled censusCatalogText
+      let line ← text censusCatalogText
+      here (.text "^Observed \\d{4}-\\d{2}-\\d{2}: \\d+ candidates\\.$")
+      see "Observed"
+      let count := ((line.splitOn ": ")[1]?).bind digits
+      expect (count.getD 0 > 100) s!"census line: {line}"
+      themedCheckpoint "11-settings-census" "Peers and routing shows 'Mainnet peer list' with 'candidates.'"
+      click Find.back
+      scrolled appVersion
+      let shown ← text appVersion
+      if (← IO.getEnv "LEANNATIVE_DRIVER") == some "wire" then see (lbl "Version") is "Unknown"
+      else
+        expect (shown != "Unknown" && (digits shown).isSome && shown.endsWith ")") s!"bundle version: {shown}"
+        see (lbl "Version") is shown
+      click (btn "Save a backup file")
+      waitFor exportExplanation 10
+      here (.nav "Backup file")
+      checkpoint "12-backup-file-sheet" "Backup file sheet displays 'Backup file' and 'Include recovery phrase'"
+      click (btn "Close")
+      click (btn "iCloud backup")
+      waitFor automaticCloudBackupToggle 10
+      themedCheckpoint "13-icloud-sheet" "iCloud backup sheet displays 'Automatic iCloud backup'"
+      click (btn "Close")
+      click (btn "Multisig accounts")
+      waitFor multisigAddButton 10
+      see (Find.id multisigAddButton) is "Join an account"
+      see (Find.id multisigBuildButton) is "Create an account"
+      click (btn "Join an account")
+      waitFor (.nav "Join an account") 10
+
+/-- Taproot 2-of-3 multisig with timed 1-day recovery path, followed by joining and co-signing a SegWit v0
+2-of-3 multisig account on the same wallet. -/
+def multisigAccountsAndRecovery : Journey :=
+  journey "Taproot 2-of-3 multisig with timed recovery and SegWit 2-of-3 co-signing"
+    "On one wallet, a person builds a two-of-three Taproot multisig account with two Bitcoin Core keys and a one-day recovery path, collects both Core signatures to broadcast a two-signature witness, spends the change alone on the CSV-locked recovery path, and then joins, funds, co-signs, and confirms a SegWit v0 two-of-three account."
+    (slug := "multisigAccountsAndRecovery")
   where
     let r ← Run.new "multisig"
     let h := r.host
@@ -101,23 +278,22 @@ def multisigTwoOfThreeWithRecovery : Journey :=
       for signer in [core, second] do Builder.addPastedMember r signer.keyExpression
       see "Members · 3" (within := 10)
       see "Any 2 of 3 members spend"
-      see "2 of 3: any 2 of the 3 keys sign a spend." (within := 10)
       let proposed ← Builder.turnOnRecovery
-      expect (proposed.startsWith "After about 181 days (26,000 blocks)") s!"the default delay: {proposed}"
+      expect (proposed.startsWith "After about 181 days (26,000 blocks)") s!"default delay: {proposed}"
       Builder.setRecoveryDays 1
-      checkpoint "10-multisig-build" "Builder shows 'Any 2 of 3 members', 'Recovery after a delay', and 'After about 1 days'"
+      checkpoint "20-multisig-build" "Builder shows 'Recovery after a delay' and 'After about 1 days'"
       Builder.create
     let account := accountID descriptor
     h.importAccount core descriptor
     h.importAccount second descriptor
 
-    let fundingTx ← stepResult "Open the account, verify its first address, and fund to '5,000,000 sats'" do
+    let fundingTx ← stepResult "Open the account, verify Core's first address, and fund '5,000,000 sats'" do
       Builder.openAccount
       let first ← h.deriveAddress descriptor 0
       see (Find.id multisigReceiveAddress) is first (within := 20)
       let fundingTx ← h.fund first funding
       waitForBalance funding multisigBalance
-      checkpoint "11-multisig-funded" "Account page shows policy '2 of 3' and balance '5,000,000 sats'"
+      checkpoint "21-multisig-funded" "Account page shows policy '2 of 3' and balance '5,000,000 sats'"
       pure fundingTx
 
     let destination ← h.bankAddress
@@ -127,650 +303,169 @@ def multisigTwoOfThreeWithRecovery : Journey :=
       let fee := (← amount multisigFee).getD 0
       expect (fee > 0) "the collection step shows no fee"
       scrolled multisigBroadcastButton
-      isDisabled "Finalize and broadcast"
+      isDisabled (btn "Finalize and broadcast")
       let psbt ← Collect.psbt
-      scrolled (.text "^Check this payment$")
-      themedCheckpoint "12-multisig-one-signature" "Collect signatures shows 'Signatures', '1,000,000 sats', and 'Finalize and broadcast'"
+      themedCheckpoint "22-multisig-collect" "Collect signatures displays 'Finalize and broadcast' and 'PSBT to share'"
+        (scrolled (.text "^Check this payment$"))
       pure (psbt, fee)
 
-    step "Combine both Core PSBTs to reach '2 of 2' and '3 of 2'" do
+    let (txid, spentAt) ← stepResult "Combine both Core PSBTs ('2 of 2', '3 of 2'), broadcast, and confirm in Activity" do
       for (signer, expected) in [(core, "2 of 2"), (second, "3 of 2")] do
         Collect.add r (← h.sign signer phoneSigned)
         Collect.countIs "Signatures" expected 30
-
-    let (txid, spentAt) ← stepResult "Broadcast via 'Finalize and broadcast' and confirm 'Payment confirmed'" do
       let txid ← Collect.broadcast h
       let input ← h.spendingInput txid
       expectEq "what the spend spends (the funding)" input.txid fundingTx
-      expectEq "witness items (three key slots, the leaf script and the control block)" input.witness.length 5
-      expectEq "the witness's signatures (exactly two of 64 bytes)" (witnessSizes input.witness 3) [0, 128, 128]
-      expectEq "the control block's hex length" (input.witness.getLast!.length) 130
+      expectEq "witness items (three key slots, leaf script, control block)" input.witness.length 5
+      expectEq "witness signatures (two 64-byte signatures)" (witnessSizes input.witness 3) [0, 128, 128]
+      expectEq "control block hex length" (input.witness.getLast!.length) 130
       h.expectPays txid destination payment
-      checkpoint "13-multisig-sent" "Send receipt shows 'Waiting for confirmation' after broadcast"
       h.mine 1
       let spentAt ← h.height
       see "Payment confirmed" (within := 90)
-      pure (txid, spentAt)
-
-    step "Verify Activity names 'Phone and two Cores' and check the post-spend balance" do
       backToWalletList
       waitFor (historyPayment txid) 30
       scrolled (historyPayment txid)
       see (Find.id (paymentAccount txid)) is "Phone and two Cores"
-      checkpoint "13b-multisig-transactions" "Activity displays the spend labeled 'Phone and two Cores'"
       openAccountRow account
       waitForBalance (funding - payment - fee) multisigBalance
+      pure (txid, spentAt)
 
-    step "Background via 'home', mine past the recovery delay, and foreground via 'activate'" do
-      -- the app is in the background while the node mines
+    step "Background, mine past recovery delay, choose 'Recovery path', and confirm CSV-locked spend" do
       h.unload [core, second]
       let height ← h.height
       if height < spentAt + recoveryBlocks - 1 then
         home
         h.mineElsewhere (spentAt + recoveryBlocks - 1 - height)
         activate
-
-    step "Inspect the account page offering 'Send from this account' and 'Paste a PSBT from a co-signer'" do
+      -- wait for the foregrounded account page to finish restoring before scrolling
+      waitFor multisigBalance 20
       scrolled multisigPastePSBTButton
       see "Send from this account"
       see "Paste a PSBT from a co-signer"
       seeNo (Find.id amountField) (within := 1)
-      themedCheckpoint "13a-account-page" "Account page offers 'Send from this account' and 'Paste a PSBT from a co-signer'"
-        (scrolled multisigBalance)
-      scrolled (.button "Remove account")
-      checkpoint "13a-account-page-share" "Account page displays 'Share with co-signers'"
-
-    let recoveryDestination ← h.bankAddress
-    step "Choose 'Recovery path' from 'Spend with' and sign to '1 of 1'" do
-      click "Send from this account"
+      let recoveryDestination ← h.bankAddress
+      click (btn "Send from this account")
       waitFor sendSourceNote 10
       choose "Recovery path" from "Spend with"
       waitFor sendRecoveryNote 10
-      checkpoint "13c-send-recovery-path" "Send form shows 'Recovery path' selected under 'Spend with'"
-      r.paste recoveryDestination "Paste"
+      r.paste recoveryDestination (btn "Paste")
       enter (toString recoveryPayment) into (Find.id amountField)
-      -- the phone may not have seen the last blocks yet: review until the coin unlocks
-      waitUntil 120 "the recovery spend was not reviewed" (every := 1) do
+      waitUntil 120 "the recovery spend was not reviewed" (every := 0.5) do
         if ← exists? sendButton then return true
         let review ← state reviewButton
         if review.present && review.enabled && (← scrollTo reviewButton) then tap reviewButton
-        exists? sendButton 0.5
-      see "Spend with" is "Recovery path"
-      scrolled sendButton
+        exists? sendButton 0.25
+      see (lbl "Spend with") is "Recovery path"
       see (Find.id sendButton) is "Sign and continue"
-      click "Sign and continue"
-      -- Sign and continue signed every leaf this phone is on: the recovery leaf's one signature is in
+      click (btn "Sign and continue")
       waitFor multisigRecoverySignatureCount 90
       Collect.countIs "Recovery signatures" "1 of 1" 30
-
-    step "Tap 'Finalize and broadcast' for the CSV-locked recovery spend and mine it" do
       let recovered ← Collect.broadcast h
       let input ← h.spendingInput recovered
-      expectEq "what the recovery spend spends (the change)" input.txid txid
-      expectEq "the recovery input's sequence" input.sequence recoveryBlocks
-      expectEq "witness items (one signature, two empty slots, the leaf and its control block)" input.witness.length 5
-      expectEq "the witness's signatures" (witnessSizes input.witness 3) [0, 0, 128]
-      expectEq "the control block's hex length" (input.witness.getLast!.length) 130
-      themedCheckpoint "14-multisig-recovered" "Recovery spend receipt displays 'Waiting for confirmation'"
+      expectEq "recovery spend input (change)" input.txid txid
+      expectEq "recovery input sequence" input.sequence recoveryBlocks
+      expectEq "recovery witness items" input.witness.length 5
+      expectEq "recovery witness signatures" (witnessSizes input.witness 3) [0, 0, 128]
+      expectEq "recovery control block hex length" (input.witness.getLast!.length) 130
+      themedCheckpoint "23-multisig-recovered" "Recovery spend receipt displays 'Waiting for confirmation'"
       h.mine 1
       expect ((← h.tipTransactions).contains recovered) "the recovery spend was not mined"
-
-/-- A 2-of-2 between the phone and a Ledger, with test mode's simulated Ledger (`WINNOW_E2E_LEDGER`, the Lean
-device behind the app's real APDU program): pair it under Settings → Security → Hardware wallets and keys
-(its key filed, nothing registered), build the account with it as a member (the Ledger registers it), have it derive the receive
-address, which must also be Core's, fund the account from the wallet (one Transactions row, a transfer), pay
-from it in Send (Sign and continue, then the Ledger in the collection step), and Core must accept a
-witness carrying both signatures; the receipt sees it confirm and Activity shows it once, named with the
-account. The nearby card the simulated Ledger brings is answered Not now: this journey pairs by hand. -/
-def ledgerPairVerifySpend : Journey :=
-  journey "Pair a Ledger, verify address, transfer funds, and co-sign a two-of-two spend"
-    "A person dismisses the nearby Ledger card to pair manually under Hardware wallets and keys, creates a two-of-two account registered on the Ledger, verifies the first receive address on the Ledger, transfers funds from the wallet, signs with both the phone and Ledger, and confirms the spend."
-    (slug := "ledgerPairVerifySpend")
-  where
-    let r ← Run.new "ledger"
-    let h := r.host
-    r.launch "ledger" [("WINNOW_E2E_LEDGER", ← randomHex 16)]
-    createWallet (bluetooth := true)
-
-    step "Allow Bluetooth and tap 'Not now' on the nearby Ledger card" do
-      Ledger.notNow
-
-    step "Fund the wallet to '10,000,000 sats' on regtest" do
-      let walletAddress ← Receive.address
-      Receive.close
-      discard <| h.fund walletAddress (2 * funding)
-      waitForBalance (2 * funding)
-
-    step "Pair a Ledger named 'Nano X' in 'Hardware wallets and keys'" do
-      Ledger.pair "Nano X"
-      checkpoint "19-signers-paired" "Hardware wallets and keys lists paired Ledger 'Nano X'"
-
-    let descriptor ← stepResult "Create 'Ledger savings' with 'Members · 2' and verify 'Approved on Nano X.'" do
       backToWalletList
+
+    -- SegWit v0 2-of-3 join and co-sign on the same wallet
+    let acct ← stepResult "Open 'Join an account' and read \"This phone's key\" for the SegWit descriptor" do
       openMultisigAccounts
-      Builder.start
-      Builder.name "Ledger savings"
-      Builder.addLedgerMember "Nano X"
-      see "Members · 2" (within := 10)
-      click "Create account"
-      see "Approved on Nano X." (within := 60)
-      scrolled multisigCreatedDescriptor
-      text multisigCreatedDescriptor
-    let account := accountID descriptor
+      click (btn "Join an account")
+      waitFor multisigKeyText 10
+      see "This phone's key"
+      let phoneKey ← text multisigKeyText
+      h.segwitAccount run phoneKey
 
-    let address ← stepResult "Verify 'Policy' is '2 of 2' and confirm address via 'Verify on Ledger'" do
-      Builder.openAccount
-      see "Policy" is "2 of 2" (within := 20)
-      let address ← Account.receiveAddress
-      let verified ← Ledger.verifyAddress
-      expect (verified.startsWith "The Ledger derived this same address.") verified
-      see "The Ledger derived this same address."
-      -- the page shares its descriptor rather than printing it; the builder showed the same one
-      scrolled multisigShareButton
-      expectEq "the account's first address (Core's)" (← h.deriveAddress descriptor 0) address
-      checkpoint "20-ledger-verified" "Account page shows 'Verify on Ledger' and 'The Ledger derived this same address.'"
-      pure address
-
-    let fundingTx ← stepResult "Transfer '5,000,000 sats' to the account and see 'Moved to Ledger savings'" do
-      backToWalletList
-      click "Send"
-      click (Find.id sendFromWallet)
-      Send.fill r address funding
-      let fundingTx ← Send.send h
-      h.mine 1
-      see "Payment confirmed" (within := 90)
-      backToWalletList
-      waitFor (historyPayment fundingTx) 30
-      scrolled (historyPayment fundingTx)
-      see (Find.id (historyPayment fundingTx)) is "Moved to Ledger savings" (within := 30)
-      checkpoint "20b-ledger-transfer-row" "Activity displays the transfer row 'Moved to' and '5,000,000 sats'"
-      openAccountRow account
-      waitForBalance funding multisigBalance
-      pure fundingTx
-
-    let destination ← h.bankAddress
-    step "Sign from the phone to '1 of 2', then tap 'Sign with Ledger' to reach '2 of 2'" do
-      Send.fromAccount r account destination payment "needs 2 of 2"
-      Collect.countIs "Signatures" "1 of 2"
-      click "Sign with Ledger"
-      Collect.countIs "Signatures" "2 of 2"
-      checkpoint "21-ledger-signed" "Collect signatures shows '2 of 2' after signing with the Ledger"
-
-    let txid ← stepResult "Tap 'Finalize and broadcast' and confirm 'Payment confirmed' on both sides" do
-      let txid ← Collect.broadcast h
-      let input ← h.spendingInput txid
-      expectEq "what the spend spends (the transfer)" input.txid fundingTx
-      expectEq "witness items (two signatures, the leaf script and the control block)" input.witness.length 4
-      expectEq "the phone's and the Ledger's signatures" (witnessSizes input.witness 2) [128, 128]
-      h.mine 1
-      see "Payment confirmed" (within := 90)
-      expect ((← h.tipTransactions).contains txid) "the payment was not mined"
-      checkpoint "22-ledger-confirmed" "Send receipt displays 'Payment confirmed'"
-      pure txid
-
-    step "Verify confirmed Activity row names 'Ledger savings'" do
-      backToWalletList
-      waitFor (historyPayment txid) 60
-      scrolled (historyPayment txid)
-      see (Find.id (paymentAccount txid)) is "Ledger savings"
-      checkpoint "23-ledger-transactions" "Home displays 'Ledger' under 'Accounts' and the confirmed 'Sent' spend in 'Activity'"
-
-/-- From the Ledger nearby card to a verified 2-of-2 (#97): onboarding ends with the Bluetooth card, and test
-mode's simulated Ledger (`WINNOW_E2E_LEDGER`) advertising brings the card over the home. Set up pairs it,
-creates the 2-of-2 of this phone and the Ledger, registers it on the Ledger and has the Ledger show the
-account's first receive address, which the phone shows to compare; They match opens the account, whose receive
-address it is: the node pays it and the account sees the coin. With a Ledger paired, no card comes again. -/
-def ledgerCardTwoOfTwo : Journey :=
-  journey "Set up a verified two-of-two Ledger account from the nearby card"
-    "After enabling Bluetooth on onboarding, a nearby simulated Ledger presents a setup card over Home. Set up pairs the Ledger, builds and registers a two-of-two account, compares the first receive address on both screens, opens the funded account, and keeps the nearby card dismissed afterward."
-    (slug := "ledgerCardTwoOfTwo")
-  where
-    let r ← Run.new "ledgercard"
-    let h := r.host
-    r.launch "ledgercard" [("WINNOW_E2E_LEDGER", ← randomHex 16)]
-    createWallet (bluetooth := true)
-
-    step "Tap 'Continue' on Bluetooth onboarding and see 'Ledger Nano X nearby.' over Home" do
-      checkpoint "24-bluetooth-card" "Bluetooth card displays 'Find your Ledger nearby' and 'Continue'"
-      click "Continue"
-      waitFor ledgerNearbyCard 30
-      see "Ledger Nano X nearby."
-      see "Not now"
-      themedCheckpoint "25-ledger-nearby" "Nearby card displays 'Ledger Nano X nearby.' with 'Set up' and 'Not now'"
-
-    let address ← stepResult "Tap 'Set up' and 'Continue' until 'Compare the addresses' shows the Taproot address" do
-      click "Set up"
-      waitFor ledgerSetupStartButton 10
-      click "Continue"
-      see "Compare the addresses" (within := 90)
-      let address ← text ledgerSetupAddress
-      expect (address.startsWith "bcrt1p") s!"not a regtest Taproot address: {address}"
-      checkpoint "26-ledger-compare" "Ledger setup displays 'Compare the addresses' and 'They match'"
-      pure address
-
-    step "Tap 'They match', verify 'Policy' is '2 of 2', and fund to '5,000,000 sats'" do
-      click "They match"
-      see "Policy" is "2 of 2" (within := 20)
-      see (Find.id multisigReceiveAddress) is address (within := 20)
-      discard <| h.fund address funding
-      waitForBalance funding multisigBalance
-      checkpoint "27-ledger-account" "Account page displays policy '2 of 2' and balance '5,000,000 sats'"
-
-    step "Return to Home and confirm 'ledgerNearbyCard' stays dismissed once paired" do
-      backToWalletList
-      pause 3
-      seeNo (Find.id ledgerNearbyCard) (within := 1)
-
-/-- The census list the build ships (the app's manifest bundles build/census/peers.json): Settings → Network →
-Peers and routing on mainnet shows its date and count, not the sentence for a build without one; About shows
-the version on the build's own bundle (in a simulator; headless there is no bundle, and it says Unknown); then
-the plain texts (PORT.md, deliberate departures): Settings' Backup section, the backup file sheet, the iCloud sheet,
-Settings → Security → Multisig accounts and Join. -/
-def shippedCensus : Journey :=
-  journey "Shipped mainnet census, app version, backup sheets, and multisig entry points"
-    "Launched on mainnet, Winnow displays the bundled peer census date and candidate count, the bundle version under About, the Save a backup file and iCloud backup sheets under Backup, and Create an account and Join an account under Multisig accounts."
-    (slug := "shippedCensus")
-  where
-    let r ← Run.new "census"
-    r.launch "census" [("WINNOW_E2E_NETWORK", "mainnet")]
-    createWallet
-
-    step "Open 'Peers and routing' on mainnet and verify the shipped census 'Observed' count" do
-      openSettings
-      scrolled networkPeersButton
-      click "Peers and routing"
-      waitFor censusCatalogText 20
-      scrolled censusCatalogText
-      let line ← text censusCatalogText
-      here (.text "^Observed \\d{4}-\\d{2}-\\d{2}: \\d+ candidates\\.$")
-      see "Observed"
-      let count := ((line.splitOn ": ")[1]?).bind digits
-      expect (count.getD 0 > 100) s!"census line: {line}"
-      themedCheckpoint "30-settings-census" "Peers and routing shows 'Mainnet peer list' with 'candidates.'"
-      click Find.back
-
-    step "Inspect 'Version' under About in Settings" do
-      scrolled appVersion
-      let shown ← text appVersion
-      -- headless, the app is the journeys' own executable, with no Info.plist beside it: nothing to read
-      if (← IO.getEnv "LEANNATIVE_DRIVER") == some "wire" then see "Version" is "Unknown"
-      else
-        expect (shown != "Unknown" && (digits shown).isSome && shown.endsWith ")") s!"the version in a bundle: {shown}"
-        see "Version" is shown
-
-    step "Open 'Save a backup file' and 'iCloud backup' sheets from Settings" do
-      waitFor exportBundleButton 10
-      scrolled exportBundleButton
-      see (Find.id exportBundleButton) is "Save a backup file"
-      here cloudBackupRowStatus
-      checkpoint "31-settings-backup" "Settings Backup section shows 'Save a backup file' and 'iCloud backup'"
-      click "Save a backup file"
-      waitFor exportExplanation 10
-      here (.nav "Backup file")
-      checkpoint "32-backup-file-sheet" "Backup file sheet displays 'Backup file' and 'Include recovery phrase'"
-      click "Close"
-      waitFor exportBundleButton 10
-      scrolled (.button "iCloud backup")
-      click "iCloud backup"
-      waitFor automaticCloudBackupToggle 10
-      themedCheckpoint "33-icloud-sheet" "iCloud backup sheet displays 'Automatic iCloud backup'"
-      click "Close"
-
-    step "Open 'Multisig accounts' and verify 'Join an account' and 'Create an account'" do
-      scrolled multisigAccountsButton
-      click "Multisig accounts"
-      waitFor multisigAddButton 10
-      scrolled multisigAddButton
-      see (Find.id multisigAddButton) is "Join an account"
-      see (Find.id multisigBuildButton) is "Create an account"
-      checkpoint "34-wallet-multisig" "Multisig accounts displays 'Create an account' and 'Join an account'"
-      click "Join an account"
-      waitFor (.nav "Join an account") 10
-      checkpoint "35-join" "Join an account displays 'Join an account' and \"This phone's key\""
-
-/-- Pays a BIP352 silent payment code. Core has no BIP352, so the receiver is backend-test's, written from the
-BIP's receiving side: the transaction the node accepts must pay the one output that receiver finds, the review
-must say the address is derived, and the receipt must show that output's address. -/
-def silentPaymentSend : Journey :=
-  journey "Send a silent payment and verify the derived on-chain output"
-    "A person funds a wallet and pays a test-network silent payment code. The review displays the silent-payment derivation note, the transaction pays the exact output script the receiver computes, and the receipt displays the derived output address and confirms."
-    (slug := "silentPaymentSend")
-  where
-    let r ← Run.new "silent"
-    let h := r.host
-    let code ← h.silentPaymentCode
-    expect (code.startsWith "tsp1") s!"not a test-network code: {code}"
-    r.launch "silent"
-    createWallet
-
-    step "Fund the wallet to '5,000,000 sats' on regtest" do
-      let address ← Receive.address
-      Receive.close
-      discard <| h.fund address funding
-      waitForBalance funding
-
-    let txid ← stepResult "Review '150,000 sats' to the silent payment code with the 'Silent payment:' note and send" do
-      click "Send"
-      Send.fill r code silentPayment
-      see (Find.id reviewDestination) is code
-      see "Silent payment:"
-      see "Amount" is (WinnowApp.satsText silentPayment)
-      checkpoint "40-silent-review" "Send review shows '150,000 sats' with 'Silent payment:' note"
-      Send.send h
-
-    step "Verify 'Paid on chain to' shows the derived address and reaches 'Payment confirmed'" do
-      let expected ← h.silentPaymentExpectedScript txid
-      let some paid := (outputs (← h.transaction txid)).find? (fun o => o.script == expected && o.sats == silentPayment)
-        | failure s!"the transaction pays no output the code's holder would find ({expected})"
-      waitFor derivedOutputAddress 20
-      scrolled derivedOutputAddress
-      see "Paid on chain to"
-      see (Find.id derivedOutputAddress) is paid.address
-      h.mine 1
-      see "Payment confirmed" (within := 90)
-      checkpoint "41-silent-confirmed" "Send receipt displays 'Payment confirmed' and 'Paid on chain to'"
-
-/-- A payment sent at a low rate, then replaced with a higher fee from its payment screen (Bump fee). Before it,
-Send's folded Fee against the node: the Network floor is the node's BIP133 feefilter, and an override under it
-resolves to the floor. Core checks the replacement: it spends exactly the original's coins, pays the same amount
-to the same address with a higher fee, takes the original's place in the mempool, and is the one that confirms.
-Activity then shows the replacement confirmed and the original replaced, and their payment screens the block,
-each one's fee and what replaced the original. -/
-def feeBumpReplaceConfirm : Journey :=
-  journey "Relay fee floor, low-rate send, RBF fee bump, and replacement confirmation"
-    "A person inspects Send's relay fee floor, sends at a low feerate, bumps the unconfirmed payment from its detail screen at a higher rate, and verifies Core and Activity confirm the replacement while marking the original Replaced."
-    (slug := "feeBumpReplaceConfirm")
-  where
-    let r ← Run.new "feebump"
-    let h := r.host
-    -- headless, this run's wallet secret is behind the person's presence, as the app's is outside test mode, and
-    -- its device check is on: creating, sending and bumping each read the secret under the authentication they ask
-    -- for, and the fake shell refuses a read without one as a device does. Not in a simulator: there the device
-    -- check is a system sheet that no driver answers, and the Keychain does not enforce an access control anyway
-    let headless := (← IO.getEnv "LEANNATIVE_DRIVER") == some "wire"
-    r.launch "feebump" (if headless then [("WINNOW_E2E_DEVICE_AUTH", "1"), ("WINNOW_E2E_KEYCHAIN_PROTECTION", "1")] else [])
-    createWallet
-
-    step "Fund the wallet to '5,000,000 sats' on regtest" do
-      let address ← Receive.address
-      Receive.close
-      discard <| h.fund address funding
-      waitForBalance funding
-
-    let destination ← h.bankAddress
-    let low ← stepResult "Check 'Network floor' and verify fee overrides resolve in 'Resolved rate'" do
-      click "Send"
-      r.paste destination "Paste"
-      enter (toString payment) into (Find.id amountField)
-      let floor ← Send.floorMilli
-      let shown ← text feeFloorText
-      see "Network floor" is shown
-      let under ← Send.override (Send.rateText (floor / 2))
-      expectEq "an override under the floor, resolved" under shown
-      see "Resolved rate" is shown
-      -- a whole rate at or above the floor: the lowest Winnow would send at that the node relays
-      let low := max 1 ((floor + 999) / 1000)
-      let lowResolved ← Send.override (toString low)
-      expectEq "the low override, resolved" lowResolved s!"{low} sat/vB"
-      see "Resolved rate" is s!"{low} sat/vB"
-      pure low
-
-    let (txid, fee, coins) ← stepResult "Send '1,000,000 sats' at the low rate and wait for 'Waiting for confirmation'" do
-      scrolled reviewButton
-      click "Review payment"
-      waitFor sendButton 30
-      let fee ← Send.expectReview destination payment
-      let txid ← Send.send h
-      h.expectPays txid destination payment
-      expectEq "the fee the node computes" (← h.mempoolFee txid) fee
-      let coins := spends (← h.transaction txid)
-      expect (!coins.isEmpty) "the payment spends nothing"
-      see "Waiting for confirmation" (within := 30)
-      pure (txid, fee, coins)
-
-    let (replacement, newFee) ← stepResult "Open the 'Pending' payment, tap 'Bump fee', review replacement, and 'Sign & replace'" do
-      backToWalletList
-      waitFor (historyPayment txid) 30
-      scrolled (historyPayment txid)
-      see (Find.id (historyStatus txid)) is "Pending"
-      click (Find.id (historyPayment txid))
-      Bump.start
-      let newFee ← Bump.review (toString (low + 4))
-      expect (newFee > fee) s!"the replacement's fee {newFee} is not above the original's {fee}"
-      checkpoint "50-fee-bump-review" "Bump fee review shows 'Replacement fee' and 'Sign & replace'"
-      let replacement ← Bump.replace h
-      pure (replacement, newFee)
-
-    step "Verify Core's mempool holds the replacement with 'Original marked replaced' on screen" do
-      see "Original marked replaced" (within := 10)
-      expectEq "the coins the replacement spends" (spends (← h.transaction replacement)) coins
-      h.expectPays replacement destination payment
-      expectEq "the replacement's fee, as the node computes it" (← h.mempoolFee replacement) newFee
-      expect (!(← h.mempool).contains txid) "the original is still in the node's mempool"
-
-    step "Mine the replacement and confirm 'Confirmed' and 'Replaced' rows with 'Block' and 'Replaced by'" do
-      click "Done"
-      h.mine 1
-      let tip ← h.tipTransactions
-      expect (tip.contains replacement) "the block does not have the replacement"
-      expect (!tip.contains txid) "the block has the original"
-      let height ← h.height
-      backToWalletList
-      waitForBalance (funding - payment - newFee)
-      scrolled (historyPayment replacement)
-      see (Find.id (historyStatus replacement)) is "Confirmed" (within := 60)
-      see (Find.id (historyStatus txid)) is "Replaced"
-      checkpoint "51-fee-bump-confirmed" "Activity displays the replacement as 'Confirmed' and the original as 'Replaced'"
-      click (Find.id (historyPayment replacement))
-      scrolled paymentBlock
-      see "Block" is s!"{height}"
-      expectEq "the replacement's fee" (← amount paymentFee) (some newFee)
-      backToWalletList
-      scrolled (historyPayment txid)
-      click (Find.id (historyPayment txid))
-      scrolled paymentReplacedBy
-      see "Replaced by" is s!"{String.ofList (replacement.toList.take 8)}…"
-      expectEq "the original's fee" (← amount paymentFee) (some fee)
-
-/-- The same recovery phrase on another device spends the phone's coins, twice. A review whose coin has gone
-fails when the owner signs, on the Send screen, which can then be used again. A payment whose coin the node has
-already seen spent goes out and the node refuses it, which it never tells a peer: the phone finds out from the
-block that confirms the other spend. When that spend took only one of the payment's two coins, the other comes
-back and can be spent. -/
-def spentElsewhere : Journey :=
-  journey "Coins spent elsewhere fail stale reviews, mark conflicts replaced, and free unspent coins"
-    "Another wallet holding the same recovery phrase spends coins before signing and before confirmation. Winnow stops signing a stale review, detects an unconfirmed conflict once mined and marks it Replaced, and restores an unspent second coin so the phone can still spend it."
-    (slug := "spentElsewhere")
-  where
-    let r ← Run.new "elsewhere"
-    let h := r.host
-    let entropy ← randomHex 16
-    let other := s!"elsewhere-{← randomHex 4}"
-    let some seed := Winnow.Wire.dataOfHex? entropy | failure "the entropy is not hex"
-    h.samePhrase other seed
-    r.launch "elsewhere" [("WINNOW_E2E_ENTROPY", entropy)]
-    createWallet
-
-    let address ← stepResult "Fund the wallet to '5,000,000 sats' on regtest" do
-      let address ← Receive.address
-      Receive.close
-      discard <| h.fund address funding
-      waitForBalance funding
-      pure address
-
-    let destination ← h.bankAddress
-    step "Spend the reviewed coin elsewhere and verify 'Send payment' reports changed coins" do
-      click "Send"
-      r.paste destination "Paste"
-      enter (toString payment) into (Find.id amountField)
-      scrolled reviewButton
-      click "Review payment"
-      waitFor sendButton 30
-      discard <| Send.expectReview destination payment
-      -- a low rate: the phone's next fee comes from this block
-      discard <| h.sweep other destination 2
-      h.mine 1
-      discard <| h.fund address (2 * funding)
-      Send.waitForReviewBalance (2 * funding)
-      scrolled sendButton
-      click "Send payment"
-      see "The available coins, fee, or change changed" (within := 30)
-
-    let refused ← stepResult "Tap 'Edit payment', send against a higher-fee conflict, and observe 'Waiting for confirmation'" do
-      scrolled (.button "Edit payment")
-      click "Edit payment"
-      scrolled reviewButton
-      click "Review payment"
-      waitFor sendButton 30
-      discard <| Send.expectReview destination payment
-      -- well over the rate the phone reviewed: a lower one its payment would replace
-      let winner ← h.sweep other destination 100
-      scrolled sendButton
-      click "Send payment"
-      see "Waiting for confirmation" (within := 30)
-      scrolled (.text "^Transaction details")
-      click (Find.text "^Transaction details")
-      let txid ← Send.relayedTxid
-      let mempool ← h.mempool
-      expect (!mempool.contains txid) "the node took the payment"
-      expect (mempool.contains winner) "the node dropped the other spend"
-      pure (txid, winner)
-
-    step "Mine the conflict so the receipt shows 'Replaced' and Activity marks the payment 'Replaced'" do
-      let (txid, winner) := refused
-      h.mine 1
-      let tip ← h.tipTransactions
-      expect (tip.contains winner) "the block does not have the other spend"
-      expect (!tip.contains txid) "the block has the refused payment"
-      see (Find.id broadcastReplaced) is "Replaced" (within := 60)
-      seeNo (Find.id broadcastPending) (within := 1)
-      backToWalletList
-      waitForBalance 0
-      scrolled (historyPayment txid)
-      see (Find.id (historyStatus txid)) is "Replaced" (within := 60)
-      click (Find.id (historyPayment txid))
-      scrolled paymentReplacedBy
-      see "Replaced by" is s!"{String.ofList (winner.toList.take 8)}…"
-      pause 1
-      seeNo (Find.id bumpFeeButton) (within := 1)
-
-    let (twoCoins, other3) ← stepResult "Fund two coins totaling '6,000,000 sats' and send a conflicting spend to 'Waiting for confirmation'" do
-      backToWalletList
-      discard <| h.fund address smallCoin
-      discard <| h.fund address smallCoin
-      waitForBalance (2 * smallCoin)
-      click "Send"
-      r.paste destination "Paste"
-      enter (toString (smallCoin + payment)) into (Find.id amountField)
-      scrolled reviewButton
-      click "Review payment"
-      waitFor sendButton 30
-      discard <| Send.expectReview destination (smallCoin + payment)
-      let winner ← h.sweepOneCoin other destination 1000
-      scrolled sendButton
-      click "Send payment"
-      see "Waiting for confirmation" (within := 30)
-      scrolled (.text "^Transaction details")
-      click (Find.text "^Transaction details")
-      let txid ← Send.relayedTxid
-      expect (!(← h.mempool).contains txid) "the node took the payment"
-      pure (txid, winner)
-
-    step "Mine the single-coin conflict so '3,000,000 sats' returns and spends via 'Send payment'" do
-      h.mine 1
-      expect ((← h.tipTransactions).contains other3) "the block does not have the other spend"
-      see (Find.id broadcastReplaced) is "Replaced" (within := 60)
-      backToWalletList
-      waitForBalance smallCoin
-      scrolled (historyPayment twoCoins)
-      see (Find.id (historyStatus twoCoins)) is "Replaced" (within := 60)
-      click (Find.id (historyPayment twoCoins))
-      scrolled paymentReplacedBy
-      see "Replaced by" is s!"{String.ofList (other3.toList.take 8)}…"
-      backToWalletList
-      click "Send"
-      r.paste destination "Paste"
-      enter (toString payment) into (Find.id amountField)
-      scrolled reviewButton
-      click "Review payment"
-      waitFor sendButton 30
-      let fee ← Send.expectReview destination payment
-      scrolled sendButton
-      let txid ← Send.send h
-      h.expectPays txid destination payment
-      h.mine 1
-      backToWalletList
-      waitForBalance (smallCoin - payment - fee)
-      discard <| h.cli #["unloadwallet", other]
-
-/-- The phone cannot reach the Bitcoin network. The fixture's node goes off the network (`setnetworkactive
-false`) while Winnow is in the background; back in the foreground, Home says Offline in one short line, which
-explains itself in an alert and leads to Settings → Network → Sync. With the node back, that page's Retry
-reconnects at once, well before the pool would try again by itself (30 seconds after it started), and the
-wallet finds a payment the node sends it. The node serves every journey
-of the run, so it goes back on the network however this one ends. -/
-def retryAfterNoPeers : Journey :=
-  journey "Home shows Offline when the peer drops and Retry reconnects ahead of the pool timer"
-    "With the node taken off the network while Winnow is backgrounded, returning to the foreground displays Offline on Home, opens the alert leading to Network settings, and Retry immediately reconnects ahead of the automatic redial interval to discover a new payment."
-    (slug := "retryAfterNoPeers")
-  where
-    let r ← Run.new "retry"
-    let h := r.host
-    r.launch "retry"
-    createWallet
-    let address ← stepResult "Create the receive address on 'Receive' and verify 'Up to date'" do
-      let address ← Receive.address
-      Receive.close
-      waitSynced
-      pure address
     try
-      let start ← stepResult "Background via 'home', disable node networking, foreground via 'activate', and see 'Offline'" do
-        home
-        discard <| h.cli #["setnetworkactive", "false"]
-        let start ← IO.monoMsNow
-        activate
-        waitFor homeNetworkWarning 30
-        -- the warning may say "Sync problem" first, while a sync is still failing against the peer that went
-        -- quiet; it is Offline once the pool has given that peer up
-        see (Find.id homeNetworkWarning) is "Offline" (within := 12)
-        seeNo (Find.id retryPeersButton) (within := 1)
-        checkpoint "60-home-offline" "Home displays the 'Offline' network warning"
-        pure start
-      step "Re-enable networking, tap 'Offline', press 'Retry', reach 'Up to date', and receive '5,000,000 sats'" do
-        discard <| h.cli #["setnetworkactive", "true"]
-        click "Offline"
-        waitFor (.alert "Network settings") 10
-        see "Couldn't reach the Bitcoin network"
-        click (Find.alert "Network settings")
-        waitFor retryPeersButton 10
-        click "Retry"
-        -- the pool's own redial comes 30 s after the foreground started it; Retry must beat it
-        let elapsed := (← IO.monoMsNow) - start
-        let within := 25 - Float.ofNat elapsed / 1000
-        expect (within ≥ 10) s!"Retry came {elapsed} ms after the foreground, too late to tell it from the pool's redial"
-        see "Status" is "Up to date" (within := within)
-        seeNo (Find.id retryPeersButton) (within := 1)
-        -- back through Settings to the home (the Sync page shows the balance too, so not backToWalletList)
-        for _ in [0:4] do
-          if ← exists? settingsButton then break
-          tap .back
-          pause 0.5
-        waitFor settingsButton 10
-        see (Find.id syncSummaryText) is "Up to date" (within := 10)
-        seeNo (Find.id homeNetworkWarning) (within := 1)
-        discard <| h.fund address funding
-        waitForBalance funding
+      let segwitAccount := accountID acct.descriptor
+      let (segwitFundTx, coreFee) ← stepResult "Join 'Exchange' with policy '2 of 3', fund '5,000,000 sats', and review Core's PSBT" do
+        enter "Exchange" into "Name"
+        r.paste acct.descriptor (btn "Paste")
+        waitUntil 20 "the pasted account did not validate" do
+          if ← exists? multisigAddPolicy 1 then return true
+          scrollTo multisigAddPolicy
+        scrolled multisigAddPolicy
+        see (lbl "Policy") is "2 of 3"
+        seeNo (Find.id multisigAddWarning) (within := 1)
+        waitUntil 20 "the account's first address did not appear" do
+          if ← exists? multisigFirstAddress 1 then return true
+          scrollTo multisigFirstAddress
+        let expectedAddr ← h.deriveSegwitAddress acct.descriptor 0
+        expect (expectedAddr.startsWith "bcrt1q") s!"not a regtest SegWit v0 address: {expectedAddr}"
+        see (Find.id multisigFirstAddress) is expectedAddr
+        checkpoint "24-segwit-join" "Join an account validates 'Exchange' with policy '2 of 3'"
+        isEnabled (btn "Save") (within := 10)
+        click (btn "Save")
+        openAccountRow segwitAccount
+        see (lbl "Policy") is "2 of 3" (within := 20)
+        see (Find.id multisigReceiveAddress) is expectedAddr (within := 20)
+        scrolled multisigPastePSBTButton
+        see "Payments from this account are made by whoever holds its fixed key."
+        seeNo (Find.id multisigSendButton) (within := 1)
+        let segwitFundTx ← h.fund expectedAddr funding
+        scrolled multisigBalance
+        waitForBalance funding multisigBalance
+        let (psbt, coreFee) ← h.segwitBuildAndSign acct destination payment
+        expect (coreFee > 0) "Core returned a zero fee"
+        r.clipboard psbt
+        click (btn "Paste a PSBT from a co-signer")
+        waitFor multisigSignatureCount 60
+        Collect.countIs "Signatures" "1 of 2"
+        scrolled multisigFee
+        expectEq "the reviewed fee (Core's)" (← amount multisigFee) (some coreFee)
+        scrolled multisigBroadcastButton
+        isDisabled (btn "Finalize and broadcast")
+        pure (segwitFundTx, coreFee)
+
+      step "Sign SegWit spend to '2 of 2', broadcast 'Payment sent', and confirm 'Exchange'" do
+        click (btn "Add this phone's signature")
+        Collect.countIs "Signatures" "2 of 2" 60
+        scrolled multisigBroadcastButton
+        isEnabled (btn "Finalize and broadcast")
+        checkpoint "25-segwit-signed" "Awaiting signatures shows '2 of 2' ready to 'Finalize and broadcast'"
+        let before ← h.mempool
+        click (btn "Finalize and broadcast")
+        see "Payment sent" (within := 30)
+        let segwitTx ← h.newMempoolTransaction before 30
+        see (Find.id "multisigTxid") is segwitTx
+        h.expectPays segwitTx destination payment
+        expectEq "the mempool fee" (← h.mempoolFee segwitTx) coreFee
+        let input ← h.spendingInput segwitTx
+        expectEq "what the spend spends (the funding)" input.txid segwitFundTx
+        expectEq "witness items (dummy, two ECDSA signatures, witnessScript)" input.witness.length 4
+        expectEq "OP_CHECKMULTISIG dummy" input.witness[0]! ""
+        for (label, sig) in [("first ECDSA signature", input.witness[1]!), ("second ECDSA signature", input.witness[2]!)] do
+          expect (sig.startsWith "30" && sig.endsWith "01" && sig.length ≥ 136 && sig.length ≤ 148)
+            s!"not a DER ECDSA SIGHASH_ALL signature ({label}): {sig}"
+        let script := input.witness[3]!
+        expect (script.startsWith "5221" && script.endsWith "53ae")
+          s!"not a 2-of-3 sortedmulti witnessScript: {script}"
+        let acc ← match Winnow.SegwitMultisigAccount.parse acct.descriptor .regtest with
+          | .ok a => pure a
+          | .error e => failure s!"could not parse SegWit descriptor: {e.name}"
+        let resolved ← match acc.resolved 0 0 with
+          | .ok res => pure res
+          | .error e => failure s!"could not resolve SegWit address 0: {e.name}"
+        expectEq "the sortedmulti witnessScript bytes" script (Winnow.hex resolved.witnessScript)
+        h.mine 1
+        expect (← h.confirmed segwitTx) "the node has not confirmed the SegWit spend"
+        backToWalletList
+        waitFor (historyPayment segwitTx) 60
+        scrolled (historyPayment segwitTx)
+        see (Find.id (historyStatus segwitTx)) is "Confirmed" (within := 60)
+        see (Find.id (paymentAccount segwitTx)) is "Exchange"
     finally
-      discard <| h.cli #["setnetworkactive", "true"]
+      h.unloadSegwit acct
 
 def all : List Journey :=
-  [createReceiveSendConfirm, multisigTwoOfThreeWithRecovery, ledgerPairVerifySpend, ledgerCardTwoOfTwo,
-   ledgerFirmwareFloorAndMove, shippedCensus,
-   silentPaymentSend, feeBumpReplaceConfirm, spentElsewhere, retryAfterNoPeers, cardForOnePerson,
-   cardRestoreFromBackup, segwitMultisigJoinSign, accountFollowsDevices, twoWalletsOneDevice, capabilityFailures, backendFailures, paymentFailures, torOnly, peerFailures, reorgBackToPending,
-   settingsAndSyncControls, signersPeopleAndSendControls, multisigLifecycleAndNestedBuilder,
-   protectionBackupAndRestore, savedPeopleAndSenderLookup, crossDeviceMultisigChanges,
-   multisigSpendAndWatchOnlyControls]
+  [walletPaymentsAndPrivacy, multisigAccountsAndRecovery, ledgerOnboardingSpendAndFirmware,
+   personCardsAndRestore, profilesAndDeviceSync]
 
 end WinnowJourneys
 

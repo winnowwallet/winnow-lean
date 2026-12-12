@@ -30,7 +30,7 @@ Needs bitcoind and bitcoin-cli (`TestKit.Regtest.findTool`). Run from `Lean/`; `
 runs it against the pinned release. Regtest only: it makes its own chain and its coins are worth nothing. -/
 
 open Winnow Winnow.Keys Lean TestKit
-open TestKit.Regtest (Node startNode btc)
+open TestKit.Regtest (Node withNode btc)
 open MultisigAccount (OutputCoordinate)
 
 initialize nodeRef : IO.Ref (Option Node) ← IO.mkRef none
@@ -62,7 +62,7 @@ def sats (j : Json) : IO Int64 := do
 def hexOf (s : String) : IO ByteArray := match Wire.dataOfHex? s with
   | some b => pure b | none => throw (IO.userError s!"hex {s}")
 
-def bank := "bank"
+def bank := "w"
 /-- Holds no private key: makes the PSBTs. -/
 def watch := "watch"
 /-- Holds FIXED's private half, standing in for a key service. -/
@@ -284,12 +284,11 @@ def run : TM Unit := do
 
 def main : IO UInt32 := runMain "segwit-regtest" (progress := true) do
   let dir := s!"/tmp/winnow-segwit-core-{← IO.monoNanosNow}"
-  let n ← startNode dir (filters := false)
-  nodeRef.set (some n)
+  IO.FS.createDirAll dir
   try
-    discard <| cli #["-named", "createwallet", s!"wallet_name={bank}"]
-    mine 101
-    runTest "segwit multisig with Bitcoin Core" run
+    withNode dir (filters := false) fun n => do
+      nodeRef.set (some n)
+      discard <| n.ensureBankWallet bank
+      runTest "segwit multisig with Bitcoin Core" run
   finally
-    n.stop
     discard <| (IO.FS.removeDirAll dir).toBaseIO

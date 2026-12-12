@@ -796,8 +796,9 @@ def backgroundRuns : IO Unit := do
   env.modify fun c => { c with active := true }
   check "background: refused while the scene is active" (!(← Real.runBackgroundSync env {}) && !(← env.get).backgroundRunning)
   -- testColdBackgroundRunOpensTheWalletScansAndTearsDown (a custom signet, an unreachable peer)
+  let customSignet := Winnow.Net.NetworkParams.customSignet (ByteArray.mk #[0x51]) 38_401
   let vars := [("WINNOW_E2E", "1"), ("WINNOW_E2E_RUN", "background"), ("WINNOW_E2E_ENTROPY", "000102030405060708090a0b0c0d0e0f"),
-               ("WINNOW_E2E_PEER", "127.0.0.1:1"), ("WINNOW_E2E_CHALLENGE", "51")]
+               ("WINNOW_E2E_PEER", "127.0.0.1:1")]
   match WinnowApp.E2E.resolve (fun k => vars.lookup k) with
   | .active mode =>
     let root ← IO.FS.createTempDir
@@ -805,7 +806,7 @@ def backgroundRuns : IO Unit := do
     IO.FS.createDirAll dir
     let ks := Winnow.inMemoryKeyStore (← IO.mkRef {})
     discard <| (Wallet.create .signet ks (some (System.FilePath.mk dir / "wallet.json")) mode.entropy).run
-    let env ← Real.Env.new { keyStore := ks, fetch := fun _ => throw (.other "offline"), networkParams := mode.networkParams, peerCount := 1 }
+    let env ← Real.Env.new { keyStore := ks, fetch := fun _ => throw (.other "offline"), networkParams := customSignet, peerCount := 1 }
     let booted ← Real.openWallet env .signet dir
     check "cold background run: boot opens the wallet without networking" ((booted matches .opened _) && (← env.get).stack.isNone)
     let settings : Settings := { network := .signet, signet := { manualPeers := ["127.0.0.1:1"] } }
@@ -2334,8 +2335,15 @@ def testModeSeed : IO Unit := do
       matches .missingPinnedEntropy)
   check "test mode: entropy that is not hex pins nothing" (resolve [("WINNOW_E2E_ENTROPY", "abandon")] matches .missingPinnedEntropy)
   check "test mode: nothing set pins nothing" (resolve [] matches .missingPinnedEntropy)
-  check "test mode: the launch reads one seed variable"
-    (WinnowApp.e2eVariables.filter (fun v => v == "WINNOW_E2E_ENTROPY" || v == "WINNOW_E2E_MNEMONIC") == ["WINNOW_E2E_ENTROPY"])
+  check "test mode: WINNOW_E2E_LEDGER_OS and WINNOW_E2E_LEDGER_MODEL resolve cleanly"
+    (match resolve [("WINNOW_E2E_ENTROPY", "000102030405060708090a0b0c0d0e0f"),
+                    ("WINNOW_E2E_LEDGER_OS", "2.5.0"), ("WINNOW_E2E_LEDGER_MODEL", "stax")] with
+     | .active m => m.ledgerOS == some "2.5.0" && m.ledgerModel == some "stax"
+     | _ => false)
+  check "test mode: the launch reads one seed variable and includes Ledger firmware overrides"
+    (WinnowApp.e2eVariables.filter (fun v => v == "WINNOW_E2E_ENTROPY" || v == "WINNOW_E2E_MNEMONIC") == ["WINNOW_E2E_ENTROPY"] &&
+     WinnowApp.e2eVariables.contains "WINNOW_E2E_LEDGER_OS" &&
+     WinnowApp.e2eVariables.contains "WINNOW_E2E_LEDGER_MODEL")
 
 /-- A network's wallets on disk: the first in the network's own directory, the others in numbered slots,
 found by their `wallet.json` and by nothing else; which was open last is one small file that may be wrong. -/
@@ -3271,9 +3279,7 @@ def looksSecretCases : IO Unit := do
   let ent16 := ByteArray.mk (Array.replicate 16 0xAB)
   let words16 := match Winnow.Keys.BIP39.mnemonic ent16 with | .ok w => w | .error _ => ""
   let baseMode : WinnowApp.E2E.Mode :=
-    { runID := "unit", peer := none, challenge := none, entropy := some ent16, reset := false,
-      clipboard := none, forcedNetwork := none, requireDeviceAuthentication := false,
-      controlFile := none, peerCount := none, syncIntervalSeconds := none }
+    { runID := "unit", entropy := some ent16 }
   let noSeedMode := { baseMode with entropy := none }
   let emptySeedMode := { baseMode with entropy := some ByteArray.empty }
   let nonBip39SeedMode := { baseMode with entropy := some (ByteArray.mk #[0xDE, 0xAD, 0xBE, 0xEF]) }
@@ -3573,21 +3579,6 @@ def pureHelperEdgeCases : IO Unit := do
     (!WinnowApp.E2E.isWhitespaceCluster "" &&
      wsScalars.all (fun n => WinnowApp.E2E.isWhitespaceCluster (String.singleton (Char.ofNat n))) &&
      nonWsScalars.all (fun n => !WinnowApp.E2E.isWhitespaceCluster (String.singleton (Char.ofNat n))))
-
-  -- E2E.swiftInt?
-  check "E2E.swiftInt? covers empty, lone signs, non-digits, signed/unsigned values, and int64 bounds"
-    (WinnowApp.E2E.swiftInt? "" == none &&
-     WinnowApp.E2E.swiftInt? "+" == none &&
-     WinnowApp.E2E.swiftInt? "-" == none &&
-     WinnowApp.E2E.swiftInt? "12a" == none &&
-     WinnowApp.E2E.swiftInt? "0" == some 0 &&
-     WinnowApp.E2E.swiftInt? "42" == some 42 &&
-     WinnowApp.E2E.swiftInt? "+42" == some 42 &&
-     WinnowApp.E2E.swiftInt? "-42" == some (-42) &&
-     WinnowApp.E2E.swiftInt? "9223372036854775807" == some 9223372036854775807 &&
-     WinnowApp.E2E.swiftInt? "9223372036854775808" == none &&
-     WinnowApp.E2E.swiftInt? "-9223372036854775808" == some (-9223372036854775808) &&
-     WinnowApp.E2E.swiftInt? "-9223372036854775809" == none)
 
 def main : IO UInt32 := runMain "records-test" do
   let root ← IO.FS.createTempDir
