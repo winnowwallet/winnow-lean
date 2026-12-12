@@ -121,22 +121,30 @@ def restoreLabel (b : CloudBackupInfo) : String :=
 def cloudRestoreSheet (m : Model) (inner : List H) : H :=
   let c := m.cloud
   let o := m.onboarding
-  formSheet "Restore from iCloud" (some .closeSheet) [closeBar "Close"]
-    ((if o.restored || m.walletID.isSome then
-       [.section "" ""
-         ([ body "Your wallet is restored. Keep Winnow open to check for newer payments and finish this device’s automatic backup." ] ++
-          (match c.restoreNotice with | some n => [body n] | none => []) ++
-          [ .button "Continue" .primary (some .finishOnboarding) ])]
-      else
-       [.section "Choose a saved backup" "Use the same Apple Account and enable Passwords & Keychain. Backups may take time to appear on a new device. Restoring never replaces a wallet already on this phone."
-         ((c.available.map fun b =>
-             .identified (Ids.cloudRestoreBackupButton b.id)
-               (Html.symbol "icloud.and.arrow.down" (.button (restoreLabel b) .plain (if o.restoring then none else some (.cloud (.restore b.id)))))) ++
-          (if c.available.isEmpty && !c.busy then [body "No backup found for this network yet."] else []) ++
-          [ .button "Check again" .plain (if o.restoring || c.busy then none else some (.cloud .checkAgain)) ])]) ++
-     (if o.restoring || c.busy then [.progress (if o.restoring then "Restoring wallet…" else "Checking iCloud…")] else []) ++
-     (match o.restoreError with | some e => [caption e] | none => []) ++
-     (match c.issue with | some i => [caption i.message] | none => [])) inner (largeTitle := true)
+  let content : List H :=
+    if o.restored || m.walletID.isSome then
+      let notes : List H :=
+        (match o.restoreError with | some e => [caption e] | none => []) ++
+        (match c.issue with | some i => [caption i.message] | none => [])
+      [.section "" ""
+        ([ body "Your wallet is restored. Keep Winnow open to check for newer payments and finish this device’s automatic backup." ] ++
+         (match c.restoreNotice with | some n => [body n] | none => []) ++
+         [ .button "Continue" .primary (some .finishOnboarding) ])] ++
+      (if notes.isEmpty then [] else [.section "" "" notes])
+    else
+      -- Progress and errors stay above the backup list so they remain visible on screen even with many backups.
+      let status : List H :=
+        (if o.restoring || c.busy then [.progress (if o.restoring then "Restoring wallet…" else "Checking iCloud…")] else []) ++
+        errorRows o.restoreError ++
+        (match c.issue with | some i => [warningRow i.message] | none => [])
+      (if status.isEmpty then [] else [.section "" "" status]) ++
+      [.section "Choose a saved backup" "Use the same Apple Account and enable Passwords & Keychain. Backups may take time to appear on a new device. Restoring never replaces a wallet already on this phone."
+        ((c.available.map fun b =>
+            .identified (Ids.cloudRestoreBackupButton b.id)
+              (Html.symbol "icloud.and.arrow.down" (.button (restoreLabel b) .plain (if o.restoring then none else some (.cloud (.restore b.id)))))) ++
+         (if c.available.isEmpty && !c.busy then [body "No backup found for this network yet."] else []) ++
+         [ .button "Check again" .plain (if o.restoring || c.busy then none else some (.cloud .checkAgain)) ])]
+  formSheet "Restore from iCloud" (some .closeSheet) [closeBar "Close"] content inner (largeTitle := true)
 
 def exportSheet (m : Model) (inner : List H) : H :=
   let e := m.exportState

@@ -22,7 +22,10 @@ def Model.background (m : Model) : Model × List Cmd :=
   let m0 := m.nextGeneration
   let m1 := { m0 with
     active := false
-    onboarding := { m.onboarding with importText := "", busy := false, restoring := false }
+    -- keep `restoring` while `.cloudRestore` stays open: the in-flight restore still answers via `sameWallet`
+    -- (either `.cloudRestored` or `.failed`), and clearing it early lets `.scene true` fire `.discoverCloud`
+    -- or lets the user tap another backup on top of an active restore
+    onboarding := { m.onboarding with importText := "", busy := false }
     reveal := {}
     exportState := {}
     -- the collection step's answers in flight no longer count
@@ -97,13 +100,15 @@ def Model.onWalletHost (m : Model) (h : Host) : Model × List Cmd :=
       | none => some "Restored. Network verification will resume when peers are reachable."
     let m := { m with walletID := some id,
                       onboarding := { m.onboarding with restoring := false, restored := true, restoreError := note } }
-    match context with
-    | some (name, _) =>
-      -- `setOwnDisplayName`: the restored display name; the backup's Advanced switch names a mode this app no
-      -- longer has, and changes nothing
-      let s := { m.settings with ownDisplayName := name }
-      ({ m with settings := s }, [.saveSettings s])
-    | none => (m, [])
+    let (m, save) : Model × List Cmd := match context with
+      | some (name, _) =>
+        -- `setOwnDisplayName`: the restored display name; the backup's Advanced switch names a mode this app no
+        -- longer has, and changes nothing
+        let s := { m.settings with ownDisplayName := name }
+        ({ m with settings := s }, [.saveSettings s])
+      | none => (m, [])
+    let start : List Cmd := if m.active then [.startNetworking m.generation m.settings] else []
+    (m, save ++ start)
   | .deleted g =>
     -- the wallet is gone whether or not the scene left the front meanwhile
     if !m.sameWallet g then (m, []) else
@@ -164,7 +169,11 @@ def Model.onSyncHost (m : Model) (h : Host) : Model × List Cmd :=
     else (m, [])
   | .failed g target cancelled msg =>
     if !m.sameWallet g then (m, []) else
-    (m.fail target cancelled msg).onContinuedSyncFailure target
+    let (m', cs) := (m.fail target cancelled msg).onContinuedSyncFailure target
+    let start : List Cmd :=
+      if target == .wallet .cloudRestore && m'.active && m'.stage == .onboarding && m'.walletID.isNone
+      then [.startNetworking m'.generation m'.settings] else []
+    (m', cs ++ start)
   | _ => (m, [])
 
 /-- The Send sheet, its payment and a fee bump. -/
@@ -292,8 +301,9 @@ def Model.onSystemHost (m : Model) (h : Host) : Model × List Cmd :=
       let (m, scan) := if m.stage == .ready then m.startLedgerScan else (m, [])
       let resume := if m.stage == .ready then [.startNetworking m.generation m.settings, .refresh m.generation] ++ rate ++ scan ++
           m.resumeLedgerSetup
-        else if m.stage == .onboarding && m.walletID.isNone then [.startNetworking m.generation m.settings, .discoverCloud]
-        else if m.stage == .onboarding then [.startNetworking m.generation m.settings] else []
+        else if m.stage == .onboarding && m.walletID.isNone && !m.onboarding.restoring then [.startNetworking m.generation m.settings, .discoverCloud]
+        else if m.stage == .onboarding && m.walletID.isSome then [.startNetworking m.generation m.settings]
+        else []
       let window := if m.hasSheet .receive && !m.receive.address.isEmpty then [.watchAddress m.generation m.receive.address] else []
       (m, [phase, .cloudScene true] ++ resume ++ window ++ [.backgroundRefreshStatus])
     else

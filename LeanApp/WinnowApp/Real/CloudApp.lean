@@ -46,8 +46,9 @@ structure CloudApp where
   follow : SyncApp
   /-- `allowsCloudBackup`: never in test mode. -/
   allows : Bool
-  /-- `authenticateSensitiveAction(reason:)`: device-owner authentication (throws when declined). -/
-  authenticate : String → IO Unit
+  /-- `authenticateSensitiveAction(reason:)`: device-owner authentication (throws when declined), returning
+  a cleanup action that ends any kept Keychain authentication context (`auth.end`). -/
+  authenticate : String → IO (IO Unit)
   /-- `attemptedCloudPreparation`: the wallets prepared (or tried) this foreground session. -/
   attempted : IO.Ref (List String)
   /-- `cloudPreparationTask != nil`: the running preparation's token. -/
@@ -59,6 +60,8 @@ structure CloudApp where
   preparationTask : IO.Ref (Option (Task (Except IO.Error Unit)))
   /-- `cloudRestoreNotice`. -/
   restoreNotice : IO.Ref (Option String)
+  /-- Whether an iCloud restore is currently in flight (`discover` and `labelBackups` stay out of its way). -/
+  restoring : IO.Ref Bool
   /-- Whether the scene is active (`isActive`), as the cloud flows last heard. -/
   wasActive : IO.Ref Bool
   /-- The scene went to the background and has not come back: the iCloud work it suspended stays suspended. Not
@@ -70,9 +73,10 @@ structure CloudApp where
 namespace CloudApp
 
 def new (controller : CloudBackupController) (env : Env) (host : RecordsHost) (multisig : MultisigApp) (follow : SyncApp)
-    (allows : Bool) (authenticate : String → IO Unit) : IO CloudApp := do
+    (allows : Bool) (authenticate : String → IO (IO Unit)) : IO CloudApp := do
   return { controller, env, host, multisig, follow, allows, authenticate, attempted := ← IO.mkRef [], preparing := ← IO.mkRef none,
-           preparation := ← LeanNative.Native.EffectScope.new, preparationTask := ← IO.mkRef none, restoreNotice := ← IO.mkRef none, wasActive := ← IO.mkRef false, inBackground := ← IO.mkRef false, labels := ← IO.mkRef #[] }
+           preparation := ← LeanNative.Native.EffectScope.new, preparationTask := ← IO.mkRef none, restoreNotice := ← IO.mkRef none,
+           restoring := ← IO.mkRef false, wasActive := ← IO.mkRef false, inBackground := ← IO.mkRef false, labels := ← IO.mkRef #[] }
 
 def directory (a : CloudApp) : IO (Option System.FilePath) := do return (← a.env.get).dir.map System.FilePath.mk
 def walletID (a : CloudApp) : IO (Option String) := do return (← a.env.get).wallet.map (·.id)
@@ -97,6 +101,7 @@ def labelBackups (a : CloudApp) : IO Unit := do
     | .ok account => pure account
     | .error _ => a.labels.set labels; return
   for b in found.extract 0 maximumLabelled do
+    if (← a.restoring.get) || (← a.walletID).isSome then return
     if labels.any fun (id, savedAt, _) => id == b.id && savedAt == b.savedAt then continue
     let read : CloudM (Option String) := do
       let key ← a.controller.keys.load b.id
@@ -109,7 +114,7 @@ def labelBackups (a : CloudApp) : IO Unit := do
 
 /-- `discoverCloudBackups()`: onboarding's search for this network's saved backups. -/
 def discover (a : CloudApp) : IO Unit := do
-  if !a.allows || (← a.walletID).isSome then return
+  if !a.allows || (← a.walletID).isSome || (← a.restoring.get) then return
   let some n ← a.network | return
   -- the backup is pointed at this place before the search: the app's tick points it there too, and doing so
   -- during the search ended the search (its generation), with nothing offered and nothing said
@@ -118,14 +123,18 @@ def discover (a : CloudApp) : IO Unit := do
     -- an update still running for the wallet that was open keeps the controller busy, and a search then does
     -- nothing: it is waited for, a few seconds at most
     for _ in [0:20] do
+      if (← a.restoring.get) || (← a.walletID).isSome then return
       unless (← a.controller.get).busy do break
       IO.sleep 250
+    if (← a.restoring.get) || (← a.walletID).isSome then return
     let before := (← a.controller.get).generation
     a.controller.discover n.name
     -- a search that ran to its end, found something or not, is the answer; one cut short is made again
-    if (← a.controller.get).generation == before || (← a.walletID).isSome then break
+    if (← a.controller.get).generation == before || (← a.walletID).isSome || (← a.restoring.get) then break
     a.configureCurrent
+  if (← a.restoring.get) || (← a.walletID).isSome then return
   a.labelBackups
+  if (← a.restoring.get) || (← a.walletID).isSome then return
   -- which wallet each backup is of is not the controller's state: the screens are told again
   a.controller.changed
 
@@ -240,8 +249,12 @@ prepared (cloud-backup-test's `declinedDeviceCheck`, over the app's `authenticat
 def prepareExisting (a : CloudApp) (walletID : String) (network : Option WinnowApp.Network)
     (token : LeanNative.Native.EffectScope.Token) : IO Unit := do
   let live : IO Bool := do return (← a.preparation.isValid token) && (← a.accepts walletID network)
+  let releaseRef ← IO.mkRef (pure () : IO Unit)
   let authenticate : IO (LeanNative.Native.Client.Result Unit) := do
-    try a.authenticate "Protect your wallet with automatic iCloud backup"; return .ok ()
+    try
+      let release ← a.authenticate "Protect your wallet with automatic iCloud backup"
+      releaseRef.set release
+      return .ok ()
     catch e => return .error { kind := .failed, name := "authentication", detail := toString e }
   let account ← match ← a.controller.accountForPreparation.run with
     | .ok acc => pure acc
@@ -250,11 +263,14 @@ def prepareExisting (a : CloudApp) (walletID : String) (network : Option WinnowA
       return
   if !(← live) then return
   let prepError ← IO.mkRef (none : Option CloudError)
-  let r ← a.preparation.authenticated token authenticate do
-    unless ← a.accepts walletID network do return
-    match ← (a.recoveryWords walletID).run with
-    | .ok words => a.prepare words (some account)
-    | .error e => prepError.set (some e)
+  let r ← try
+      a.preparation.authenticated token authenticate do
+        unless ← a.accepts walletID network do return
+        match ← (a.recoveryWords walletID).run with
+        | .ok words => a.prepare words (some account)
+        | .error e => prepError.set (some e)
+    finally
+      (← releaseRef.get)
   match r with
   | .done () =>
     if let some e ← prepError.get then
@@ -366,35 +382,46 @@ replaces a wallet already on this phone. A declined check stops it before anythi
 def restore (a : CloudApp) (n : WinnowApp.Network) (dir id : String) : CloudM CloudRestored := do
   if (← a.walletID).isSome || !a.allows then throw (.failed AppError.noWallet.text)
   a.restoreNotice.set none
-  a.authenticate "Restore your wallet and signing key from iCloud"
-  let restoration ← a.controller.restoreContents id
-  let bundle := restoration.contents.bundle
-  let mut appState ← CloudM.io (RM.toIO (CloudAppState.decode restoration.contents.appState bundle))
-  if let some saved := appState then
-    let store ← a.host.store
-    let people ← CloudM.io (RM.toIO ((← store.read).people.planRestore saved.people))
-    let signers ← CloudM.io (RM.toIO ((← a.multisig.signers.read).planRestore (saved.signers.getD #[])))
-    appState := some { saved with people, signers := some signers }
-  unless (← a.walletID).isNone && (← a.network) == some n do throw .cancelled
-  let validated := appState
-  let cancelled ← IO.mkRef false
-  let (walletID, report) ← CloudM.io (importDecoded a.env n dir bundle fun restoredID => do
-    unless (← a.walletID) == some restoredID && (← a.network) == some n do
-      cancelled.set true
-      return
-    match validated with
-    | some state => a.applyAppState state
-    | none => a.restoreNotice.set (some "This older backup restores your wallet and key, but does not contain saved people or address labels.")
-    a.configureCurrent
-    let resume : CloudM Unit := do
-      let current ← a.cloudAppState bundle
-      a.controller.resume { bundle, appState := some current.encoded } restoredID restoration.account
-    match ← resume.run with
-    | .ok () => pure ()
-    | .error e => a.controller.reportFailure e)
-  if ← cancelled.get then throw .cancelled
-  return { walletID, matchesBundle := report.map (·.matchesBundle),
-           context := validated.map fun s => (s.ownDisplayName, s.advancedMode) }
+  a.restoring.set true
+  try
+    -- Cancel any in-flight discovery before authenticating so `discover` cannot race `restoreContents` or `resume`.
+    a.controller.suspend
+    let token := (← a.controller.get).generation
+    let release ← a.authenticate "Restore your wallet and signing key from iCloud"
+    try
+      a.controller.check token
+      let restoration ← a.controller.restoreContents id
+      let bundle := restoration.contents.bundle
+      let mut appState ← CloudM.io (RM.toIO (CloudAppState.decode restoration.contents.appState bundle))
+      if let some saved := appState then
+        let store ← a.host.store
+        let people ← CloudM.io (RM.toIO ((← store.read).people.planRestore saved.people))
+        let signers ← CloudM.io (RM.toIO ((← a.multisig.signers.read).planRestore (saved.signers.getD #[])))
+        appState := some { saved with people, signers := some signers }
+      unless (← a.walletID).isNone && (← a.network) == some n do throw .cancelled
+      let validated := appState
+      let cancelled ← IO.mkRef false
+      let (walletID, report) ← CloudM.io (importDecoded a.env n dir bundle fun restoredID => do
+        unless (← a.walletID) == some restoredID && (← a.network) == some n do
+          cancelled.set true
+          return
+        match validated with
+        | some state => a.applyAppState state
+        | none => a.restoreNotice.set (some "This older backup restores your wallet and key, but does not contain saved people or address labels.")
+        a.configureCurrent
+        let resume : CloudM Unit := do
+          let current ← a.cloudAppState bundle
+          a.controller.resume { bundle, appState := some current.encoded } restoredID restoration.account
+        match ← resume.run with
+        | .ok () => pure ()
+        | .error e => a.controller.reportFailure e)
+      if ← cancelled.get then throw .cancelled
+      return { walletID, matchesBundle := report.map (·.matchesBundle),
+               context := validated.map fun s => (s.ownDisplayName, s.advancedMode) }
+    finally
+      release
+  finally
+    a.restoring.set false
 
 
 /-- What Settings → Backup → iCloud backup says of the other devices after a round: when, how many of the
@@ -492,7 +519,7 @@ end Real
 Keychain on the phone; memory versions in tests). `allows` is false in test mode. -/
 def Backend.realWithCloud (deps : Real.Deps) (ledger : IO Real.LedgerSession := Real.noLedger)
     (store : Real.CloudBackupStore) (keys : Real.CloudBackupKeys) (allows : Bool := true)
-    (authenticate : String → IO Unit := fun _ => pure ()) (scheduleDelayMs : Nat := 5_000)
+    (authenticate : String → IO (IO Unit) := fun _ => pure (pure ())) (scheduleDelayMs : Nat := 5_000)
     (devicesIntervalMs : Nat := 60_000) : IO (Backend × Real.Env × Real.CloudApp) := do
   let controller ← Real.CloudBackupController.new store keys scheduleDelayMs
   let appRef ← IO.mkRef (none : Option Real.CloudApp)

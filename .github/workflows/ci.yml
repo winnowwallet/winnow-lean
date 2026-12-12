@@ -21,7 +21,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  LEANNATIVE_REV: e52581ded0b037adcff6f71692ca2ebb585bd965
+  LEANNATIVE_REV: ef56c9f89644fea8ebe745210a9213d2de5a76dd
   LEANCOV_VERSION: v0.6.0
   LEAN_PACKAGES: Lean LeanApp
   APP_DIR: LeanApp
