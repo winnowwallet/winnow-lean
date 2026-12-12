@@ -115,6 +115,6 @@ A person adds a second profile renamed Savings, verifies global sync credits the
 
 - `50-profiles-renamed` — Profiles sheet shows 'Savings' marked 'Open'
 - `51-profiles-global-sync` — First profile opens already synced with '3,000,000 sats' and 'Up to date'
-- `52-profiles-cosigned` — Awaiting signatures shows '2 of 2' ready to 'Finalize and broadcast'
+- `52-profiles-cosigned` — Awaiting signatures shows 'Signatures' at '2 of 2' after switching profiles to co-sign
 - `53-devices-watching` — Watching list shows 'Both wallets' with 'Watch-only on this device'
 - `54-devices-ledger-sync` — Hardware wallets and keys shows 'Nano X' with 'Paired on another device.'

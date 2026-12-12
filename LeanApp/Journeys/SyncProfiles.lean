@@ -115,7 +115,7 @@ def profilesAndDeviceSync : Journey :=
       Collect.countIs "Signatures" "2 of 2" 60
       scrolled multisigBroadcastButton
       isEnabled (btn "Finalize and broadcast")
-      checkpoint "52-profiles-cosigned" "Awaiting signatures shows '2 of 2' ready to 'Finalize and broadcast'"
+      checkpoint "52-profiles-cosigned" "Awaiting signatures shows 'Signatures' at '2 of 2' after switching profiles to co-sign"
       let before ← h.mempool
       click (btn "Finalize and broadcast")
       let txid ← h.newMempoolTransaction before 30
