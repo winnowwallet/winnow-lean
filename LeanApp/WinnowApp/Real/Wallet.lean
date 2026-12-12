@@ -471,33 +471,41 @@ def importDecoded (env : Env) (n : WinnowApp.Network) (dir : String) (bundle : I
   env.hooks.signerMerge (bundle.signers.getD #[])
   try
     afterCommit w.id
-    buildStackIfNeeded env
-    let c ← env.get
     let waiting (reason : String) : IO (String × Option ImportReport) := do
       env.journal "import.verificationWaiting" [("reason", reason)]
       return (w.id, none)
-    let some stack := c.stack | waiting "sync stack unavailable"
-    relayRestoredPayments env w stack.broadcaster
-    let some filters := stack.filters | waiting "sync stack unavailable"
-    stack.pool.start
-    if !(← waitForPeer env stack.pool env.deps.importPeerWaitMs c.generation) then return ← waiting "public peers unavailable"
-    let additional ← match ← env.hooks.multisigWatchScripts (Network.tx n) with
-      | .ok xs => pure xs
-      | .error e => throw (IO.userError e.message)
-    let report ← runWM (w.verifyImport bundle (scanSource filters) additional fun m => do
-      discard <| WM.io (env.hooks.multisigApply m (Network.tx n)))
-    -- `await refresh()`, then the journal reads the refreshed status
-    let (s, _) ← snapshot env
-    env.journal "import.verified"
-      [("scannedFromHeight", toString report.scannedFromHeight),
-       ("scannedToHeight", (report.scannedToHeight.map toString).getD "waiting"),
-       ("matchesBundle", toString report.matchesBundle),
-       ("confirmedUTXOCount", toString report.confirmedUTXOs.size),
-       ("spentSinceBundleCount", toString report.spentSinceBundle.size),
-       ("discoveredUTXOCount", toString report.discoveredUTXOs.size),
-       ("balance", toString s.balance), ("utxoCount", toString s.utxoCount),
-       ("historyCount", toString s.history.length), ("nextScanHeight", toString s.nextScanHeight)]
-    return (w.id, some report)
+    let verify : IO (String × Option ImportReport) := do
+      buildStackIfNeeded env
+      let c ← env.get
+      let some stack := c.stack | waiting "sync stack unavailable"
+      relayRestoredPayments env w stack.broadcaster
+      let some filters := stack.filters | waiting "sync stack unavailable"
+      stack.pool.start
+      if !(← waitForPeer env stack.pool env.deps.importPeerWaitMs c.generation) then return ← waiting "public peers unavailable"
+      let additional ← match ← env.hooks.multisigWatchScripts (Network.tx n) with
+        | .ok xs => pure xs
+        | .error e => return ← waiting e.message
+      let report ← runWM (w.verifyImport bundle (scanSource filters) additional fun m => do
+        discard <| WM.io (env.hooks.multisigApply m (Network.tx n)))
+      -- `await refresh()`, then the journal reads the refreshed status
+      let (s, _) ← snapshot env
+      env.journal "import.verified"
+        [("scannedFromHeight", toString report.scannedFromHeight),
+         ("scannedToHeight", (report.scannedToHeight.map toString).getD "waiting"),
+         ("matchesBundle", toString report.matchesBundle),
+         ("confirmedUTXOCount", toString report.confirmedUTXOs.size),
+         ("spentSinceBundleCount", toString report.spentSinceBundle.size),
+         ("discoveredUTXOCount", toString report.discoveredUTXOs.size),
+         ("balance", toString s.balance), ("utxoCount", toString s.utxoCount),
+         ("historyCount", toString s.history.length), ("nextScanHeight", toString s.nextScanHeight)]
+      return (w.id, some report)
+    match ← verify.toBaseIO with
+    | .ok result => return result
+    | .error e =>
+      -- The wallet is already committed on disk and adopted; a post-commit verification or peer error must
+      -- not fail the restore/import and leave onboarding trapped on `walletAlreadyHere`. Normal sync verifies
+      -- when peers recover.
+      waiting (toString e)
   finally
     startSyncLoop env
 

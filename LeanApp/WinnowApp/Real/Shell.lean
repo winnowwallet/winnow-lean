@@ -50,6 +50,12 @@ A read of the wallet's secret names it. One at a time is enough: an action is st
 second one's authentication replaces the first's here without ending it early in the shell. -/
 initialize keychainContext : IO.Ref (Option String) ← IO.mkRef none
 
+/-- Ends a kept authentication `id`: clears `keychainContext` if it still holds `id` and tells
+the shell to forget it (`auth.end`). -/
+def releaseKeychainContext (ask : Ask) (id : String) : IO Unit := do
+  keychainContext.modify fun held => if held == some id then none else held
+  try discard <| ask "auth.end" (Json.mkObj [("context", Json.str id)]) catch _ => pure ()
+
 /-- Runs `act` under the kept authentication `context`, and ends it when `act` is over, however it ends: the
 shell forgets it (`auth.end`), so nothing later in the process reads the secret on the strength of it. With
 no context (test mode, or a shell that kept none) `act` runs as it is. -/
@@ -58,8 +64,7 @@ def withKeychainContext (ask : Ask) (context : Option String) (act : IO α) : IO
   keychainContext.set (some id)
   try act
   finally
-    keychainContext.modify fun held => if held == some id then none else held
-    try discard <| ask "auth.end" (Json.mkObj [("context", Json.str id)]) catch _ => pure ()
+    releaseKeychainContext ask id
 
 /-- The ids of the sealed stores' keys (`RecordsReal.accountPrefix`): kept as text through `store`, and read in
 sync passes and at launch with nobody there, so never behind the person's presence. -/

@@ -9,6 +9,7 @@ import Lean.Data.Json
 import TestKit.Check
 import TestKit.Fixtures
 import TestKit.Regtest
+import TestKit.FakeNode
 import AppTestNames
 
 /-! `cloud-backup-test`: the encrypted iCloud recovery formats, headless.
@@ -42,6 +43,11 @@ def walletBundle (network : BitcoinNetwork) (fill : UInt8) : TM ImportBundle := 
 def randomKey : IO ByteArray := IO.getRandomBytes 32
 
 def contains (haystack needle : String) : Bool := (haystack.splitOn needle).length > 1
+
+def appearsBefore (haystack first second : String) : Bool :=
+  match haystack.splitOn first with
+  | before :: _ :: _ => !contains before second && contains haystack second
+  | _ => false
 
 def jsonOf (b : CloudWalletBackup) : TM Lean.Json := do
   let text := String.fromUTF8! (← need "encode" b.encoded)
@@ -479,13 +485,15 @@ structure CloudPhone where
 open Real in
 def cloudPhone (root : System.FilePath) (name : String) (keys : Keys.KeyStore IO) (auth : Bool) (cloud : Option MemoryCloud := none)
     (cloudKeys : Option CloudBackupKeys := none) (whileAuthenticating : IO Unit := pure ())
-    (deviceCheck : Option (String → IO Unit) := none) (store : Option CloudBackupStore := none) : TM CloudPhone := do
+    (deviceCheck : Option (String → IO (IO Unit)) := none) (store : Option CloudBackupStore := none)
+    (peer : String := "127.0.0.1:1") (importPeerWaitMs : Nat := 1_000)
+    (journal : String → List (String × String) → IO Unit := fun _ _ => pure ()) : TM CloudPhone := do
   let customSignet := Winnow.Net.NetworkParams.customSignet (ByteArray.mk #[0x51]) 38_401
   let cloud ← match cloud with | some c => pure c | none => MemoryCloud.new
   let cloudKeys ← match cloudKeys with | some k => pure k | none => memoryCloudKeys
   let attempts ← IO.mkRef 0
-  let deps : Deps := { keyStore := keys, networkParams := customSignet, peerCount := 1, importPeerWaitMs := 1_000,
-                       fetch := fun _ => throw (.other "offline") }
+  let deps : Deps := { keyStore := keys, networkParams := customSignet, peerCount := 1, importPeerWaitMs,
+                       fetch := fun _ => throw (.other "offline"), journal }
   let (backend, env, app) ← Backend.realWithCloud deps (store := store.getD cloud.store) (keys := cloudKeys)
     (authenticate := fun reason => do
       attempts.modify (· + 1)
@@ -493,11 +501,13 @@ def cloudPhone (root : System.FilePath) (name : String) (keys : Keys.KeyStore IO
       -- the app's own check over a scripted shell (`declinedDeviceCheck`), or `auth` as the answer
       match deviceCheck with
       | some check => check reason
-      | none => unless auth do throw (IO.userError "Authentication was denied."))
+      | none =>
+        unless auth do throw (IO.userError "Authentication was denied.")
+        return pure ())
     (scheduleDelayMs := 50)
   let dir := (root / name / "signet").toString
   IO.FS.createDirAll dir
-  let settings : Settings := { network := .signet, signet := { manualPeers := ["127.0.0.1:1"] } }
+  let settings : Settings := { network := .signet, signet := { manualPeers := [peer] } }
   return { backend, env, app, cloud, keys, dir, settings, authAttempts := attempts }
 
 /-- Boot with a wallet already on disk, scene active. -/
@@ -721,16 +731,70 @@ def onboardingScreens : TM Unit := do
   check "restore sheet: lists the backup by date" (contains sheet "Choose a saved backup" && contains sheet "10/27/2026, 7:28 PM")
   let offlineSheet := rendered (view { m2 with cloud := { m2.cloud with issue := some .offline } })
   check "restore sheet: shows offline message when explicitly restoring" (contains offlineSheet CloudIssue.offline.message)
+  -- Bug 1 regression: with 10+ backups, progress spinner, restore errors, and iCloud issues render ABOVE "Choose a saved backup"
+  let manyBackups : List CloudBackupInfo := (List.range 10).map fun i =>
+    { id := s!"backup-{i}", savedAtText := s!"10/{10 + i}/2026, 7:28 PM", walletID := some s!"w{i}" }
+  let mMany : Model := { m2 with cloud := { m2.cloud with available := manyBackups } }
+  let restoringMany := rendered (view { mMany with onboarding := { mMany.onboarding with restoring := true } })
+  check "restore sheet: restoring spinner appears before Choose a saved backup and backup rows"
+    (appearsBefore restoringMany "Restoring wallet…" "Choose a saved backup" &&
+     appearsBefore restoringMany "Restoring wallet…" "backup-0")
+  let busyMany := rendered (view { mMany with cloud := { mMany.cloud with busy := true } })
+  check "restore sheet: Checking iCloud spinner appears before Choose a saved backup"
+    (appearsBefore busyMany "Checking iCloud…" "Choose a saved backup")
+  let errMany := rendered (view { mMany with onboarding := { mMany.onboarding with restoreError := some "Could not open backup." } })
+  check "restore sheet: restore error appears above Choose a saved backup with warning styling"
+    (appearsBefore errMany "Could not open backup." "Choose a saved backup" &&
+     appearsBefore errMany "Could not open backup." "backup-0" &&
+     appearsBefore errMany "exclamationmark.triangle.fill" "Choose a saved backup")
+  let issueMany := rendered (view { mMany with cloud := { mMany.cloud with issue := some .signedOut } })
+  check "restore sheet: iCloud issue appears above Choose a saved backup"
+    (appearsBefore issueMany CloudIssue.signedOut.message "Choose a saved backup" &&
+     appearsBefore issueMany CloudIssue.signedOut.message "backup-0")
   let (m3, cs) := step (.cloud (.restore "A")) m2
   check "restore sheet: restoring" (m3.onboarding.restoring && cs.any (· matches .restoreCloud ..))
+  -- Bug 3 regression: Face ID dismissal (.scene true) while restoring suppresses .discoverCloud and .startNetworking
+  let (mSceneRestoring, csSceneRestoring) := onHost (.scene true) m3
+  check "restore sheet: .scene true while restoring emits neither discoverCloud nor startNetworking"
+    (mSceneRestoring.active && mSceneRestoring.onboarding.restoring &&
+     !csSceneRestoring.any (· matches .discoverCloud) &&
+     !csSceneRestoring.any (· matches .startNetworking ..))
+  -- Backgrounding during an active restore keeps restoring=true and .cloudRestore open; foregrounding still suppresses discover
+  let (mBgRestoring, csBgRestoring) := onHost (.scene false) m3
+  check "restore sheet: backgrounding during active restore keeps restoring=true and sheet open"
+    (!mBgRestoring.active && mBgRestoring.onboarding.restoring && mBgRestoring.hasSheet .cloudRestore &&
+     csBgRestoring.any (· matches .cloudScene false))
+  let (mFgRestoring, csFgRestoring) := onHost (.scene true) mBgRestoring
+  check "restore sheet: returning to foreground while still restoring still suppresses discoverCloud and startNetworking"
+    (mFgRestoring.active && mFgRestoring.onboarding.restoring &&
+     !csFgRestoring.any (· matches .discoverCloud) &&
+     !csFgRestoring.any (· matches .startNetworking ..))
+  let (mFailActive, csFailActive) := onHost (.failed m3.generation (.wallet .cloudRestore) false "Offline") mFgRestoring
+  check "restore sheet: restore failure while active clears restoring and resumes networking"
+    (!mFailActive.onboarding.restoring && mFailActive.onboarding.restoreError == some "Offline" &&
+     csFailActive.any (· matches .startNetworking ..))
   let (m4, cs) := onHost (.cloudRestored m3.generation "W" none (some ("Alice", true))) m3
-  check "restore sheet: restored, with the context's display name saved" (m4.onboarding.restored && m4.settings.ownDisplayName == "Alice" &&
-    cs.any (· matches .saveSettings _))
+  check "restore sheet: restored, with the context's display name saved and networking resumed with updated settings"
+    (m4.onboarding.restored && m4.settings.ownDisplayName == "Alice" &&
+     cs.any (fun | .saveSettings s => s.ownDisplayName == "Alice" | _ => false) &&
+     cs.any (fun | .startNetworking _ s => s.ownDisplayName == "Alice" | _ => false))
+  let (m4Bg, cs4Bg) := onHost (.cloudRestored m3.generation "W" (some true) none) mBgRestoring
+  check "restore sheet: restored while backgrounded finishes cleanly without starting networking"
+    (m4Bg.onboarding.restored && !m4Bg.onboarding.restoring && m4Bg.walletID == some "W" &&
+     m4Bg.onboarding.restoreError.isNone && !cs4Bg.any (· matches .startNetworking ..))
   -- the backup's Advanced switch flips no mode: the settings are the same with it off
   let (m4off, _) := onHost (.cloudRestored m3.generation "W" none (some ("Alice", false))) m3
   check "restore sheet: the backup's Advanced switch changes nothing" ((Lean.toJson m4off.settings).compress == (Lean.toJson m4.settings).compress)
   check "restore sheet: says verification waits for peers"
     (contains (rendered (view m4)) "Restored. Network verification will resume when peers are reachable.")
+  let restoredWithNotes := rendered (view { m4 with cloud := { m4.cloud with restoreNotice := some "Older backup notice.", issue := some .offline } })
+  check "restore sheet: restored confirmation stays above verification note and issue"
+    (appearsBefore restoredWithNotes "Your wallet is restored." "Restored. Network verification will resume when peers are reachable." &&
+     contains restoredWithNotes "Older backup notice." &&
+     contains restoredWithNotes CloudIssue.offline.message)
+  let restoredClean := rendered (view { m4Bg with active := true })
+  check "restore sheet: clean verified restore shows confirmation and Continue"
+    (contains restoredClean "Your wallet is restored." && contains restoredClean "Continue")
   let (m5, _) := step .finishOnboarding m4
   check "restore sheet: Continue lands on the wallet, then the Bluetooth card" (m5.stage == .ready && m5.sheets == [.bluetoothIntro])
   let signet := rendered (view { m with settings := { network := .signet } })
@@ -1183,7 +1247,7 @@ def declinedDeviceCheck (root : System.FilePath) : TM Unit := do
     return (← asked.get).filterMap fun (n, a) => if n == "auth" then (a.getObjValAs? String "reason").toOption else none
   WinnowApp.e2eRef.set none
   -- an existing wallet's automatic preparation, declined
-  let p ← cloudPhone root "check-prepare" (← newKeys) true (deviceCheck := some (WinnowApp.authenticateNow fx))
+  let p ← cloudPhone root "check-prepare" (← newKeys) true (deviceCheck := some (WinnowApp.authenticateScoped fx))
   p.bootExisting
   p.activate
   discard <| waitUntil 3000 (every := 10) do return (← p.app.controller.get).issue.isSome
@@ -1212,7 +1276,7 @@ def declinedDeviceCheck (root : System.FilePath) : TM Unit := do
   a.backend.stopNetworking
   asked.set #[]
   let b ← cloudPhone root "check-restoreB" (← newKeys) true (some cloud) (some sharedKeys)
-    (deviceCheck := some (WinnowApp.authenticateNow fx))
+    (deviceCheck := some (WinnowApp.authenticateScoped fx))
   discard <| b.backend.openWallet .signet b.dir
   b.backend.discoverCloudBackups
   let some backup := (← b.backend.cloudStatus).available.head? | throw "phone B finds no backup"
@@ -1349,6 +1413,215 @@ def cloudEdgeCasesAndCloudAppTests (root : System.FilePath) : TM Unit := do
   check "CloudApp.restore fails cleanly when wallet is open or !allows"
     (← cloudFails (pDisabled.app.restore .signet pDisabled.dir "no-such-id"))
 
+/-- Bug 2 regression: once `importDecoded` commits the wallet on disk, a post-commit verification or peer
+error during `verifyImport` (or `multisigWatchScripts`) journals `import.verificationWaiting` and completes
+the restore with `(walletID, none)` instead of throwing and trapping onboarding on `walletAlreadyHere`. -/
+def restorePostCommitVerificationError (root : System.FilePath) : TM Unit := do
+  let some customSignet := Winnow.Net.NetworkParams.customSignet (ByteArray.mk #[0x51]) 38_401
+    | throw "customSignet"
+  let cloud ← Real.MemoryCloud.new
+  let sharedKeys ← Real.memoryCloudKeys
+  let a ← cloudPhone root "verifyErrA" (← newKeys) true (some cloud) (some sharedKeys)
+  discard <| a.backend.openWallet .signet a.dir
+  a.activate
+  let id ← a.backend.createWallet .signet a.dir
+  a.backend.updateSettings { a.settings with ownDisplayName := "Alice" }
+  cloudOk <| a.app.controller.update do
+    let bundle ← a.app.exportedBundle
+    return { bundle, appState := some (← a.app.cloudAppState bundle).encoded }
+  a.backend.cloudScene false
+  a.backend.stopNetworking
+  -- A fake peer that handshakes (so `waitForPeer` succeeds) and drops the connection as soon as
+  -- `verifyImport` sends `getheaders`, triggering a real post-commit filter/header sync error.
+  let hangUp ← IO.Promise.new
+  let sawGetHeaders ← IO.mkRef false
+  let peer ← TestKit.fakeNode customSignet (startHeight := 500)
+    (answer := fun _ msg => do
+      if msg matches .getheaders _ then
+        sawGetHeaders.set true
+        hangUp.resolve ())
+    (hangUp := some hangUp)
+  let events ← IO.mkRef (#[] : Array (String × List (String × String)))
+  let b ← cloudPhone root "verifyErrB" (← newKeys) true (some cloud) (some sharedKeys)
+    (peer := peer.description) (importPeerWaitMs := 5_000)
+    (journal := fun name fields => events.modify (·.push (name, fields)))
+  discard <| b.backend.openWallet .signet b.dir
+  b.backend.updateSettings b.settings
+  b.backend.discoverCloudBackups
+  let some backup := (← b.backend.cloudStatus).available.head? | throw "verifyErrB found no backup"
+  let .restored restoredID verified context ← b.backend.restoreCloudBackup .signet b.dir backup.id
+    | throw "restore unexpectedly cancelled"
+  let logged ← events.get
+  let waitingReasons := logged.filterMap fun (n, fs) =>
+    if n == "import.verificationWaiting" then fs.lookup "reason" else none
+  check "verify error: fake peer completed handshake and received getheaders" (← sawGetHeaders.get)
+  check "verify error: restore still succeeds with walletID and verified=none"
+    (restoredID == id && verified.isNone && context == some ("Alice", true))
+    s!"{restoredID} vs {id}, verified={repr verified}"
+  check "verify error: wallet is committed and adopted"
+    ((← Real.holdsWallet b.dir) && (← b.env.get).wallet.map (·.id) == some id)
+  check "verify error: import.verificationWaiting journaled with the peer/filter error reason"
+    (!waitingReasons.isEmpty && waitingReasons.all (fun r => r != "public peers unavailable" && r != "sync stack unavailable"))
+    (reprStr waitingReasons)
+  check "verify error: import.verified was not journaled" (!logged.any (·.1 == "import.verified"))
+  let sheet := (step (.cloud .openRestore) { stage := .onboarding, active := true, settings := b.settings }).1
+  let (restoring, _) := step (.cloud (.restore backup.id)) sheet
+  let (landed, _) := onHost (.cloudRestored restoring.generation restoredID verified context) restoring
+  check "verify error: model lands cleanly on restored confirmation state (never trapped)"
+    (landed.onboarding.restored && !landed.onboarding.restoring && landed.walletID == some id &&
+     landed.onboarding.restoreError == some "Restored. Network verification will resume when peers are reachable.")
+  b.backend.stopNetworking
+  -- Also cover `multisigWatchScripts` returning an error after commit when a peer is seated.
+  let idlePeer ← TestKit.fakeNode customSignet (startHeight := 500)
+  let msEvents ← IO.mkRef (#[] : Array (String × List (String × String)))
+  let msKeys ← newKeys
+  let msDeps : Real.Deps :=
+    { keyStore := msKeys, networkParams := some customSignet, peerCount := 1, importPeerWaitMs := 5_000,
+      fetch := fun _ => throw (.other "offline"),
+      journal := fun n fs => msEvents.modify (·.push (n, fs)),
+      hooks := { multisigWatchScripts := fun _ => pure (.error (.locked "multisig store locked")) } }
+  let msEnv ← Real.Env.new msDeps
+  let msDir := (root / "verifyErrMS" / "signet").toString
+  IO.FS.createDirAll msDir
+  msEnv.modify fun c => c.withSettings { network := .signet, signet := { manualPeers := [idlePeer.description] } }
+  let bundle ← walletBundle .signet 0x55
+  let (msID, msReport) ← Real.importDecoded msEnv .signet msDir bundle
+  let msReasons := (← msEvents.get).filterMap fun (n, fs) =>
+    if n == "import.verificationWaiting" then fs.lookup "reason" else none
+  check "multisig watchScripts error post-commit: returns (walletID, none) and journals reason"
+    (msReport.isNone && (← Real.holdsWallet msDir) && (← msEnv.get).wallet.map (·.id) == some msID &&
+     msReasons == #["multisig store locked"])
+    s!"reportNone={msReport.isNone} reasons={repr msReasons}"
+  Real.stopNetworking msEnv
+
+/-- Bug 3 + Bug 4 regressions:
+1. Kept `LAContext` from `authenticateScoped` is ended via `auth.end` and cleared from `Real.keychainContext`
+   on restore success, restore failure, restore cancellation during auth, and `prepareExisting` (both success and stale).
+2. `CloudApp.discover` stays out of the way while `CloudApp.restore` is running. -/
+def scopedAuthAndConcurrentDiscover (root : System.FilePath) : TM Unit := do
+  let asked ← IO.mkRef (#[] : Array (String × Lean.Json))
+  let answer ← IO.mkRef (Lean.Json.mkObj [("ok", true), ("context", "kept-1")])
+  let fx : LeanNative.Native.Effects Host :=
+    { post := fun _ => pure (), cap := fun _ _ _ => pure (),
+      ask := fun name args => do
+        asked.modify (·.push (name, args))
+        let auth ← answer.get
+        return Task.pure (if name == "auth" then auth else Lean.Json.mkObj [("ok", true)]) }
+  let endedContexts : IO (Array String) := do
+    return (← asked.get).filterMap fun (n, a) =>
+      if n == "auth.end" then (a.getObjValAs? String "context").toOption else none
+  WinnowApp.e2eRef.set none
+  -- Create a source backup on phone A
+  let cloud ← Real.MemoryCloud.new
+  let sharedKeys ← Real.memoryCloudKeys
+  let a ← cloudPhone root "authCleanA" (← newKeys) true (some cloud) (some sharedKeys)
+  discard <| a.backend.openWallet .signet a.dir
+  a.activate
+  let id ← a.backend.createWallet .signet a.dir
+  cloudOk <| a.app.controller.update do
+    let bundle ← a.app.exportedBundle
+    return { bundle, appState := some (← a.app.cloudAppState bundle).encoded }
+  a.backend.cloudScene false
+  a.backend.stopNetworking
+  let some backup := (← cloud.records.get)[0]? | throw "no source backup"
+
+  -- 1. Restore FAILURE after authentication still ends LAContext and clears Real.keychainContext
+  Real.keychainContext.set none
+  asked.set #[]
+  answer.set (Lean.Json.mkObj [("ok", true), ("context", "kept-restore-fail")])
+  let bFail ← cloudPhone root "authCleanFail" (← newKeys) true (some cloud) (some (← Real.memoryCloudKeys))
+    (deviceCheck := some (WinnowApp.authenticateScoped fx))
+  discard <| bFail.backend.openWallet .signet bFail.dir
+  check "scoped auth: restore failure throws (missing wrapping key)"
+    (← fails (bFail.backend.restoreCloudBackup .signet bFail.dir backup.id))
+  check "scoped auth: restore failure ends LAContext via auth.end and clears keychainContext"
+    ((← endedContexts) == #["kept-restore-fail"] && (← Real.keychainContext.get).isNone)
+    s!"ended={repr (← endedContexts)} ctx={repr (← Real.keychainContext.get)}"
+  bFail.backend.stopNetworking
+
+  -- 2. Restore SUCCESS ends LAContext and clears Real.keychainContext, AND concurrent discover during restore is suppressed
+  Real.keychainContext.set none
+  asked.set #[]
+  answer.set (Lean.Json.mkObj [("ok", true), ("context", "kept-restore-ok")])
+  let listCalls ← IO.mkRef 0
+  let countingStore : Real.CloudBackupStore :=
+    { cloud.store with list := fun n => do listCalls.modify (· + 1); cloud.store.list n }
+  let discoverRanDuringAuth ← IO.mkRef false
+  let bOkRef ← IO.mkRef (none : Option CloudPhone)
+  let bOk ← cloudPhone root "authCleanOk" (← newKeys) true (some cloud) (some sharedKeys)
+    (store := some countingStore)
+    (whileAuthenticating := do
+      if let some p ← bOkRef.get then
+        let before ← listCalls.get
+        p.app.discover
+        discoverRanDuringAuth.set ((← listCalls.get) > before))
+    (deviceCheck := some (WinnowApp.authenticateScoped fx))
+  bOkRef.set (some bOk)
+  discard <| bOk.backend.openWallet .signet bOk.dir
+  bOk.backend.discoverCloudBackups
+  let .restored restoredID _ _ ← bOk.backend.restoreCloudBackup .signet bOk.dir backup.id
+    | throw "scoped auth restore unexpectedly cancelled"
+  check "scoped auth: restore succeeded with same walletID" (restoredID == id)
+  check "scoped auth: restore success ends LAContext via auth.end and clears keychainContext"
+    ((← endedContexts) == #["kept-restore-ok"] && (← Real.keychainContext.get).isNone)
+    s!"ended={repr (← endedContexts)} ctx={repr (← Real.keychainContext.get)}"
+  check "concurrent discover: discover during active restore is suppressed" (!(← discoverRanDuringAuth.get))
+  bOk.backend.stopNetworking
+
+  -- 3. Restore cancelled during authentication (sheet closed / backgrounded) still ends LAContext
+  Real.keychainContext.set none
+  asked.set #[]
+  answer.set (Lean.Json.mkObj [("ok", true), ("context", "kept-restore-cancel")])
+  let bCancelRef ← IO.mkRef (none : Option CloudPhone)
+  let bCancel ← cloudPhone root "authCleanCancel" (← newKeys) true (some cloud) (some sharedKeys)
+    (whileAuthenticating := do
+      if let some p ← bCancelRef.get then p.app.controller.suspend)
+    (deviceCheck := some (WinnowApp.authenticateScoped fx))
+  bCancelRef.set (some bCancel)
+  discard <| bCancel.backend.openWallet .signet bCancel.dir
+  let cancelRes ← bCancel.backend.restoreCloudBackup .signet bCancel.dir backup.id
+  check "scoped auth: suspend during auth cancels restore cleanly and still ends LAContext"
+    ((cancelRes matches .cancelled) && (← endedContexts) == #["kept-restore-cancel"] && (← Real.keychainContext.get).isNone)
+    s!"ended={repr (← endedContexts)} ctx={repr (← Real.keychainContext.get)}"
+  bCancel.backend.stopNetworking
+
+  -- 4. prepareExisting success ends LAContext and clears Real.keychainContext
+  Real.keychainContext.set none
+  asked.set #[]
+  answer.set (Lean.Json.mkObj [("ok", true), ("context", "kept-prep-ok")])
+  let pPrep ← cloudPhone root "authCleanPrep" (← newKeys) true (deviceCheck := some (WinnowApp.authenticateScoped fx))
+  pPrep.bootExisting
+  pPrep.activate
+  unless ← waitUntil 5000 (every := 10) (do return (← pPrep.app.controller.get).enabled) do
+    throw "prepareExisting did not finish"
+  if let some t ← pPrep.app.preparationTask.get then discard <| IO.wait t
+  check "scoped auth: prepareExisting success ends LAContext via auth.end and clears keychainContext"
+    ((← endedContexts) == #["kept-prep-ok"] && (← Real.keychainContext.get).isNone)
+    s!"ended={repr (← endedContexts)} ctx={repr (← Real.keychainContext.get)}"
+  pPrep.backend.cloudScene false
+  pPrep.backend.stopNetworking
+
+  -- 5. prepareExisting invalidated (backgrounded) during auth still ends LAContext and clears Real.keychainContext
+  Real.keychainContext.set none
+  asked.set #[]
+  answer.set (Lean.Json.mkObj [("ok", true), ("context", "kept-prep-stale")])
+  let prompted ← IO.Promise.new
+  let releasePrompt ← IO.Promise.new
+  let pStale ← cloudPhone root "authCleanStale" (← newKeys) true
+    (whileAuthenticating := do prompted.resolve (); discard <| IO.wait releasePrompt.result?)
+    (deviceCheck := some (WinnowApp.authenticateScoped fx))
+  pStale.bootExisting
+  pStale.activate
+  discard <| waitUntil 5000 (every := 10) prompted.isResolved
+  pStale.backend.cloudScene false
+  releasePrompt.resolve ()
+  if let some t ← pStale.app.preparationTask.get then discard <| IO.wait t
+  check "scoped auth: prepareExisting stale after background still ends LAContext and clears keychainContext"
+    ((← endedContexts) == #["kept-prep-stale"] && (← Real.keychainContext.get).isNone && !(← pStale.app.controller.get).enabled)
+    s!"ended={repr (← endedContexts)} ctx={repr (← Real.keychainContext.get)}"
+  pStale.backend.stopNetworking
+  WinnowApp.e2eRef.set none
+
 def main (args : List String) : IO UInt32 := runMain "cloud-backup-test" do
   let writeDir := match args with | "--write" :: d :: _ => some d | _ => none
   runTest "roundTripRestoresSigningAndAddressCounters" roundTripRestoresSigningAndAddressCounters
@@ -1374,4 +1647,6 @@ def main (args : List String) : IO UInt32 := runMain "cloud-backup-test" do
   runTest "secondWalletFromICloud" (secondWalletFromICloud root)
   runTest "declinedDeviceCheck" (declinedDeviceCheck root)
   runTest "cloudEdgeCasesAndCloudAppTests" (cloudEdgeCasesAndCloudAppTests root)
+  runTest "restorePostCommitVerificationError" (restorePostCommitVerificationError root)
+  runTest "scopedAuthAndConcurrentDiscover" (scopedAuthAndConcurrentDiscover root)
   try IO.FS.removeDirAll root catch _ => pure ()

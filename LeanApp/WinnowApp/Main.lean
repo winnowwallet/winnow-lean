@@ -170,17 +170,24 @@ def authenticated (fx : Effects Host) (gen : Nat) (target : FailTarget) (reason 
       fx.post (.failed gen target cancelled err)
 
 /-- `authenticateSensitiveAction(reason:)` for the backend's own flows (the iCloud backup's preparation
-and restore): throws when the owner declines or cancels. Skipped in automated Debug runs, as `authenticated`.
-cloud-backup-test's `declinedDeviceCheck` runs it against a shell that declines, then approves, and verifies
-test mode skips the prompt. -/
-def authenticateNow (fx : Effects Host) (reason : String) : IO Unit := do
-  if (← e2eRef.get).isSome then return
+and restore): throws when the owner declines or cancels, installs any kept authentication in
+`Real.keychainContext`, and returns a cleanup action that ends it (`auth.end`) and clears
+`Real.keychainContext`. Skipped in automated Debug runs, as `authenticated`. -/
+def authenticateScoped (fx : Effects Host) (reason : String) : IO (IO Unit) := do
+  if (← e2eRef.get).isSome then return pure ()
   let auth ← IO.wait (← fx.ask "auth" (authRequest reason))
   unless (auth.getObjValAs? Bool "ok").toOption.getD false do
     throw (IO.userError ((auth.getObjValAs? String "error").toOption.getD "Device authentication failed."))
-  -- what follows (the words for a first iCloud copy; a restore) reads under this authentication. Nothing
-  -- brackets it here, so it ends at its time, when the app leaves the front, or when the next one is asked for
-  Real.keychainContext.set (auth.getObjValAs? String "context").toOption
+  let ctx := (auth.getObjValAs? String "context").toOption
+  Real.keychainContext.set ctx
+  return match ctx with
+    | some id => Real.releaseKeychainContext fx.ask id
+    | none => pure ()
+
+/-- `authenticateSensitiveAction(reason:)` without scoped cleanup; cloud-backup-test's `declinedDeviceCheck`
+runs it against a shell that declines, then approves, and verifies test mode skips the prompt. -/
+def authenticateNow (fx : Effects Host) (reason : String) : IO Unit :=
+  discard <| authenticateScoped fx reason
 
 /-- What the shell's `clipboard.set` is asked for: the recovery phrase stays on this device and expires after
 two minutes, anything else may sync and lasts five (records-test's `backupScreens`). -/
@@ -242,10 +249,10 @@ def chooseBackend (fx : Effects Host) (mode : Option E2E.Mode := none) : IO Unit
     let (b, _, _) ← match mode.bind (·.cloudDirectory) with
       | some dir =>
         Backend.realWithCloud deps ledger (Real.directoryCloudStore dir) (Real.directoryCloudKeys dir)
-          (allows := true) (authenticate := authenticateNow fx) (scheduleDelayMs := 250) (devicesIntervalMs := 500)
+          (allows := true) (authenticate := authenticateScoped fx) (scheduleDelayMs := 250) (devicesIntervalMs := 500)
       | none =>
         Backend.realWithCloud deps ledger (Real.shellCloudStore fx.ask) (Real.shellCloudKeys fx.ask)
-          (allows := mode.isNone) (authenticate := authenticateNow fx)
+          (allows := mode.isNone) (authenticate := authenticateScoped fx)
     -- nearby Ledgers: the radio through the shell; under test mode the simulated Ledger advertises when there
     -- is one, and nothing touches Bluetooth either way
     let b := match mode with

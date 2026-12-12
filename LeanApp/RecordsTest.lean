@@ -3524,13 +3524,15 @@ def stepMultisigBuildAndHostCases : IO Unit := do
   let (_, csSceneReady) := mSendRecv.onSystemHost (.scene true)
   let (_, csSceneEmptyAddr) := ({ mSendRecv with receive := { address := "" } }).onSystemHost (.scene true)
   let (_, csSceneOnbNoW) := ({ base with active := false, stage := .onboarding, walletID := none }).onSystemHost (.scene true)
+  let (_, csSceneOnbRestoring) := ({ base with active := false, stage := .onboarding, walletID := none, onboarding := { restoring := true } }).onSystemHost (.scene true)
   let (_, csSceneOnbW) := ({ base with active := false, stage := .onboarding, walletID := some "w1" }).onSystemHost (.scene true)
   let (_, csSceneLoad) := ({ base with active := false, stage := .loading }).onSystemHost (.scene true)
-  check "Model.onSystemHost.scene(true) covers send rate, receive watchAddress, onboarding with/without wallet, and loading"
+  check "Model.onSystemHost.scene(true) covers send rate, receive watchAddress, onboarding with/without wallet and restoring, and loading"
     (csSceneReady.any (· matches .resolveRate ..) &&
      csSceneReady.any (· matches .watchAddress 9 "tb1qaddr") &&
      !csSceneEmptyAddr.any (· matches .watchAddress ..) &&
-     csSceneOnbNoW.any (· matches .discoverCloud) &&
+     csSceneOnbNoW.any (· matches .discoverCloud) && csSceneOnbNoW.any (· matches .startNetworking ..) &&
+     !csSceneOnbRestoring.any (· matches .discoverCloud) && !csSceneOnbRestoring.any (· matches .startNetworking ..) &&
      csSceneOnbW.any (· matches .startNetworking ..) && !csSceneOnbW.any (· matches .discoverCloud) &&
      !csSceneLoad.any (· matches .startNetworking ..))
   check "Model.onSystemHost.sceneInactive and fallback arm"
