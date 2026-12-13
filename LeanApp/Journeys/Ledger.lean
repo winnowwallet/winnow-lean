@@ -95,7 +95,7 @@ def ledgerOnboardingSpendAndFirmware : Journey :=
       waitFor ledgerNearbyCard 30
       see "Ledger Nano X nearby."
       waitFor (btn "Not now") 10
-      if !(← headless) then pause 0.35
+      pause 0.35
       themedCheckpoint "30-ledger-nearby" "Nearby card displays 'Ledger Nano X nearby.' with 'Set up' and 'Not now'"
       click (btn "Set up")
       waitFor ledgerSetupStartButton 10

@@ -300,7 +300,6 @@ def multisigAccountsAndRecovery : Journey :=
       isDisabled (btn "Finalize and broadcast")
       let psbt ← Collect.psbt
       themedCheckpoint "22-multisig-collect" "Collect signatures displays 'Finalize and broadcast' and 'PSBT to share'"
-        (scrolled (.text "^Check this payment$"))
       pure (psbt, fee)
 
     let (txid, spentAt) ← stepResult "Combine both Core PSBTs ('2 of 2', '3 of 2'), broadcast, and confirm in Activity" do
