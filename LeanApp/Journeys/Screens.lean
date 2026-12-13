@@ -37,64 +37,6 @@ def scrolled (f : Find) : UI Unit := do
 /-- The element, now. -/
 def here (f : Find) : UI Unit := waitFor f 0
 
-/-- The one booted simulator matching the runner's recorded runtime and model. Refuse ambiguity rather
-than changing another simulator's appearance. -/
-def captureSimulator (device listed : Json) (requested : Option String := none) : Except String String := do
-  let runtime ← device.getObjValAs? String "runtime"
-  let kind ← device.getObjValAs? String "type"
-  let devices ← (← (← listed.getObjVal? "devices").getObjVal? runtime).getArr?
-  let candidates := devices.filter fun d =>
-    (d.getObjValAs? String "state").toOption == some "Booted" &&
-    (d.getObjValAs? String "deviceTypeIdentifier").toOption == some kind &&
-    requested.all (fun id => (d.getObjValAs? String "udid").toOption == some id ||
-      (d.getObjValAs? String "name").toOption == some id)
-  match candidates.toList with
-  | [d] => d.getObjValAs? String "udid"
-  | _ => .error s!"expected one booted capture simulator, found {candidates.size}"
-
-/-- Cached UDID of the booted capture simulator for this run. -/
-private initialize captureSimUDID : IO.Ref (Option String) ← IO.mkRef none
-
-/-- Records an English visual QA `checkpoint` (`<name>`), plus the opposite light/dark simulator variant
-(`<name>-dark` or `<name>-light`). Prefers the exact `simulatorUdid` recorded by `scripts/ui-fixture start`
-so other booted simulators on the same host never collide. -/
-def themedCheckpoint (name : String) (claim : String) (prepare : UI Unit := pure ()) : UI Unit := do
-  checkpoint name claim
-  prepare
-  let simctl (args : Array String) : IO String := do
-    let out ← IO.Process.output { cmd := "/usr/bin/xcrun", args := #["simctl"] ++ args }
-    if out.exitCode != 0 then failure s!"capture simctl: {out.stderr.trimAscii}"
-    return out.stdout.trimAscii.copy
-  let id ← match ← captureSimUDID.get with
-    | some cached => pure cached
-    | none =>
-      let some configPath ← IO.getEnv "WINNOW_UI_CONFIG" | failure "no UI fixture for themed capture"
-      let cfg ← readJson configPath
-      let direct? := (← IO.getEnv "LEANNATIVE_SIMULATOR_UDID") <|> (cfg.getObjValAs? String "simulatorUdid").toOption
-      match direct? with
-      | some udid =>
-        captureSimUDID.set (some udid)
-        pure udid
-      | none =>
-        let device ← field cfg "device"
-        let listed ← simctl #["list", "devices", "booted", "--json"]
-        let requested ← IO.getEnv "UI_SIMULATOR"
-        match Json.parse listed >>= (fun devices => captureSimulator device devices requested) with
-        | .ok id =>
-          captureSimUDID.set (some id)
-          pure id
-        | .error e => failure e
-  let previous ← simctl #["ui", id, "appearance"]
-  unless previous == "light" || previous == "dark" do failure s!"unknown appearance: {previous}"
-  let other := if previous == "light" then "dark" else "light"
-  try
-    discard <| simctl #["ui", id, "appearance", other]
-    pause 0.15
-    shot (name ++ "-" ++ other)
-  finally
-    discard <| simctl #["ui", id, "appearance", previous]
-    pause 0.1
-
 /-- The number a text shows ("1,000,000 sats" is 1000000). -/
 def amount (f : Find) : UI (Option Nat) := do return digits (← text f)
 
