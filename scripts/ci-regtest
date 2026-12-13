@@ -47,9 +47,13 @@ FIXTURE_TMP="$(mktemp -d "${TMPDIR:-/tmp}/winnow-regtest-shared.XXXXXX")"
 cleanup() {
   if [ -f "$FIXTURE_TMP/fixture.json" ]; then
     NODE_PID=$(/usr/bin/python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["pid"])' "$FIXTURE_TMP/fixture.json" 2>/dev/null || true)
-    [ -n "$NODE_PID" ] && kill "$NODE_PID" 2>/dev/null || true
+    if [ -n "$NODE_PID" ] && kill "$NODE_PID" 2>/dev/null; then
+      # bitcoind flushes and writes into its datadir while it shuts down: removing the directory under it
+      # fails ("Directory not empty"), and a failing trap would fail suites that all passed.
+      for _ in $(seq 1 300); do kill -0 "$NODE_PID" 2>/dev/null || break; sleep 0.1; done
+    fi
   fi
-  rm -rf "$FIXTURE_TMP"
+  rm -rf "$FIXTURE_TMP" 2>/dev/null || { sleep 1; rm -rf "$FIXTURE_TMP" || true; }
 }
 trap cleanup EXIT
 
