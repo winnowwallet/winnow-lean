@@ -12,9 +12,10 @@ name = "Secp"
 # specification (SecpCt/Gate.lean).
 [[lean_lib]]
 name = "SecpCt"
-# Keep generated SecpCt C strictly in the scalar integer DOIT subset (no SIMD/XMM vectorization,
-# no implicit FP spills) and strip Lean runtime assert branches (`-DNDEBUG`).
-moreLeancArgs = ["-DNDEBUG", "-mno-implicit-float", "-fno-vectorize", "-fno-slp-vectorize"]
+# Keep generated SecpCt C strictly in the scalar integer subset (no SIMD vectorization)
+# and strip Lean runtime assert branches (`-DNDEBUG`). Lake injects `-mno-implicit-float`
+# automatically on x86-64 targets when `@[secret]` symbols are present.
+moreLeancArgs = ["-DNDEBUG", "-fno-vectorize", "-fno-slp-vectorize"]
 
 # The core (WinnowCore.lean): transaction review without seed phrases, Unicode tables, coin selection, wallet
 # naming or I/O, for a project that requires this package for that alone. Winnow imports it; scripts/check-core

@@ -16,6 +16,7 @@ import SecpCt.SignProofs
 import SecpCt.EcdsaProofs
 import SecpCt.KeySpecs
 import SecpCt.CompleteProofs
+import SecpCt.SecretOps
 
 /-! # The gate for `SecpCt`: what it computes is what the specification says
 
@@ -86,5 +87,21 @@ curve's abelian group law, and generator order `N` are proved unconditionally. N
 #assert_axioms SecpCt.Ecdsa.verify_sign
 #assert_axioms SecpCt.Ecdsa.signVerified_verifies
 #assert_axioms SecpCt.Ecdsa.signVerified_eq_sign
+-- `@[secret]` + `@*` linear field and scalar kernels match `Fe` / `Sc` bit-for-bit
+#assert_axioms SecpCt.SecretFe.canonInPlace_toFe
+#assert_axioms SecpCt.SecretFe.addInPlace_toFe
+#assert_axioms SecpCt.SecretFe.subInPlace_toFe
+#assert_axioms SecpCt.SecretFe.chooseInPlace_toFe
+#assert_axioms SecpCt.SecretFe.ctEq_eq
+#assert_axioms SecpCt.SecretFe.tempStackEq_eq
+#assert_axioms SecpCt.SecretFe.consumeWipe_eq
+#assert_axioms SecpCt.SecretSc.reduceOnceInPlace_toSc
+#assert_axioms SecpCt.SecretSc.addInPlace_toSc
+#assert_axioms SecpCt.SecretSc.chooseInPlace_toSc
+#assert_axioms SecpCt.SecretSc.ctEq_eq
+#assert_axioms SecpCt.SecretSc.isBelowN_eq
+#assert_axioms SecpCt.SecretSc.isBelowNWords_eq
+#assert_axioms SecpCt.SecretSc.isKey_eq
+#assert_axioms SecpCt.SecretSc.consumeWipe_eq
 
 #assert_all_axioms SecpCt
