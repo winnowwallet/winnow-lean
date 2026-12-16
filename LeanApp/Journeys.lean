@@ -48,7 +48,7 @@ def walletPaymentsAndPrivacy : Journey :=
       waitForBalance initialBalance
       waitFor (historyPayment fundingTx) 20
       waitSynced
-      themedCheckpoint "02-home-funded" "Home displays balance '10,000,000 sats' and 'Up to date'"
+      checkpoint "02-home-funded" "Home displays balance '10,000,000 sats' and 'Up to date'"
       pure address
 
     let destination ← h.bankAddress
@@ -56,7 +56,7 @@ def walletPaymentsAndPrivacy : Journey :=
       click (btn "Send")
       Send.fill r destination payment
       let fee ← Send.expectReview destination payment
-      themedCheckpoint "03-send-review" "Send review displays 'Amount' of '1,000,000 sats' and 'Send payment'"
+      checkpoint "03-send-review" "Send review displays 'Amount' of '1,000,000 sats' and 'Send payment'"
       let txid ← Send.send h
       h.expectPays txid destination payment
       h.mine 1
@@ -233,7 +233,7 @@ def walletPaymentsAndPrivacy : Journey :=
       see "Observed"
       let count := ((line.splitOn ": ")[1]?).bind digits
       expect (count.getD 0 > 100) s!"census line: {line}"
-      themedCheckpoint "11-settings-census" "Peers and routing shows 'Mainnet peer list' with 'candidates.'"
+      checkpoint "11-settings-census" "Peers and routing shows 'Mainnet peer list' with 'candidates.'"
       click Find.back
       scrolled appVersion
       let shown ← text appVersion
@@ -246,7 +246,7 @@ def walletPaymentsAndPrivacy : Journey :=
       click (btn "Close")
       click (btn "iCloud backup")
       waitFor automaticCloudBackupToggle 10
-      themedCheckpoint "13-icloud-sheet" "iCloud backup sheet displays 'Automatic iCloud backup'"
+      checkpoint "13-icloud-sheet" "iCloud backup sheet displays 'Automatic iCloud backup'"
       click (btn "Close")
       click (btn "Multisig accounts")
       waitFor multisigAddButton 10
@@ -304,7 +304,7 @@ def multisigAccountsAndRecovery : Journey :=
       scrolled multisigBroadcastButton
       isDisabled (btn "Finalize and broadcast")
       let psbt ← Collect.psbt
-      themedCheckpoint "22-multisig-collect" "Collect signatures displays 'Finalize and broadcast' and 'PSBT to share'"
+      checkpoint "22-multisig-collect" "Collect signatures displays 'Finalize and broadcast' and 'PSBT to share'"
       pure (psbt, fee)
 
     let (txid, spentAt) ← stepResult "Combine both Core PSBTs ('2 of 2', '3 of 2'), broadcast, and confirm in Activity" do
@@ -366,7 +366,7 @@ def multisigAccountsAndRecovery : Journey :=
       expectEq "recovery witness items" input.witness.length 5
       expectEq "recovery witness signatures" (witnessSizes input.witness 3) [0, 0, 128]
       expectEq "recovery control block hex length" (input.witness.getLast!.length) 130
-      themedCheckpoint "23-multisig-recovered" "Recovery spend receipt displays 'Waiting for confirmation'"
+      checkpoint "23-multisig-recovered" "Recovery spend receipt displays 'Waiting for confirmation'"
       h.mine 1
       expect ((← h.tipTransactions).contains recovered) "the recovery spend was not mined"
       backToWalletList
