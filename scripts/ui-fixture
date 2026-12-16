@@ -6,9 +6,12 @@
 #                                              with a funded wallet `w` (reusing $WINNOW_REGTEST_FIXTURE if set,
 #                                              otherwise starting backend-test --fixture on random ports), a SOCKS5
 #                                              gateway in front of it for .onion and .i2p names (scripts/socks-gateway),
-#                                              and <out>/ui.json, the journeys' config
-#   scripts/ui-fixture stop <out> [simulator]  the app's test-mode journals copied out of the simulator, and the
-#                                              gateway (and owned node) stopped
+#                                              and <out>/ui.json, the journeys' config; the simulator is made dark
+#                                              here, before the app's first launch, so every screenshot and the
+#                                              recording are dark (winnowwallet.com shows them)
+#   scripts/ui-fixture stop <out> [simulator]  the app's test-mode journals copied out of the simulator, the
+#                                              simulator's own appearance put back, and the gateway (and owned node)
+#                                              stopped
 #
 # The journeys (LeanApp/Journeys.lean, on the Mac) find ui.json through WINNOW_UI_CONFIG, which `start` leaves in
 # <out>/test-env (ui-tests passes test-env to them). The node's data directory is <out>/private/fixture, which CI
@@ -82,10 +85,21 @@ if os.path.exists(device):
 json.dump(config, open(out + "/ui.json", "w"), indent=2)
 PY
     echo "WINNOW_UI_CONFIG=$OUT/ui.json" > "$OUT/test-env"
+    # ui-tests names its simulator, still booting. Changed mid-run, the app fades to dark and a
+    # screenshot catches it half way; changed here, it draws its first frame dark.
+    if [ -n "${LEANNATIVE_SIMULATOR_UDID:-}" ]; then
+      xcrun simctl bootstatus "$LEANNATIVE_SIMULATOR_UDID" -b >/dev/null
+      xcrun simctl ui "$LEANNATIVE_SIMULATOR_UDID" appearance > "$OUT/private/appearance"
+      xcrun simctl ui "$LEANNATIVE_SIMULATOR_UDID" appearance dark
+      echo "fixture: the simulator is $(xcrun simctl ui "$LEANNATIVE_SIMULATOR_UDID" appearance)"
+    fi
     ;;
   stop)
     UDID="${3:-}"
     if [ -n "$UDID" ]; then
+      if [ -s "$OUT/private/appearance" ]; then
+        xcrun simctl ui "$UDID" appearance "$(cat "$OUT/private/appearance")" || true
+      fi
       # the app's bundle id, from the spec LeanNative's build-ios wrote from WinnowApp/Project.lean
       PROJECT_JSON="${UI_PROJECT_JSON:-$APP/ios/build/project.json}"
       if [ -f "$PROJECT_JSON" ]; then
