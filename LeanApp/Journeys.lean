@@ -192,6 +192,11 @@ def walletPaymentsAndPrivacy : Journey :=
       let onion := h.onionPeer
       openSettings
       click (btn "Peers and routing")
+      -- The rows above the manual peers arrive after the page does (the census line; gateway discovery, which the
+      -- reconnect before this step starts again), and each one moves "Remove" after the driver has scrolled to it.
+      waitFor censusCatalogText 20
+      seeNo "Checking Tailscale gateways…" (within := 30)
+      scrolled (btn "Remove")
       click (btn "Remove")
       enter onion into "host:port"
       -- on iOS, pressing Return on manualPeerField already submits addManualPeer and clears the field
