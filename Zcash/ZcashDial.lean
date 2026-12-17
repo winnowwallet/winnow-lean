@@ -7,7 +7,7 @@ import Winnow.IO.Seeds
     zcash-dial [testnet] [--seconds N] [host[:port] …]
 
 With no hosts it asks every DNS seeder of the network for all the addresses it has and tries each one. Each
-endpoint gets the handshake the wallet sends (`ourVersion`: protocol 170190, no services, not asking for
+endpoint gets the handshake the wallet sends (`ourVersion`: protocol 170210, no services, not asking for
 transactions) and, if the peer answers, a `verack`; nothing else is sent. One line of JSON per endpoint goes to
 standard output, then a summary to standard error.
 

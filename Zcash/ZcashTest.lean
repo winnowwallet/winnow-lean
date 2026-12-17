@@ -48,12 +48,12 @@ version, services, time, the receiver's and the sender's addresses (services, si
 significant byte first), nonce, user agent, start height, relay. -/
 def versionBytes : TM Unit := do
   let ours := ourVersion 0x0000000065700000 0x1122334455667788 3_600_000
-  let want := ofHex! ("ce980200" ++ "0000000000000000" ++ "0000706500000000" ++
+  let want := ofHex! ("e2980200" ++ "0000000000000000" ++ "0000706500000000" ++
     "0000000000000000" ++ "00000000000000000000000000000000" ++ "0000" ++
     "0000000000000000" ++ "00000000000000000000000000000000" ++ "0000" ++
     "8877665544332211" ++ "0c" ++ "2f77696e6e6f773a302e312f" ++ "80ee3600" ++ "00")
   check "version: ours is the bytes Zebra's writer would write" (ours.serialized == want) (hex ours.serialized)
-  check "version: 170190, no services, not asking for transactions" (ours.version == 170_190 && ours.services == 0 && !ours.relay)
+  check "version: 170210, no services, not asking for transactions" (ours.version == 170_210 && ours.services == 0 && !ours.relay)
   -- a version without the relay byte, as an old peer sends it, still reads
   match PeerMessage.decode "version" (want.extract 0 (want.size - 1)) with
   | .ok (.version v) => check "version: a missing relay byte reads as true" v.relay
@@ -65,13 +65,13 @@ def versionBytes : TM Unit := do
   check "version: a user agent of 257 bytes is refused" (!(PeerMessage.decode "version" longAgent).isOk)
 
 def versions : TM Unit := do
-  check "negotiated version: the lower of the two" (negotiatedVersion 170_180 == 170_180 && negotiatedVersion 170_190 == 170_190 &&
-    negotiatedVersion 170_200 == 170_190)
+  check "negotiated version: the lower of the two" (negotiatedVersion 170_180 == 170_180 && negotiatedVersion 170_210 == 170_210 &&
+    negotiatedVersion 170_220 == 170_210)
   let peer (version : Int32) (services : UInt64) : VersionMessage := { (ourVersion 0 0 0) with version, services }
-  check "a mainnet peer at 170190 that is a full node is accepted" ((refusal? .mainnet (peer 170_190 1)).isNone)
-  check "a mainnet peer at 170180 is refused, and a testnet one accepted"
-    ((refusal? .mainnet (peer 170_180 1)).isSome && (refusal? .testnet (peer 170_180 1)).isNone)
-  check "a peer that is not a full node is refused" ((refusal? .mainnet (peer 170_190 ((1 : UInt64) <<< 16))).isSome)
+  check "a mainnet peer at 170210 that is a full node is accepted" ((refusal? .mainnet (peer 170_210 1)).isNone)
+  check "a mainnet peer at 170190 is refused, and a testnet one at 170180 accepted"
+    ((refusal? .mainnet (peer 170_190 1)).isSome && (refusal? .testnet (peer 170_180 1)).isNone)
+  check "a peer that is not a full node is refused" ((refusal? .mainnet (peer 170_210 ((1 : UInt64) <<< 16))).isSome)
   check "the three networks' first bytes, ports and first blocks"
     (NetworkParams.mainnet.magic == ⟨#[0x24, 0xe9, 0x27, 0x64]⟩ && NetworkParams.testnet.magic == ⟨#[0xfa, 0x1a, 0xf9, 0xbf]⟩ &&
      NetworkParams.regtest.magic == ⟨#[0xaa, 0xe8, 0x3f, 0x5f]⟩ && NetworkParams.mainnet.defaultPort == 8233 &&

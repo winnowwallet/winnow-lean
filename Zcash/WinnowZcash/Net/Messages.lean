@@ -154,7 +154,7 @@ def ourVersion (timestamp : Int64) (nonce : UInt64) (startHeight : Int32) (relay
   { version := protocolVersion.toInt32, services := 0, timestamp, receiver := .unspecified, sender := .unspecified,
     nonce, userAgent, startHeight, relay }
 
-/-- Why a peer's `version` rules it out, if it does: too old for this chain since NU7, or not a full node. -/
+/-- Why a peer's `version` rules it out, if it does: too old for this chain (`minPeerVersion`), or not a full node. -/
 def refusal? (params : NetworkParams) (v : VersionMessage) : Option String :=
   if v.version.toUInt32 < params.minPeerVersion then
     some s!"protocol version {v.version} is older than {params.minPeerVersion}"

@@ -31,8 +31,9 @@ def ofString? : String → Option Network
 
 end Network
 
-/-- The version this wallet speaks: the one Zebra 7 speaks, which NU7 made the least a mainnet node accepts. -/
-def protocolVersion : UInt32 := 170_190
+/-- The version this wallet speaks: the one Zebra 8 speaks, which NU8 (ZIP 280, mainnet
+block 3,685,000) made the least a mainnet node accepts. -/
+def protocolVersion : UInt32 := 170_210
 
 /-- What this wallet calls itself to peers. -/
 def userAgent : String := "/winnow:0.1/"
@@ -49,8 +50,8 @@ structure NetworkParams where
   dnsSeeds : Array String
   /-- The first block's hash, in the order it travels (the reverse of how it is written). -/
   genesisHash : ByteArray
-  /-- The oldest protocol version a peer may speak and still be on this chain since NU7 (ZIP 204 gives
-  testnet and mainnet different numbers from NU7 on). -/
+  /-- The oldest protocol version a peer may speak and still be on this chain: since NU8 on mainnet,
+  and since NU7 on testnet (ZIP 204 gives the two different numbers from NU7 on). -/
   minPeerVersion : UInt32
 
 namespace NetworkParams
@@ -62,7 +63,7 @@ def mainnet : NetworkParams where
   dnsSeeds := #["dnsseed.z.cash", "dnsseed.str4d.xyz", "mainnet.seeder.zfnd.org",
                 "mainnet.seeder.shieldedinfra.net", "seeder.zec.rocks"]
   genesisHash := Winnow.Net.ofDisplayHex! "00040fe8ec8471911baa1db1266ea15dd06b4a8a5c453883c000b031973dce08"
-  minPeerVersion := 170_190
+  minPeerVersion := 170_210
 
 def testnet : NetworkParams where
   network := .testnet
