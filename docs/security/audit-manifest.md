@@ -37,7 +37,7 @@ expired, not only on request. Egress added since the frozen table below:
 
 | Egress | Transport | Carries | When |
 |---|---|---|---|
-| Gateway lookup | UDP DNS to Tailscale's resolver `100.100.100.100:53` (`Network/Transport/TailnetGatewayDiscovery.swift`) | A-record queries for `winnow-tor-gateway` and `winnow-i2p-gateway`; nothing about the wallet | Automatic routing, when networking starts in the foreground and on reconnect or retry |
+| Gateway lookup | UDP DNS to Tailscale's resolver `100.100.100.100:53` (`Network/Transport/TailnetGatewayDiscovery.swift`) | a PTR query for the device's own tailnet address, then A-record queries for `winnow-tor-gateway` and `winnow-i2p-gateway`, under the tailnet's suffix and bare; nothing about the wallet | Automatic routing, when networking starts in the foreground and on reconnect or retry |
 | Gateway probe | TCP to each answering tailnet address (`TailnetGatewayDiscovery.probeSOCKS`) | A SOCKS5 greeting | Right after the lookup |
 | Routed peers | `PeerConnection.swift` through the gateway's SOCKS5 port (`Network/Transport/PeerGateways.swift`) | The same peer traffic as a direct connection; the destination name goes to the gateway | Tor and I2P peers, and every peer when clearnet is off |
 | Routed HTTP | `RoutedHTTPClient` through the Tor gateway | Census and explorer requests | When clearnet is off and Tor is on |

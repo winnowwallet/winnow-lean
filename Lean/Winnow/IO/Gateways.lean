@@ -7,7 +7,8 @@ Upstream #181, #189, #190, #193: a wallet may reach Bitcoin peers on Tor and I2P
 normally two devices on the user's tailnet named `winnow-tor-gateway` and `winnow-i2p-gateway`. The pool
 dials an overlay peer through the gateway for its network, naming the peer to it unresolved
 (`PeerConnection.socksProxy`). When a gateway answers, clearnet is dropped: every peer then goes through
-Tor or I2P. Discovery asks Tailscale's MagicDNS (100.100.100.100) over UDP for each name, takes an
+Tor or I2P. Discovery asks Tailscale's MagicDNS (100.100.100.100) over UDP for each name under the
+tailnet's own suffix, which it learns by asking the same resolver for this device's name, takes an
 address in the tailnet's 100.64.0.0/10 block, and probes it with a SOCKS5 greeting. -/
 
 namespace Winnow.IO
@@ -137,16 +138,23 @@ def isTailnetIPv4 (host : String) : Bool :=
   | some o => o[0]! == 100 && (64 : UInt8) ≤ o[1]! && o[1]! ≤ 127 && host != "100.100.100.100"
   | none => false
 
-/-- `GatewayDNSQuery`: an A query for one host, and the tailnet addresses an answer gives for it. -/
+/-- `GatewayDNSQuery`: an A query for one host, and the tailnet addresses an answer gives for it; or, as
+`pointer`, a PTR query and the name an answer gives. -/
 structure GatewayDNSQuery where
   host : String
   id : UInt16
+  pointer : Bool := false
 
 namespace GatewayDNSQuery
 
+/-- The record type asked for: A, or PTR. -/
+def type (q : GatewayDNSQuery) : UInt8 := if q.pointer then 12 else 1
+
 def bytes (q : GatewayDNSQuery) : ByteArray :=
-  ByteArray.mk #[(q.id >>> 8).toUInt8, (q.id &&& 255).toUInt8, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, q.host.utf8ByteSize.toUInt8] ++
-    q.host.toUTF8 ++ ByteArray.mk #[0, 0, 1, 0, 1]
+  let labels := (q.host.splitOn ".").foldl (init := ByteArray.empty) fun b l =>
+    b ++ ByteArray.mk #[l.utf8ByteSize.toUInt8] ++ l.toUTF8
+  ByteArray.mk #[(q.id >>> 8).toUInt8, (q.id &&& 255).toUInt8, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0] ++
+    labels ++ ByteArray.mk #[0, 0, q.type, 0, 1]
 
 /-- A name at `cursor` (labels and compression pointers, at most 16 hops, pointers only backwards), and
 the cursor after it. -/
@@ -171,24 +179,39 @@ partial def name (b : ByteArray) (cursor : Nat) : Option (String × Nat) := Id.r
       at_ := at_ + count + 1
   return none
 
-/-- `addresses(in:)`: the A records for the query's host in a well-formed answer to it. -/
-def addresses (q : GatewayDNSQuery) (b : ByteArray) : List String := Id.run do
+/-- The records of the asked type for the query's host in a well-formed answer to it: where each one's data
+begins, and its length. -/
+def records (q : GatewayDNSQuery) (b : ByteArray) : List (Nat × Nat) := Id.run do
   let word (i : Nat) : Nat := b[i]!.toNat * 256 + b[i + 1]!.toNat
   if b.size < 12 || word 0 != q.id.toNat || (word 2 &&& 0xfa0f) != 0x8000 || word 4 != 1 || word 6 > 16 then return []
   let some (qname, c) := name b 12 | return []
-  if qname != q.host || c + 4 > b.size || word c != 1 || word (c + 2) != 1 then return []
+  if qname != q.host || c + 4 > b.size || word c != q.type.toNat || word (c + 2) != 1 then return []
   let mut cursor := c + 4
-  let mut result : List String := []
+  let mut result : List (Nat × Nat) := []
   for _ in [0:word 6] do
     let some (owner, c') := name b cursor | return []
     if c' + 10 > b.size then return []
     let (type, klass, length) := (word c', word (c' + 2), word (c' + 8))
     cursor := c' + 10
     if cursor + length > b.size then return []
-    if owner == q.host && type == 1 && klass == 1 && length == 4 then
-      result := result ++ [".".intercalate ((b.extract cursor (cursor + 4)).toList.map (toString ·.toNat))]
+    if owner == q.host && type == q.type.toNat && klass == 1 then result := result ++ [(cursor, length)]
     cursor := cursor + length
-  return result.filter isTailnetIPv4
+  return result
+
+/-- `addresses(in:)`: the tailnet addresses in an answer to an A query. -/
+def addresses (q : GatewayDNSQuery) (b : ByteArray) : List String :=
+  if q.pointer then [] else
+    (q.records b).filterMap (fun (at_, length) =>
+      if length == 4 then some (".".intercalate ((b.extract at_ (at_ + 4)).toList.map (toString ·.toNat))) else none)
+      |>.filter isTailnetIPv4
+
+/-- The name in an answer to a PTR query. -/
+def pointerName (q : GatewayDNSQuery) (b : ByteArray) : Option String := do
+  guard q.pointer
+  let (at_, length) ← (q.records b).head?
+  let (n, stop) ← name b at_
+  guard (stop == at_ + length)
+  return n
 
 end GatewayDNSQuery
 
@@ -200,20 +223,61 @@ def withDeadline {α} (ms : Nat) (x : Async α) : IO (Option α) := do
   after ms (p.resolve none)
   return (← IO.wait p.result?).join
 
-/-- `resolveMagicDNS`: the tailnet addresses MagicDNS gives for one of the two gateway names (2 s). -/
-def resolveMagicDNS (host : String) : IO (List String) := do
-  unless ["winnow-tor-gateway", "winnow-i2p-gateway"].contains host do return []
-  let q : GatewayDNSQuery := { host, id := (← IO.rand 0 65535).toUInt16 }
+/-- The PTR name of an IPv4 address: its octets reversed, under in-addr.arpa. -/
+def reverseName (address : String) : String :=
+  ".".intercalate (address.splitOn ".").reverse ++ ".in-addr.arpa"
+
+/-- The tailnet's MagicDNS suffix, from a device's full name there ("phone.example.ts.net" gives
+"example.ts.net"): letters, digits and hyphens only, and short enough that a gateway's name under it is still
+a name DNS can carry. -/
+def tailnetSuffix? (device : String) : Option String :=
+  match device.splitOn "." with
+  | _ :: labels@(_ :: _) =>
+    let suffix := ".".intercalate labels
+    let label (l : String) : Bool := !l.isEmpty && l.utf8ByteSize ≤ 63 &&
+      l.toList.all fun c => c.isDigit || c.isLower || c == '-'
+    if labels.all label && suffix.utf8ByteSize ≤ 200 then some suffix else none
+  | _ => none
+
+/-- One question to MagicDNS and its answer (2 s). -/
+def askMagicDNS (q : GatewayDNSQuery) : IO (Option ByteArray) := do
   let answer ← withDeadline 2_000 (do
     let sock ← UDP.Socket.mk
-    let addr ← PeerConnection.resolveAddress "100.100.100.100" 53
-    sock.connect addr
+    sock.connect (← PeerConnection.resolveAddress "100.100.100.100" 53)
     sock.send q.bytes
     let (data, _) ← sock.recv 512
     return data : Async ByteArray)
-  return match answer with
-    | some data => if data.size ≥ 12 then q.addresses data else []
-    | none => []
+  return answer.filter (·.size ≥ 12)
+
+/-- This device's own tailnet address: the one the system would speak to MagicDNS from. Connecting a UDP
+socket sends nothing. None without Tailscale. -/
+def ownTailnetAddress : IO (Option String) := do
+  try
+    let sock ← UDP.Socket.mk
+    sock.connect (← (PeerConnection.resolveAddress "100.100.100.100" 53).block)
+    match ← sock.getSockName with
+    | .v4 a => return some (toString a.addr) |>.filter isTailnetIPv4
+    | .v6 _ => return none
+  catch _ => return none
+
+/-- `resolveMagicDNS`: the tailnet addresses MagicDNS gives for one of the two gateway names. MagicDNS itself
+knows devices only by their full names; a bare one is completed by the system's search list, which a question
+put to it directly never meets. So this device's own name is asked for first, the gateway under the same
+suffix next, and the bare name last. `ask` and `own` are injectable. -/
+def resolveMagicDNS (host : String) (ask : GatewayDNSQuery → IO (Option ByteArray) := askMagicDNS)
+    (own : IO (Option String) := ownTailnetAddress) : IO (List String) := do
+  unless ["winnow-tor-gateway", "winnow-i2p-gateway"].contains host do return []
+  let fresh : IO UInt16 := return (← IO.rand 0 65535).toUInt16
+  let mut names := [host]
+  if let some address ← own then
+    let q : GatewayDNSQuery := { host := reverseName address, id := ← fresh, pointer := true }
+    if let some suffix := ((← ask q).bind q.pointerName).bind tailnetSuffix? then names := [s!"{host}.{suffix}", host]
+  for name in names do
+    let q : GatewayDNSQuery := { host := name, id := ← fresh }
+    if let some data ← ask q then
+      let found := q.addresses data
+      unless found.isEmpty do return found
+  return []
 
 /-- `probeSOCKS`: a SOCKS5 no-authentication greeting answered with `05 00` (2 s). -/
 def probeSOCKS (e : PeerEndpoint) : IO Bool := do
@@ -226,7 +290,7 @@ def probeSOCKS (e : PeerEndpoint) : IO Bool := do
 
 /-- `TailnetGatewayDiscovery.discover()`: the gateways that answer; with one, clearnet is dropped (every
 peer through Tor or I2P), with none the default (clearnet). `resolve` and `probe` are injectable. -/
-def discoverGateways (resolve : String → IO (List String) := resolveMagicDNS) (probe : PeerEndpoint → IO Bool := probeSOCKS) :
+def discoverGateways (resolve : String → IO (List String) := fun host => resolveMagicDNS host) (probe : PeerEndpoint → IO Bool := probeSOCKS) :
     IO PeerGatewayConfiguration := do
   let find (host : String) (port : UInt16) : IO (Option PeerEndpoint) := do
     let some address := (← resolve host).find? isTailnetIPv4 | return none
