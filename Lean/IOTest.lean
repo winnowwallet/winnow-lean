@@ -2407,11 +2407,23 @@ def routedHTTPChecks (dir : String) : IO Unit := do
   finally
     server.kill
 
+/-- A name as DNS carries it: each label after its length, then a zero. -/
+def dnsName (host : String) : ByteArray :=
+  (host.splitOn ".").foldl (fun b l => b ++ ByteArray.mk #[l.utf8ByteSize.toUInt8] ++ l.toUTF8) ByteArray.empty ++ ByteArray.mk #[0]
+
+/-- A MagicDNS answer to a PTR query for `host`: the one name `target`. -/
+def dnsPointer (id : UInt16) (host target : String) (slack : UInt16 := 0) : ByteArray :=
+  let u16 (v : UInt16) : ByteArray := ByteArray.mk #[(v >>> 8).toUInt8, (v &&& 255).toUInt8]
+  let name := dnsName target
+  u16 id ++ u16 0x8180 ++ u16 1 ++ u16 1 ++ u16 0 ++ u16 0 ++ dnsName host ++ u16 12 ++ u16 1 ++
+    ByteArray.mk #[0xc0, 12] ++ u16 12 ++ u16 1 ++ ByteArray.mk #[0, 0, 0, 60] ++ u16 (name.size.toUInt16 + slack) ++ name ++
+    ByteArray.mk (Array.replicate slack.toNat 0)
+
 /-- A MagicDNS answer for `host`: `addresses` as A records under a compression pointer to the question. -/
 def dnsAnswer (id : UInt16) (host : String) (addresses : List (List UInt8)) (flags : UInt16 := 0x8180) : ByteArray := Id.run do
   let u16 (v : UInt16) : ByteArray := ByteArray.mk #[(v >>> 8).toUInt8, (v &&& 255).toUInt8]
   let mut b := u16 id ++ u16 flags ++ u16 1 ++ u16 addresses.length.toUInt16 ++ u16 0 ++ u16 0
-  b := b ++ ByteArray.mk #[host.utf8ByteSize.toUInt8] ++ host.toUTF8 ++ ByteArray.mk #[0] ++ u16 1 ++ u16 1
+  b := b ++ dnsName host ++ u16 1 ++ u16 1
   for a in addresses do
     b := b ++ ByteArray.mk #[0xc0, 12] ++ u16 1 ++ u16 1 ++ ByteArray.mk #[0, 0, 0, 60] ++ u16 4 ++ ByteArray.mk a.toArray
   return b
@@ -2457,6 +2469,47 @@ def gatewayChecks (n : Node) : IO Unit := do
      q.addresses ((dnsAnswer 0x1234 "winnow-tor-gateway" [[100, 101, 102, 103]]).extract 0 40) == [] &&
      q.addresses (dnsAnswer 0x1234 "winnow-tor-gateway" [[100, 101, 102, 103]] (flags := 0x8183)) == [] &&
      q.addresses (dnsAnswer 0x1234 "winnow-i2p-gateway" [[100, 101, 102, 103]]) == [])
+  let full : GatewayDNSQuery := { host := "gw.example.ts.net", id := 0x1234 }
+  check "DNS query bytes: a full name goes label by label"
+    (full.bytes == ByteArray.mk #[0x12, 0x34, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0] ++ ByteArray.mk #[2] ++ "gw".toUTF8 ++
+      ByteArray.mk #[7] ++ "example".toUTF8 ++ ByteArray.mk #[2] ++ "ts".toUTF8 ++ ByteArray.mk #[3] ++ "net".toUTF8 ++
+      ByteArray.mk #[0, 0, 1, 0, 1])
+  let back : GatewayDNSQuery := { host := reverseName "100.101.102.9", id := 0x1234, pointer := true }
+  check "PTR: the question, and the name in its answer"
+    (back.host == "9.102.101.100.in-addr.arpa" && back.bytes.extract (back.bytes.size - 4) back.bytes.size == ByteArray.mk #[0, 12, 0, 1] &&
+     back.pointerName (dnsPointer 0x1234 back.host "Phone.example.ts.net") == some "phone.example.ts.net")
+  check "PTR: another question's answer, a length that does not end with the name, or an A answer give nothing"
+    ((back.pointerName (dnsPointer 0x4321 back.host "phone.example.ts.net")).isNone &&
+     (back.pointerName (dnsPointer 0x1234 "8.102.101.100.in-addr.arpa" "phone.example.ts.net")).isNone &&
+     (back.pointerName (dnsPointer 0x1234 back.host "phone.example.ts.net" (slack := 1))).isNone &&
+     (back.pointerName (dnsAnswer 0x1234 back.host [[100, 101, 102, 103]])).isNone &&
+     ({ back with pointer := false }.pointerName (dnsPointer 0x1234 back.host "phone.example.ts.net")).isNone &&
+     back.addresses (dnsPointer 0x1234 back.host "phone.example.ts.net") == [])
+  check "the tailnet suffix is what follows the device's own label, if DNS could carry it"
+    (tailnetSuffix? "phone.example.ts.net" == some "example.ts.net" &&
+     ["phone", "", "phone.", "phone..net", "phone.ex ample.net", "phone." ++ String.ofList (List.replicate 64 'a') ++ ".net",
+      "phone." ++ ".".intercalate (List.replicate 120 "a")].all fun d => (tailnetSuffix? d).isNone)
+  -- A MagicDNS that knows devices by full name only, as Tailscale's does: the bare name is NXDOMAIN.
+  let asks ← IO.mkRef (#[] : Array String)
+  let magic (device : String) (q : GatewayDNSQuery) : IO (Option ByteArray) := do
+    asks.modify (·.push q.host)
+    if q.pointer then return some (dnsPointer q.id q.host device)
+    if q.host == "winnow-tor-gateway.example.ts.net" then return some (dnsAnswer q.id q.host [[100, 101, 102, 103]])
+    return some (dnsAnswer q.id q.host [] (flags := 0x8183))
+  check "MagicDNS: a gateway is found by its full name, under this device's own suffix"
+    ((← resolveMagicDNS "winnow-tor-gateway" (magic "phone.example.ts.net") (pure (some "100.101.102.9"))) == ["100.101.102.103"] &&
+     (← asks.get) == #["9.102.101.100.in-addr.arpa", "winnow-tor-gateway.example.ts.net"]) s!"{← asks.get}"
+  check "MagicDNS: no such gateway, another tailnet, or no tailnet address gives nothing"
+    ((← resolveMagicDNS "winnow-i2p-gateway" (magic "phone.example.ts.net") (pure (some "100.101.102.9"))) == [] &&
+     (← resolveMagicDNS "winnow-tor-gateway" (magic "phone.other.ts.net") (pure (some "100.101.102.9"))) == [] &&
+     (← resolveMagicDNS "winnow-tor-gateway" (magic "phone.example.ts.net") (pure none)) == [])
+  asks.set #[]
+  check "MagicDNS: only the two gateway names are ever asked for"
+    ((← resolveMagicDNS "example.com" (magic "phone.example.ts.net") (pure (some "100.101.102.9"))) == [] && (← asks.get) == #[])
+  let bare (q : GatewayDNSQuery) : IO (Option ByteArray) :=
+    return if q.pointer then none else if q.host == "winnow-tor-gateway" then some (dnsAnswer q.id q.host [[100, 101, 102, 103]]) else none
+  check "MagicDNS: the bare name still works where it is answered"
+    ((← resolveMagicDNS "winnow-tor-gateway" bare (pure (some "100.101.102.9"))) == ["100.101.102.103"])
   check "tailnet range is 100.64/10 without MagicDNS"
     (isTailnetIPv4 "100.64.0.1" && isTailnetIPv4 "100.127.255.254" && !isTailnetIPv4 "100.128.0.1" &&
      !isTailnetIPv4 "100.63.0.1" && !isTailnetIPv4 "100.100.100.100" && !isTailnetIPv4 "10.0.0.1")

@@ -6,10 +6,13 @@ networking starts in the foreground and when the user reconnects or retries.
 Connect the Tailscale app to the intended tailnet first, with MagicDNS enabled.
 
 Discovery asks Tailscale's Quad100 resolver (`100.100.100.100:53`) for these
-two names directly. It accepts only IPv4 addresses in Tailscale's `100.64.0.0/10`
+two names directly. The resolver knows devices by full name only
+(`winnow-tor-gateway.example.ts.net`), so Winnow first asks it for the name of
+the device it runs on and looks for the gateways under the same suffix; the
+bare name is tried last. Nothing is asked of any other resolver. It accepts only IPv4 addresses in Tailscale's `100.64.0.0/10`
 range and an unauthenticated SOCKS5 greeting. There is no public DNS fallback,
 subnet scan, tailnet API token, embedded router, or additional Tailscale login.
-Both lookups run concurrently; each DNS exchange and SOCKS check has a two-second
+Both lookups run concurrently; each DNS exchange (at most three a name) and SOCKS check has a two-second
 deadline and is cancelled when networking stops. Addresses are pinned for that
 foreground networking generation, never saved to preferences. Discovery does
 not monitor Tailscale continuously; reconnect or foreground Winnow after a change.
