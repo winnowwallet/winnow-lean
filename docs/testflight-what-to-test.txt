@@ -1,12 +1,12 @@
 Winnow: the same wallet, rewritten in Lean
 
-New in 0.9.44
-1. Ledger Bitcoin app & OS checks: Winnow now enforces Ledger's December 2026 security floors across all models — checking that the Bitcoin app is 2.6.0 or later (BIP-340 synthetic nonces) at pairing, policy registration, and signing, and enforcing Ledger's published OS floors at pairing (Nano X 2.8.2, Nano S Plus 1.7.2, Stax 1.11.2, Flex 1.7.2, Nano Gen5 1.2.2).
-2. Existing signers & safe sweeps: a Ledger paired earlier on an older OS (such as Nano X OS 2.8.0) is automatically flagged with the "Don't panic: Move to a new Ledger key" guide while still allowing sweeps once the Bitcoin app is 2.6.0 or later.
+New in 0.9.45
+1. Tor & I2P gateways found again: Automatic gateway routing looks up winnow-tor-gateway and winnow-i2p-gateway by their full tailnet names (learned from this device's own tailnet name), so a wallet with those gateways on its tailnet goes through Tor or I2P again instead of quietly falling back to clearnet. Check Settings → Network: with Automatic routing and a gateway on your tailnet, peers should be Tor or I2P, not clearnet.
 
-Also recent (0.9.43)
-1. iCloud restore fixes: "Restore from iCloud" shows progress and errors above the backup list so feedback stays visible even with many backups; post-commit network verification errors fall back cleanly to normal sync; dismissing Face ID no longer restarts backup discovery mid-restore; kept device-auth contexts are released cleanly on completion.
-2. P2P handshake reliability: registers version/verack waiters before sending so fast peers never race the initial handshake.
+Also recent (0.9.43–0.9.44)
+1. Ledger Bitcoin app & OS checks: Winnow enforces Ledger's December 2026 security floors — Bitcoin app 2.6.0 or later at pairing, policy registration and signing, and Ledger's published OS floors at pairing (Nano X 2.8.2, Nano S Plus 1.7.2, Stax 1.11.2, Flex 1.7.2, Nano Gen5 1.2.2); a Ledger paired earlier on an older OS is flagged with the "Don't panic: Move to a new Ledger key" guide while still allowing sweeps.
+2. iCloud restore fixes: "Restore from iCloud" shows progress and errors above the backup list; post-commit network verification errors fall back cleanly to normal sync; dismissing Face ID no longer restarts backup discovery mid-restore.
+3. P2P handshake reliability: registers version/verack waiters before sending so fast peers never race the initial handshake.
 
 Also recent (0.9.29–0.9.33)
 1. Reorg & spend-state fixes: reorged or pending sends give up or keep change cleanly; spends above 10,000 sat/vB reopen cleanly; Taproot accounts without a recovery leaf reject PSBTs with per-input required locktimes during review.
