@@ -14,6 +14,11 @@ on:
   push:
     tags: ["v*.*.*"]
   workflow_dispatch:
+    inputs:
+      preview-version:
+        description: "Upload this run to TestFlight as a preview under this version (MAJOR.MINOR.PATCH): no tag, no GitHub release. Empty uploads nothing"
+        type: string
+        default: ''
 
 permissions:
   contents: write
@@ -25,9 +30,9 @@ concurrency:
 
 jobs:
   release:
-    uses: LeanNative/leannative/.github/workflows/ios-release.yml@1a87b0d5382e216033750744296b71108b47a697
+    uses: LeanNative/leannative/.github/workflows/ios-release.yml@a19ee79728d5657437739c535a9ef09feb97d966
     with:
-      leannative: 1a87b0d5382e216033750744296b71108b47a697
+      leannative: a19ee79728d5657437739c535a9ef09feb97d966
       lean-packages: Lean LeanApp
       app-dir: LeanApp
       app-root: WinnowApp
@@ -37,9 +42,17 @@ jobs:
       icloud-container: iCloud.com.btcswift.app
       what-to-test: docs/testflight-what-to-test.txt
       prepare: scripts/import-census
-      notes-line: "grep -m1 '^Peers: census ' build/census/peers-source.txt"
+      notes-line: "grep -m1 '^Peers: census ' build/census/peers-source.txt; echo 'Compiled with lean-silicon (the app and the Lean library, native ARM64).'"
       keep-path: build/census/peers-source.txt
-      upload: ${{ github.event_name == 'push' }}
+      upload: ${{ github.event_name == 'push' || inputs.preview-version != '' }}
+      preview-version: ${{ inputs.preview-version }}
+      # compiled by lean-silicon, which is on the owner's Mac: the app and Lean's library, with Lean's own
+      # runtime kept under them for libuv (the wallet's sockets, DNS and timers)
+      runs-on: laptop
+      linux-runs-on: laptop
+      lean-silicon: ~/.gemini/antigravity/scratch/lean-silicon/build/v435/lean-silicon
+      lean-silicon-strict: true
+      lean-silicon-runtime: false
     # named, not inherited: `secrets: inherit` reaches only a workflow in the same organization
     secrets:
       ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
