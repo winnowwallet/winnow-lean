@@ -30,9 +30,9 @@ concurrency:
 
 jobs:
   release:
-    uses: LeanNative/leannative/.github/workflows/ios-release.yml@a19ee79728d5657437739c535a9ef09feb97d966
+    uses: LeanNative/leannative/.github/workflows/ios-release.yml@462917a37deb476c3240cfda9922d0a84a453673
     with:
-      leannative: a19ee79728d5657437739c535a9ef09feb97d966
+      leannative: 462917a37deb476c3240cfda9922d0a84a453673
       lean-packages: Lean LeanApp
       app-dir: LeanApp
       app-root: WinnowApp
