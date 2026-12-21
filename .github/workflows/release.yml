@@ -42,17 +42,12 @@ jobs:
       icloud-container: iCloud.com.btcswift.app
       what-to-test: docs/testflight-what-to-test.txt
       prepare: scripts/import-census
-      notes-line: "grep -m1 '^Peers: census ' build/census/peers-source.txt; echo 'Compiled with lean-silicon (the app and the Lean library, native ARM64).'"
+      notes-line: "grep -m1 '^Peers: census ' build/census/peers-source.txt"
       keep-path: build/census/peers-source.txt
       upload: ${{ github.event_name == 'push' || inputs.preview-version != '' }}
       preview-version: ${{ inputs.preview-version }}
-      # compiled by lean-silicon, which is on the owner's Mac: the app and Lean's library, with Lean's own
-      # runtime kept under them for libuv (the wallet's sockets, DNS and timers)
       runs-on: laptop
       linux-runs-on: laptop
-      lean-silicon: ~/.gemini/antigravity/scratch/lean-silicon/build/v435/lean-silicon
-      lean-silicon-strict: true
-      lean-silicon-runtime: false
     # named, not inherited: `secrets: inherit` reaches only a workflow in the same organization
     secrets:
       ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
