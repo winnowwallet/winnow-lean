@@ -12,8 +12,6 @@
 #   APP_DIR           LeanApp package dir holding `.lake/build/bin` (default $ROOT/LeanApp)
 #   LEAN_BIN          override bin dir for Lean regtest executables (default $LEAN_DIR/.lake/build/bin)
 #   APP_BIN           override bin dir for LeanApp regtest executables (default $APP_DIR/.lake/build/bin)
-#   LEANCOV_BIN       when set with LEANCOV_SITES and LEANCOV_PROFILES, wraps each suite with `leancov run`
-#                     writing `$LEANCOV_PROFILES/<exe>.cov`; otherwise inherits any LEAN_COV_* environment.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 abs_path() {
@@ -35,9 +33,6 @@ LEAN_DIR="$(abs_path "${LEAN_DIR:-$ROOT/Lean}")"
 APP_DIR="$(abs_path "${APP_DIR:-$ROOT/LeanApp}")"
 LEAN_BIN="$(abs_path "${LEAN_BIN:-$LEAN_DIR/.lake/build/bin}")"
 APP_BIN="$(abs_path "${APP_BIN:-$APP_DIR/.lake/build/bin}")"
-[ -z "${LEANCOV_BIN:-}" ] || LEANCOV_BIN="$(abs_path "$LEANCOV_BIN")"
-[ -z "${LEANCOV_SITES:-}" ] || LEANCOV_SITES="$(abs_path "$LEANCOV_SITES")"
-[ -z "${LEANCOV_PROFILES:-}" ] || LEANCOV_PROFILES="$(abs_path "$LEANCOV_PROFILES")"
 
 BIN="$("$ROOT/scripts/install-bitcoin")"
 export WINNOW_BITCOIND="$BIN/bitcoind" WINNOW_BITCOIN_CLI="$BIN/bitcoin-cli"
@@ -57,18 +52,13 @@ cleanup() {
 }
 trap cleanup EXIT
 
-LEAN_COV_FILE="" "$APP_BIN/backend-test" --fixture "$FIXTURE_TMP"
+"$APP_BIN/backend-test" --fixture "$FIXTURE_TMP"
 export WINNOW_REGTEST_FIXTURE="$FIXTURE_TMP/fixture.json"
 
 run_suite() {
   local name="$1" dir="$2"; shift 2
   echo "▶ $name"
-  if [ -n "${LEANCOV_BIN:-}" ] && [ -n "${LEANCOV_SITES:-}" ] && [ -n "${LEANCOV_PROFILES:-}" ]; then
-    mkdir -p "$LEANCOV_PROFILES"
-    (cd "$dir" && "$LEANCOV_BIN" run --sites "$LEANCOV_SITES" --profile "$LEANCOV_PROFILES/$name.cov" -- "$@")
-  else
-    (cd "$dir" && "$@")
-  fi
+  (cd "$dir" && "$@")
 }
 
 for suite in "$@"; do

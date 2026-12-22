@@ -160,17 +160,10 @@ lake build backend-test records-test        # Lean toolchain leanprover/lean4:v4
 cd ..
 scripts/build-ios Debug                      # the app for the simulator, from a clean checkout
 scripts/journeys                             # the UI journeys (Lean) on the iOS Simulator against a regtest fixture
-scripts/leancov                              # source-level Lean coverage, McCabe CRAP, and Cognitive Complexity
 ```
 
-`scripts/leancov` stages out-of-tree instrumented copies of `Lean/Winnow` and `LeanApp/WinnowApp` under
-`build/leancov/`, builds and runs the fast test suites in parallel, the regtest suites against one shared
-`bitcoind`, and the instrumented Debug iOS Simulator journeys, and prints a strict source-level branch
-coverage, McCabe CRAP, and Cognitive Complexity report alongside `build/leancov/coverage.json` and
-`build/leancov/lcov.info`. It resolves the `leancov` tool from `--leancov-dir`, `$LEANCOV_DIR`, `../leancov`,
-or `PATH`. Use `scripts/leancov --fast` for the 13 non-regtest, non-journey suites, `scripts/leancov <suite ...>`
-to re-run specific suites, `scripts/leancov --report [suite ...]` to regenerate reports from existing `.cov`
-profiles, and `scripts/leancov --list` to list all available suites.
+Source-level coverage, CRAP analysis, and source exploration are local human/CLI tools in
+[`leanplusplus/lean-sourcecheck`](https://github.com/leanplusplus/lean-sourcecheck), not part of CI.
 
 LeanApp pins the LeanNative framework by git (`LeanApp/lakefile.toml`); `lake` fetches it into
 `LeanApp/.lake/packages/leannative`.
@@ -275,12 +268,12 @@ fork's pull request gets them too):
 - **Clean tree**: builds `Lean` proofs and `census-check`, `LeanApp` (`WinnowApp`, `ios-project`, `journeys`,
   `backend-test`), imports the census list, and runs static checks (`check-core`, `check-proofs`,
   `check-shell-names`, `secp-vectors --check`, `census-check`, `scripts/tests`).
-- **LeanCov staged tree**: builds and runs all 13 fast unit/fuzz suites, all 5 shared-`bitcoind` regtest suites
-  (`scripts/ci-regtest`), and the instrumented Debug iOS Simulator build running all 5 unified English UI
-  journeys (`journey-media`, Vision OCR `journey-qa`, and `LeanApp/JOURNEYS_SPEC.md` diff), then merges every
-  `.cov` profile into a unified LeanCov report (step summary + standalone HTML artifact).
+- **Suites and Simulator journeys**: builds and runs the unit/fuzz suites, shared-`bitcoind` regtest suites
+  (`scripts/ci-regtest`), and the Debug iOS Simulator build running the unified English UI journeys
+  (`journey-media`, Vision OCR `journey-qa`, and `LeanApp/JOURNEYS_SPEC.md` diff). Source coverage and CRAP
+  are local human/CLI tools in [`leanplusplus/lean-sourcecheck`](https://github.com/leanplusplus/lean-sourcecheck).
 - **Clean Release**: builds uninstrumented Release iOS Simulator (`test-mode-check`) and unsigned Release iOS
-  Device apps from the clean tree, each checked for zero Swift and zero `leancov` symbols.
+  Device apps from the clean tree, each checked for zero Swift.
 
 `.github/workflows/release.yml` calls LeanNative's release workflow (`ios-release.yml`, at the pinned commit):
 a `vMAJOR.MINOR.PATCH` tag finds a successful full CI run (main's push or one by hand: not a pull

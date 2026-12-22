@@ -24,9 +24,9 @@ Everything runs in one unified `ci` job:
 | Phase | What it runs |
 | --- | --- |
 | Clean checks | Builds `Lean/` (every proof and `census-check`) and `LeanApp/` (`WinnowApp`, `ios-project`, `journeys`, `backend-test`), imports the census peer list (`scripts/import-census`), and runs `scripts/check-core`, `scripts/check-proofs`, `scripts/check-shell-names`, `scripts/secp-vectors --check`, `census-check`, and `scripts/tests`. |
-| Instrumented suites | Stages `Lean/Winnow` and `LeanApp/WinnowApp` with `leancov` and runs all 13 fast unit/fuzz suites in parallel alongside `scripts/ci-regtest`'s five suites on one shared regtest `bitcoind` (`differential`, `segwit`, `cards`, `backend`, `io`). |
-| Instrumented Simulator journeys | Builds the instrumented Debug simulator app (checked for Swift), runs all 5 unified English UI journeys with `LEAN_COV_FILE`/`LEAN_COV_SITES`, runs `journey-media`, Vision OCR `journey-qa --require-png --require-video`, checks `LeanApp/JOURNEYS_SPEC.md` against the emitted `SPEC.md`, and merges every `.cov` profile into a unified LeanCov report (step summary + standalone HTML artifact). |
-| Clean Release | Builds clean uninstrumented Release simulator and unsigned Release device apps (each checked for zero Swift and zero `leancov` symbols) and runs `test-mode-check`. |
+| Suites | Runs the fast unit/fuzz suites alongside `scripts/ci-regtest`'s five suites on one shared regtest `bitcoind` (`differential`, `segwit`, `cards`, `backend`, `io`). |
+| Simulator journeys | Builds the Debug simulator app (checked for Swift), runs the unified English UI journeys, runs `journey-media`, Vision OCR `journey-qa --require-png --require-video`, and checks `LeanApp/JOURNEYS_SPEC.md` against the emitted `SPEC.md`. Coverage and CRAP are local human/CLI tools in [`leanplusplus/lean-sourcecheck`](https://github.com/leanplusplus/lean-sourcecheck). |
+| Clean Release | Builds Release simulator and unsigned Release device apps (each checked for zero Swift) and runs `test-mode-check`. |
 
 The test-mode check (LeanNative's `test-mode-check`, set by `ci.yml`'s
 `test-mode-env`) launches both simulator builds with test mode's environment:
