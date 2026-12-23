@@ -1,22 +1,19 @@
 Winnow: the same wallet, rewritten in Lean
 
-New in 0.9.45
-1. Tor & I2P gateways found again: Automatic gateway routing looks up winnow-tor-gateway and winnow-i2p-gateway by their full tailnet names (learned from this device's own tailnet name), so a wallet with those gateways on its tailnet goes through Tor or I2P again instead of quietly falling back to clearnet. Check Settings → Network: with Automatic routing and a gateway on your tailnet, peers should be Tor or I2P, not clearnet.
+New in 0.9.46
+1. Native ARM64 compilation with lean-silicon v0.2.2: Winnow now compiles directly to ARM64 machine code on leanplusplus/lean4:v4.38.0-lnpp.3 (180/180 app modules, zero Clang fallback).
+2. Full @[secret] key migration: Secret.scalar is removed; ECDSA, BIP 340 Schnorr, Taproot tweaks, key serialization, and constant-time AES/BIP39 run under @[secret] cells and pass strict ARM64 binary secret auditing.
+3. Task & concurrency hygiene: blocking work runs on dedicated threads, wallet state is mutex-serialized, and detached-task failures are reported instead of silently dropped.
+4. LeanNative networking & keyboard reliability: updated LeanNative brings DarwinRt.UvNet networking and a fix for lost keystrokes.
 
-Also recent (0.9.43–0.9.44)
-1. Ledger Bitcoin app & OS checks: Winnow enforces Ledger's December 2026 security floors — Bitcoin app 2.6.0 or later at pairing, policy registration and signing, and Ledger's published OS floors at pairing (Nano X 2.8.2, Nano S Plus 1.7.2, Stax 1.11.2, Flex 1.7.2, Nano Gen5 1.2.2); a Ledger paired earlier on an older OS is flagged with the "Don't panic: Move to a new Ledger key" guide while still allowing sweeps.
-2. iCloud restore fixes: "Restore from iCloud" shows progress and errors above the backup list; post-commit network verification errors fall back cleanly to normal sync; dismissing Face ID no longer restarts backup discovery mid-restore.
-3. P2P handshake reliability: registers version/verack waiters before sending so fast peers never race the initial handshake.
+Also recent (0.9.43–0.9.45)
+1. Tor & I2P gateways found again (0.9.45): Automatic gateway routing looks up winnow-tor-gateway and winnow-i2p-gateway by their full tailnet names (learned from this device's own tailnet name), so a wallet with those gateways on its tailnet goes through Tor or I2P again instead of quietly falling back to clearnet.
+2. Ledger Bitcoin app & OS checks: Winnow enforces Ledger's December 2026 security floors — Bitcoin app 2.6.0 or later at pairing, policy registration and signing, and Ledger's published OS floors at pairing (Nano X 2.8.2, Nano S Plus 1.7.2, Stax 1.11.2, Flex 1.7.2, Nano Gen5 1.2.2); a Ledger paired earlier on an older OS is flagged with the "Don't panic: Move to a new Ledger key" guide while still allowing sweeps.
+3. iCloud restore & P2P handshake fixes: "Restore from iCloud" shows progress and errors above the backup list; post-commit network verification errors fall back cleanly to normal sync; dismissing Face ID no longer restarts backup discovery mid-restore; P2P handshakes register version/verack waiters before sending.
 
-Also recent (0.9.29–0.9.33)
-1. Reorg & spend-state fixes: reorged or pending sends give up or keep change cleanly; spends above 10,000 sat/vB reopen cleanly; Taproot accounts without a recovery leaf reject PSBTs with per-input required locktimes during review.
-2. Faster header sync & iOS 26 background sync: checks all connected peers, caps/evicts stale handshake claims, shuffles peers before dialing, keeps Home's sync line single-row, and adds Header tip, "Copy sync diagnostics", "Recent peer issues", and a "Background sync" status row in Settings → Network.
-3. iCloud backup clarity: non-transient CloudKit errors report plainly as "Not backed up" with a note, Home avoids unnecessary manual-backup nudges, and iCloud stays suspended while a continued background sync runs.
-
-Since 0.9.28: profiles, multi-device sync, SegWit v0 multisig, and person cards.
-- Profiles: tap the open profile on Home to switch instantly, rename, or add/restore another profile; each profile keeps its own accounts and "Watching" lists the rest.
-- Multi-device sync (iCloud): multisig accounts, paired Ledgers, and pending PSBTs follow your devices under the same Apple Account; Settings → Backup → iCloud backup reports each other device's status.
-- SegWit v0 multisig (`wsh(sortedmulti(…))`) and person cards (Receive → "From one person") continue to work as before, with whole-number fee arithmetic.
+Also recent (0.9.28–0.9.33)
+- Profiles, iCloud multi-device sync (multisig accounts, paired Ledgers, pending PSBTs), SegWit v0 multisig (`wsh(sortedmulti(…))`), and person cards.
+- Faster header sync & iOS 26 background sync (Header tip, "Copy sync diagnostics", "Recent peer issues", "Background sync" in Settings → Network), clearer iCloud backup errors, and reorg/spend-state/PSBT locktime fixes.
 
 This build is Winnow rewritten in Lean 4, with no Swift. It updates the App Store's Winnow Wallet in place and keeps its wallet, receive labels and iCloud backups. Saved people, Signers and multisig accounts from the Swift app are set aside on the phone (not deleted) and start empty: pair your Ledger again under Settings → Security → Hardware wallets and keys. Please try it on a phone whose wallet you could restore from its recovery words.
 

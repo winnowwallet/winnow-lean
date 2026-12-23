@@ -42,15 +42,15 @@ has() { [ -n "$(nm $1 "$2" 2>/dev/null | grep -m1 -- "$3" || true)" ]; }
 if [ -f "$CADICAL" ] && has -u "$RT" CaDiCaL; then NEED_CADICAL=1; fi
 if [ ! -f "$TOOLCHAIN/lib/libcrypto.a" ] && has -u "$RT" _OpenSSL_version_num; then NEED_CRYPTO=1; fi
 # Lean 4.38 added static-inline helpers in lean/lean.h (lean_byte_array_dec_lt, lean_float_{minimum,maximum}*)
-# that LeanNative 462917a's Lean 4.35 silicon stdlib builder does not emit standalone wrappers for.
+# that LeanNative b7eb9f86's silicon stdlib builder does not emit standalone wrappers for.
 if [ -n "${LEAN_SILICON:-}" ] && [ "${LEAN_SILICON_RT:-1}" != 1 ] && grep -q 'lean_float_minimum(' "$TOOLCHAIN/include/lean/lean.h"; then
   NEED_SILICON_INLINES=1
 fi
 if [ "$NEED_UV" = 0 ] && [ "$NEED_CADICAL" = 0 ] && [ "$NEED_CRYPTO" = 0 ] && [ "$NEED_SILICON_INLINES" = 0 ]; then exit 0; fi
 
 mkdir -p "$OUT/lib"
-# the stamp ios_lean_sources.sh writes and compares; libraries under another stamp are made again. Since
-# LeanNative 462917a it also records whether lean-silicon's stdlib (`std=`) and runtime (`rt=`) are in use.
+# the stamp ios_lean_sources.sh writes and compares; libraries under another stamp are made again.
+# LeanNative's ios_lean_sources.sh also records whether lean-silicon's stdlib (`std=`) and runtime (`rt=`) are in use.
 # When LEAN_SILICON is set with LEAN_SILICON_RT=0 (Winnow's release mode: lean-silicon app + stdlib over
 # Lean's libuv/GMP/CaDiCaL runtime), match `std=1|rt=0|` so ios_lean_sources.sh keeps the folded libleanrt.a.
 SILICON=""

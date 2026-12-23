@@ -30,9 +30,9 @@ concurrency:
 
 jobs:
   release:
-    uses: LeanNative/leannative/.github/workflows/ios-release.yml@462917a37deb476c3240cfda9922d0a84a453673
+    uses: LeanNative/leannative/.github/workflows/ios-release.yml@b7eb9f86f098df64f8fa7917f06d9b0bd20c1a9f
     with:
-      leannative: 462917a37deb476c3240cfda9922d0a84a453673
+      leannative: b7eb9f86f098df64f8fa7917f06d9b0bd20c1a9f
       lean-packages: Lean LeanApp
       app-dir: LeanApp
       app-root: WinnowApp
@@ -41,7 +41,14 @@ jobs:
       team-id: 2858MX5336
       icloud-container: iCloud.com.btcswift.app
       what-to-test: docs/testflight-what-to-test.txt
-      prepare: scripts/import-census
+      prepare: >-
+        set -euo pipefail &&
+        scripts/import-census &&
+        LEAN_SILICON="$(LEAN_SILICON_CACHE="$HOME/.cache/winnow-lean-silicon-v0.2.2" scripts/install-lean-silicon)" &&
+        LEAN_SILICON="$LEAN_SILICON" LEAN_SILICON_RT=0 scripts/ios-toolchain-libs ios
+      lean-silicon: ~/.cache/winnow-lean-silicon-v0.2.2/lean-silicon-v0.2.2-darwin-arm64/bin/lean-silicon
+      lean-silicon-strict: true
+      lean-silicon-runtime: false
       notes-line: "grep -m1 '^Peers: census ' build/census/peers-source.txt"
       keep-path: build/census/peers-source.txt
       upload: ${{ github.event_name == 'push' || inputs.preview-version != '' }}

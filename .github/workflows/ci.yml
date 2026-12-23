@@ -20,7 +20,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  LEANNATIVE_REV: 462917a37deb476c3240cfda9922d0a84a453673
+  LEANNATIVE_REV: b7eb9f86f098df64f8fa7917f06d9b0bd20c1a9f
   LEAN_PACKAGES: Lean LeanApp
   APP_DIR: LeanApp
   APP_ROOT: WinnowApp
