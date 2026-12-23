@@ -57,7 +57,7 @@ def Point.toAffine? (p : Point) : Option Affine :=
   if coordinates.2.2 == 1 then none else some ⟨coordinates.1, coordinates.2.1⟩
 
 /-- Whether `y² = x³ + 7`. -/
-def onCurve (x y : Fe) : Bool := Fe.same (Fe.sqr y) (Fe.add (Fe.mul (Fe.sqr x) x) seven)
+def onCurve (x y : Fe) : Bool := Fe.sameVar (Fe.sqr y) (Fe.add (Fe.mul (Fe.sqr x) x) seven)
 
 /-- The point with this x and an even y (`lift_x`), if there is one. -/
 def liftX? (x : Fe) : Option Affine :=
@@ -109,6 +109,12 @@ def combine (points : List Affine) : Option Affine :=
 nothing for zero. -/
 def publicPoint (d : Sc) : Option Affine := (Point.mulGenerator d).toAffine?
 
+/-- The public point of a secret number held in secret words (`SecpCt/SecretLadder.lean`); nothing for zero.
+The same point as `publicPoint`, with the number never out of a cell the compiler zeroes. -/
+def publicPointSecret (d : @& SecretSc) : Option Affine :=
+  let coordinates := SecretSc.mulAffine d Point.generator
+  if coordinates.2.2 == 1 then none else some ⟨coordinates.1, coordinates.2.1⟩
+
 /-- `d`, or `N − d` if `d·G` has an odd y: the key BIP 340 and BIP 341 mean by a secret, the one whose public
 point has an even y. Chosen by a mask. -/
 def evenKey (d : Sc) : Sc := Sc.negIf (Point.mulGenerator d).affine.2.1.isOdd d
@@ -124,12 +130,21 @@ def verify (signature message key : ByteArray) : Bool :=
     (scalar? (signature.extract 32 64)).bind fun s =>
       let e := Sc.ofBytes (Secp.Sha256.tagged "BIP0340/challenge" (r.bytes ++ p.x.bytes ++ message))
       (Point.add (Point.mulPublic s Point.generator) (Point.mulPublic e p.point).neg).toAffine?.filter fun sum =>
-        !sum.isOdd && Fe.same sum.x r).isSome
+        !sum.isOdd && Fe.sameVar sum.x r).isSome
 
 /-- The BIP 340 signature of `message` under `secret`, checked under the signer's own public key before it is
-returned. `none` if `secret` is not a key or `aux` is not 32 bytes. -/
+returned. `none` if `secret` is not a key or `aux` is not 32 bytes. The key it is checked under is the one
+signing computed: the secret is multiplied by the generator once, not once to sign and again to check. -/
 def signVerified (secret message aux : ByteArray) : Option ByteArray :=
-  (sign secret message aux).filter fun signature =>
-    (publicKey secret).any fun key => verify signature message key.1
+  if secret.size != 32 || aux.size != 32 then none else
+  let (signature, key, ok) := signRawKeyed secret message aux
+  if ok == 1 && verify signature message key then some signature else none
+
+/-- `signVerified` for a key that is already in a secret cell: the key is lent to the signing and never
+written out as bytes. `none` if the cell does not hold a key or `aux` is not 32 bytes. -/
+def signVerifiedSecret (d : @& SecretSc) (message aux : ByteArray) : Option ByteArray :=
+  if aux.size != 32 then none else
+  let (signature, key, ok) := signCellKeyed d message aux
+  if ok == 1 && verify signature message key then some signature else none
 
 end SecpCt

@@ -62,7 +62,13 @@ def manifest : Manifest where
   info := [("ITSAppUsesNonExemptEncryption", false), ("LNShape", "square")]
   -- the tint every button, link and symbol draws in (Assets.xcassets/AccentColor): in dark the Bitcoin
   -- orange of winnowwallet.com, in light the system's blue, as the app was before it had an accent
-  settings := [("ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME", "AccentColor")]
+  settings := [("ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME", "AccentColor"),
+    -- Lean's C compiled as Lake compiles a module that has `@[secret]` functions: Xcode builds the app, not
+    -- Lake, so the flags Lake adds for them have to be said here. Without NDEBUG every field read in lean.h is
+    -- behind an assertion, a branch, and the key code that the binary audit passes in a Lake build fails it
+    -- in the app (44 of 54 functions; scripts/audit-secret-keys --binary). DEBUG, which the shell reads, is
+    -- another macro and is left as it is.
+    ("OTHER_CFLAGS", Lean.toJson ["$(inherited)", "-DNDEBUG", "-fno-vectorize", "-fno-slp-vectorize"])]
   -- the UI test target holds only LeanNative's test kit and its journey driver (LNDriver): the journeys are Lean,
   -- on the Mac (Journeys.lean), run by scripts/journeys (CI: LeanNative's ui-tests with scripts/ui-fixture)
   -- against a regtest fixture

@@ -1,0 +1,102 @@
+#!/bin/bash
+# The libraries of the Lean toolchain that LeanNative's iOS build does not know about.
+#
+#   scripts/ios-toolchain-libs [iossim|ios] [out dir]
+#
+# LeanNative's ios_lean_sources.sh retargets six static libraries out of the toolchain and its Xcode project
+# links exactly those: Lean's own four (lib/lean/libLean.a, libStd.a, libInit.a, libleanrt.a) and lib/libuv.a,
+# lib/libgmp.a. That list is Lean 4.35's. Two things differ in the fork `lean4-stack-v4` (Lean 4.38):
+#
+#   - It is the build directory of a Lean checkout (`elan toolchain link`), not a release, so it has no
+#     lib/libuv.a and lib/libgmp.a: its runtime was compiled against the libuv and GMP CMake found on the
+#     machine. Their static twins are used.
+#   - Its runtime (libleanrt.a) binds the CaDiCaL SAT solver, which is a library of its own
+#     (lib/lean/libcadical.a) that the Xcode project does not name. It is folded into libleanrt.a.
+#   - Its runtime asks OpenSSL for its version (`lean_openssl_linked_version`, for `Lean.Runtime`). An app
+#     reaches that only when it links that part of Lean itself, which the LeanCov-instrumented build does
+#     and the clean one does not. A build directory has no lib/libcrypto.a: the static twin of the
+#     libcrypto CMake found is folded into libleanrt.a too, and the linker takes from it what is asked for.
+#
+# Each is put, retargeted as ios_lean_sources.sh does it, where that script looks before it reads the toolchain,
+# with the stamp it expects, so that it makes the libraries it can and leaves these. A toolchain that needs
+# neither is left alone. Mac Catalyst is not handled (it needs an x86_64 slice of each).
+set -euo pipefail
+PLATFORM="${1:-iossim}"
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+APP="$ROOT/LeanApp"
+OUT="${2:-${OUT:-$APP/ios/build}}"
+NATIVE="$APP/.lake/packages/leannative/framework/native/scripts"
+case "$PLATFORM" in
+  iossim) plat=7 ;;
+  ios) plat=2 ;;
+  *) echo "ios-toolchain-libs: iossim or ios" >&2; exit 2 ;;
+esac
+TOOLCHAIN="$(cd "$APP" && dirname "$(dirname "$(elan which lean)")")"
+RT="$TOOLCHAIN/lib/lean/libleanrt.a"
+CADICAL="$TOOLCHAIN/lib/lean/libcadical.a"
+NEED_UV=1; NEED_CADICAL=0; NEED_CRYPTO=0
+if [ -f "$TOOLCHAIN/lib/libuv.a" ] && [ -f "$TOOLCHAIN/lib/libgmp.a" ]; then NEED_UV=0; fi
+# (not `nm | grep -q` under pipefail: grep leaves at the first match, nm is killed writing the rest, and the
+# pipeline then counts as failed whenever nm had not finished)
+has() { [ -n "$(nm $1 "$2" 2>/dev/null | grep -m1 -- "$3" || true)" ]; }
+if [ -f "$CADICAL" ] && has -u "$RT" CaDiCaL; then NEED_CADICAL=1; fi
+if [ ! -f "$TOOLCHAIN/lib/libcrypto.a" ] && has -u "$RT" _OpenSSL_version_num; then NEED_CRYPTO=1; fi
+if [ "$NEED_UV" = 0 ] && [ "$NEED_CADICAL" = 0 ] && [ "$NEED_CRYPTO" = 0 ]; then exit 0; fi
+
+mkdir -p "$OUT/lib"
+# the stamp ios_lean_sources.sh writes and compares; libraries under another stamp are made again. Since
+# LeanNative 462917a it also says whether lean-silicon's own standard library and runtime are in use (they
+# are not here: this is the build that compiles Lean's C with clang).
+SILICON=""
+grep -q 'std=${USE_STDLIB_SILICON}' "$NATIVE/ios_lean_sources.sh" && SILICON="std=0|rt=0|"
+STAMP="$PLATFORM|$TOOLCHAIN||$SILICON$(/usr/bin/shasum -a 256 "$NATIVE/retarget_ar.py" | /usr/bin/awk '{print $1}')"
+[ "$(cat "$OUT/lib/.platform" 2>/dev/null)" = "$STAMP" ] || rm -f "$OUT/lib/"*.a
+retarget() { /usr/bin/python3 "$NATIVE/retarget_ar.py" "$plat" 17.0 "$1" "$2" >/dev/null; }
+SAID=""
+
+CACHE="$TOOLCHAIN/CMakeCache.txt"
+if [ "$NEED_UV" = 1 ] || [ "$NEED_CRYPTO" = 1 ]; then
+  [ -f "$CACHE" ] || { echo "ios-toolchain-libs: $TOOLCHAIN lacks a library of its runtime's and is not a CMake build directory" >&2; exit 1; }
+fi
+# the libraries the toolchain's runtime was built against, as CMake recorded them; their static twins
+cached() { sed -n "s/^$1:[A-Z]*=//p" "$CACHE" | head -1; }
+static() {
+  local dylib="$1" dir
+  [ -n "$dylib" ] || { echo "ios-toolchain-libs: $CACHE does not say where $2 is" >&2; exit 1; }
+  dir="$(dirname "$dylib")"
+  [ -f "$dir/$2" ] || { echo "ios-toolchain-libs: no static $2 beside $dylib" >&2; exit 1; }
+  echo "$dir/$2"
+}
+
+if [ "$NEED_UV" = 1 ]; then
+  UV="$(static "$(cached pkgcfg_lib_LIBUV_uv)" libuv.a)"
+  GMP="$(static "$(cached GMP_LIBRARIES)" libgmp.a)"
+  for pair in "$UV:libuv.a" "$GMP:libgmp.a"; do
+    src="${pair%%:*}"; out="$OUT/lib/${pair##*:}"
+    [ "$out" -nt "$src" ] && continue
+    retarget "$src" "$out"
+  done
+  SAID="libuv.a from $UV, libgmp.a from $GMP"
+fi
+
+if [ "$NEED_CADICAL" = 1 ] || [ "$NEED_CRYPTO" = 1 ]; then
+  out="$OUT/lib/libleanrt.a"
+  FOLD=(); CRYPTO=""
+  [ "$NEED_CADICAL" = 1 ] && FOLD+=("$CADICAL")
+  if [ "$NEED_CRYPTO" = 1 ]; then CRYPTO="$(static "$(cached OPENSSL_CRYPTO_LIBRARY)" libcrypto.a)"; FOLD+=("$CRYPTO"); fi
+  fresh=1
+  [ "$out" -nt "$RT" ] || fresh=0
+  for f in "${FOLD[@]}"; do [ "$out" -nt "$f" ] || fresh=0; done
+  if [ "$NEED_CADICAL" = 1 ] && ! has "" "$out" 'T __ZN7CaDiCaL6SolverD1Ev'; then fresh=0; fi
+  if [ "$NEED_CRYPTO" = 1 ] && ! has "" "$out" 'T _OpenSSL_version_num'; then fresh=0; fi
+  if [ "$fresh" = 0 ]; then
+    WORK="$(mktemp -d)"; trap 'rm -rf "$WORK"' EXIT
+    retarget "$RT" "$WORK/libleanrt.a"
+    PARTS=("$WORK/libleanrt.a")
+    for f in "${FOLD[@]}"; do retarget "$f" "$WORK/$(basename "$f")"; PARTS+=("$WORK/$(basename "$f")"); done
+    /usr/bin/libtool -static -o "$out" "${PARTS[@]}" 2>/dev/null
+  fi
+  SAID="${SAID:+$SAID; }libleanrt.a with ${FOLD[*]} folded in"
+fi
+echo "$STAMP" > "$OUT/lib/.platform"
+echo "ios-toolchain-libs: $OUT/lib ($PLATFORM): $SAID"

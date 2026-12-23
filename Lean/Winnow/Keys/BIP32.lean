@@ -9,6 +9,10 @@ Winnow does with it: low-volume signing the user approves, on the user's own dev
 trigger operations on demand or time them. Do not reuse it in servers, signing services, shared hosts, or
 anything that signs on someone else's request (SECURITY.md, "Timing side channels"). -/
 
+-- This module holds keys (`Winnow.Keys.Secret`): the fork compiler's ownership check, off for the package
+-- (Lean/lakefile.toml), is on here.
+set_option compiler.ownership.check true
+
 namespace Winnow.Keys
 
 inductive BIP32Error where
@@ -79,6 +83,15 @@ def fingerprint (k : HDKey) : UInt32 := (readBE (hash160 k.publicKey) 0 4).toUIn
 /-- The neutered (public-only) form of this key. -/
 def neutered (k : HDKey) : HDKey := { k with privateKey := none }
 
+-- No cell reuse here: see the note at the top of Winnow/Keys/Secp256k1.lean.
+-- And the fork's ownership check is off for this one definition. `child` holds a `Secret`, so the check
+-- applies to all of it, and it refuses the bytes that are hashed (`data`): on the hardened path they are a
+-- byte string just made (`#[0] ++ sk`), which the fork's library marks as having one owner, and on the other
+-- path they are the key's `publicKey`, which is shared, and the check cannot join the two ("E0008:
+-- `publicKey` has conflicting ownership or lifecycle state across a control-flow merge"). Neither is a
+-- `Secret`. The checks that look at the `Secret` itself before reference counting still run.
+set_option compiler.reuse false in
+set_option compiler.ownership.check false in
 /-- Child key derivation at a single index (≥ `hardenedOffset` for hardened). -/
 def child (k : HDKey) (index : UInt32) : Except BIP32Error HDKey := do
   if k.depth == 255 then throw .depthExhausted
@@ -118,6 +131,8 @@ def parseUInt32 (s : String) : Option UInt32 :=
   if neg then (if v == 0 then some 0 else none)
   else if v < 2 ^ 32 then some v.toUInt32 else none
 
+-- no cell reuse here: see the note at the top of Winnow/Keys/Secp256k1.lean
+set_option compiler.reuse false in
 /-- Derives along a path like "m/84'/0'/0'/0/0" (also accepts h/H suffixes). Empty components are
 skipped, as Swift's `split` drops them. -/
 def derived (k : HDKey) (path : String) : Except BIP32Error HDKey := do

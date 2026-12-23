@@ -12,6 +12,8 @@ OUT=$(mktemp -d)
 trap 'rm -rf "$OUT"' EXIT
 cd "$ROOT"
 [ -f build/census/peers.json ] || scripts/import-census >"$OUT/census.log" 2>&1
+# a toolchain that is a Lean build directory has no libuv.a and libgmp.a of its own (scripts/ios-toolchain-libs)
+scripts/ios-toolchain-libs iossim "$OUT/project" >>"$OUT/census.log" 2>&1
 if ! PREPARE_ONLY=1 APP_DIR=LeanApp APP_ROOT=WinnowApp SCHEME=WinnowLean OUT="$OUT/project" \
     LeanApp/.lake/packages/leannative/framework/native/ci/build-ios Debug iossim >"$OUT/log" 2>&1; then
   tail -40 "$OUT/log" >&2

@@ -313,4 +313,33 @@ def main (args : List String) : IO UInt32 := TestKit.runMain "secpct-test" do
   check "DER: zero bytes in front are dropped" (Secp.Ecdsa.der (toBytes32 0x7f00 ++ toBytes32 0x80) == unhex "300802027f0002020080")
   check "keys add modulo N" (addKeys (toBytes32 (Secp.Spec.N - 1)) (toBytes32 5) == some (toBytes32 4))
   check "keys that add to zero are refused" ((addKeys (toBytes32 (Secp.Spec.N - 5)) (toBytes32 5)).isNone)
+  -- Constant-time equality (`Fe.ctEq` / `Sc.ctEq`): matches `sameVar` on equal values and per-limb / per-bit differences.
+  let feBase : Fe := ⟨0x0123456789abcdef, 0xfedcba9876543210, 0xdeadbeefcafebabe, 0x0f0f0f0f0f0f0f0f⟩
+  let feDiffs : List (String × Fe) := [
+    ("a0 lsb", { feBase with a0 := feBase.a0 ^^^ 1 }),
+    ("a0 msb", { feBase with a0 := feBase.a0 ^^^ 0x8000000000000000 }),
+    ("a1 lsb", { feBase with a1 := feBase.a1 ^^^ 1 }),
+    ("a2 msb", { feBase with a2 := feBase.a2 ^^^ 0x8000000000000000 }),
+    ("a3 lsb", { feBase with a3 := feBase.a3 ^^^ 1 }),
+    ("a3 msb", { feBase with a3 := feBase.a3 ^^^ 0x8000000000000000 }),
+    ("zero", Fe.zero)
+  ]
+  check "Fe.ctEq equal" (Fe.ctEq feBase feBase == 1 && Fe.sameVar feBase feBase)
+  check "Fe.ctEq zero" (Fe.ctEq Fe.zero Fe.zero == 1 && Fe.sameVar Fe.zero Fe.zero)
+  for (label, other) in feDiffs do
+    check s!"Fe.ctEq differs ({label})" (Fe.ctEq feBase other == 0 && !Fe.sameVar feBase other)
+  let scBase : Sc := ⟨0x0123456789abcdef, 0xfedcba9876543210, 0xdeadbeefcafebabe, 0x0f0f0f0f0f0f0f0f⟩
+  let scDiffs : List (String × Sc) := [
+    ("a0 lsb", { scBase with a0 := scBase.a0 ^^^ 1 }),
+    ("a0 msb", { scBase with a0 := scBase.a0 ^^^ 0x8000000000000000 }),
+    ("a1 lsb", { scBase with a1 := scBase.a1 ^^^ 1 }),
+    ("a2 msb", { scBase with a2 := scBase.a2 ^^^ 0x8000000000000000 }),
+    ("a3 lsb", { scBase with a3 := scBase.a3 ^^^ 1 }),
+    ("a3 msb", { scBase with a3 := scBase.a3 ^^^ 0x8000000000000000 }),
+    ("zero", Sc.zero)
+  ]
+  check "Sc.ctEq equal" (Sc.ctEq scBase scBase == 1 && Sc.sameVar scBase scBase)
+  check "Sc.ctEq zero" (Sc.ctEq Sc.zero Sc.zero == 1 && Sc.sameVar Sc.zero Sc.zero)
+  for (label, other) in scDiffs do
+    check s!"Sc.ctEq differs ({label})" (Sc.ctEq scBase other == 0 && !Sc.sameVar scBase other)
   IO.println s!"secpct-test: {rounds} keys, and BIP 340 and ECDSA signatures, against the references"

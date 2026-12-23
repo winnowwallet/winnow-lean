@@ -123,10 +123,19 @@ theorem Sc.bit_cases (k : Sc) (i : Nat) : k.bit i = 0 ∨ k.bit i = 1 := by
 def ladderStep (k : Sc) (p : Point) (acc : Point) (i : Nat) : Point :=
   if k.bit (255 - i) = 1 then Point.add (Point.double acc) p else Point.double acc
 
-/-- `mul` is the double-and-add ladder over the scalar's 256 bits, most significant first. The choice by mask
-is the choice by the bit. -/
-theorem mul_ladder (k : Sc) (p : Point) :
-    Point.mul k p = (List.range' 0 256).foldl (ladderStep k p) Point.infinity := by
+/-- `Point.mul` as it was written before its loop counted in a machine word: a range of `Nat` positions. Nothing
+runs it; `Point.mul_eq_mulRange` says the loop that runs computes it. -/
+def Point.mulRange (k : Sc) (p : Point) : Point := Id.run do
+  let mut acc := Point.infinity
+  for i in [0:256] do
+    acc := Point.double acc
+    acc := Point.choose (mask (k.bit (255 - i))) (Point.add acc p) acc
+  return acc
+
+/-- `mulRange` is the double-and-add ladder over the scalar's 256 bits, most significant first. The choice by
+mask is the choice by the bit. -/
+theorem mulRange_ladder (k : Sc) (p : Point) :
+    Point.mulRange k p = (List.range' 0 256).foldl (ladderStep k p) Point.infinity := by
   have body : (fun (i : Nat) (acc : Point) => (pure (ForInStep.yield
       (Point.choose (mask (k.bit (255 - i))) (Point.add (Point.double acc) p) (Point.double acc)))
         : Id (ForInStep Point))) = fun i acc => pure (ForInStep.yield (ladderStep k p acc i)) := by
@@ -135,8 +144,54 @@ theorem mul_ladder (k : Sc) (p : Point) :
     rcases Sc.bit_cases k (255 - i) with h | h <;> rw [h]
     · rw [Point.choose_zero]; rfl
     · rw [Point.choose_one]; rfl
-  simp only [Point.mul]
+  simp only [Point.mulRange]
   simp [-List.foldl_cons, body]
+
+/-- A bit asked for by a machine-word position is the bit asked for by that number. -/
+theorem Sc.bitAt_eq (a : Sc) (i : UInt64) : a.bitAt i = a.bit i.toNat := by
+  have hs : i &&& 63 = (i.toNat % 64).toUInt64 := by
+    apply UInt64.toNat_inj.mp
+    rw [UInt64.toNat_and]
+    simp only [Nat.toUInt64_eq, UInt64.toNat_ofNat']
+    have : (63 : UInt64).toNat = 2 ^ 6 - 1 := rfl
+    rw [this, Nat.and_two_pow_sub_one_eq_mod]
+    omega
+  simp only [Sc.bitAt, Sc.bit, hs, UInt64.lt_iff_toNat_lt]
+  rfl
+
+/-- The loop on a machine-word position is the ladder over the positions it has left. -/
+theorem Point.mulFrom_ladder (k : Sc) (p : Point) (n : Nat) (hn : n ≤ 256) :
+    ∀ (i : UInt64), i.toNat = n → ∀ acc : Point,
+      Point.mulFrom k p i acc = (List.range' (256 - n) n).foldl (ladderStep k p) acc := by
+  induction n with
+  | zero =>
+    intro i hi acc
+    rw [Point.mulFrom]
+    simp only [counter_zero hi, ↓reduceDIte]
+    rfl
+  | succ n ih =>
+    intro i hi acc
+    obtain ⟨pos, hj⟩ := counter_succ hi
+    rw [Point.mulFrom]
+    simp only [pos, ↓reduceDIte]
+    rw [ih (by omega) (i - 1) hj, List.range'_succ, List.foldl_cons]
+    have step : Point.choose (mask (k.bitAt (i - 1))) (Point.add (Point.double acc) p) (Point.double acc)
+        = ladderStep k p acc (256 - (n + 1)) := by
+      rw [Sc.bitAt_eq, hj, ladderStep, show 255 - (256 - (n + 1)) = n by omega]
+      rcases Sc.bit_cases k n with h | h <;> rw [h]
+      · rw [Point.choose_zero]; rfl
+      · rw [Point.choose_one]; rfl
+    rw [step, show 256 - (n + 1) + 1 = 256 - n by omega]
+
+/-- `mul` is the double-and-add ladder over the scalar's 256 bits, most significant first. The choice by mask
+is the choice by the bit. -/
+theorem mul_ladder (k : Sc) (p : Point) :
+    Point.mul k p = (List.range' 0 256).foldl (ladderStep k p) Point.infinity := by
+  rw [Point.mul, Point.mulFrom_ladder k p 256 (Nat.le_refl _) 256 rfl]
+
+/-- **The loop that runs is the loop that was.** `Point.mul`, counting in a machine word, is `Point.mulRange`. -/
+theorem Point.mul_eq_mulRange (k : Sc) (p : Point) : Point.mul k p = Point.mulRange k p := by
+  rw [mul_ladder, mulRange_ladder]
 
 /-- `mulPublic` is the same ladder: it leaves out exactly the additions the mask would have thrown away. -/
 theorem mulPublic_ladder (k : Sc) (p : Point) :

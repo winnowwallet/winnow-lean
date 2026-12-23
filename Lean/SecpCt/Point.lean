@@ -86,14 +86,23 @@ def double (p : Point) : Point :=
 /-- `p` where the mask is all ones, `q` where it is all zeros. -/
 def choose (m : UInt64) (p q : Point) : Point := ⟨Fe.choose m p.x q.x, Fe.choose m p.y q.y, Fe.choose m p.z q.z⟩
 
+/-- The ladder over the low `i` bits of `k`, most significant first: double, add the point, and keep the sum or
+not by a mask. The position is a machine word, counted down: no `Nat` in the loop. -/
+def mulFrom (k : Sc) (p : Point) (i : UInt64) (acc : Point) : Point :=
+  if h : 0 < i then
+    let acc := double acc
+    mulFrom k p (i - 1) (choose (mask (k.bitAt (i - 1))) (add acc p) acc)
+  else acc
+termination_by i.toNat
+decreasing_by
+  have pos : 0 < i.toNat := UInt64.lt_iff_toNat_lt.mp h
+  have one : (1 : UInt64) ≤ i := UInt64.le_iff_toNat_le.mpr pos
+  rw [UInt64.toNat_sub_of_le _ _ one]
+  exact Nat.sub_lt pos Nat.one_pos
+
 /-- `k` times a point of the curve, for a `k` that may be secret: double, add the point, and keep the sum or
 not by a mask, for each of the 256 bits. Every multiplication does exactly the same work. -/
-def mul (k : Sc) (p : Point) : Point := Id.run do
-  let mut acc := infinity
-  for i in [0:256] do
-    acc := double acc
-    acc := choose (mask (k.bit (255 - i))) (add acc p) acc
-  return acc
+def mul (k : Sc) (p : Point) : Point := mulFrom k p 256 infinity
 
 /-- `k` times the generator. -/
 def mulGenerator (k : Sc) : Point := mul k generator

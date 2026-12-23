@@ -3,6 +3,11 @@
 name = "winnowapp"
 defaultTargets = ["WinnowApp"]
 
+# The fork compiler's ownership check is off for the app, as for the wallet outside the modules that hold a key:
+# ../Lean/lakefile.toml says why. No module of the app holds one (scripts/check-secret-scope).
+[leanOptions]
+compiler.ownership.check = false
+
 [[require]]
 name = "winnow"
 path = "../Lean"

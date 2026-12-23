@@ -144,6 +144,23 @@ theorem affine_of_smul (s : Sc) (x y : Nat) (h : Spec.mulG s.toNat = some (x, y)
   obtain ⟨hx, hy, _, vx, vy⟩ := affine_point rep
   exact ⟨Fe.toNat_of_toF vx hx, Fe.toNat_of_toF vy hy⟩
 
+/-- **`signRaw` is what it was** before `signRawKeyed` was taken out of it to keep the public key's x: the same
+steps, with the same result. -/
+theorem signRaw_def (secret message aux : ByteArray) :
+    signRaw secret message aux =
+      (let d0 := Sc.ofBytes secret
+       let (px, py, _) := (Point.mulGenerator d0).affine
+       let d := Sc.negIf py.isOdd d0
+       let pxBytes := px.bytes
+       let t := xor32 d.bytes (Sha256.tagged "BIP0340/aux" aux)
+       let k0 := Sc.ofBytes (Sha256.tagged "BIP0340/nonce" (t ++ pxBytes ++ message))
+       let (rx, ry, _) := (Point.mulGenerator k0).affine
+       let k := Sc.negIf ry.isOdd k0
+       let rxBytes := rx.bytes
+       let e := Sc.ofBytes (Sha256.tagged "BIP0340/challenge" (rxBytes ++ pxBytes ++ message))
+       (rxBytes ++ (Sc.add k (Sc.mul e d)).bytes, Sc.isKey secret &&& (k0.isZero ^^^ 1))) := by
+  rw [signRaw, signRawKeyed_def]
+
 /-- **The signature is the reference's.** For thirty-two bytes that spell a number below N, whenever
 winnow's reference signing gives a signature, `signRaw` gives the same bytes, and the bit beside them is the
 one that says whether the secret is a key. -/
@@ -186,7 +203,7 @@ theorem signRaw_eq (secret m aux : ByteArray) (size : secret.size = 32)
       | mk rx ry =>
         simp only [Option.some.injEq, Prod.mk.injEq] at h
         obtain ⟨rfl, _⟩ := h
-        simp only [signRaw]
+        simp only [signRaw_def]
         -- the key's bytes and the public key's bytes are the reference's
         have pxBytes : (Point.mulGenerator (Sc.ofBytes secret)).affine.1.bytes = toBE32 px := by
           rw [Fe.bytes_spec, hpx]

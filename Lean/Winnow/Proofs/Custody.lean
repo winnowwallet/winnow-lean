@@ -205,6 +205,87 @@ private to `Winnow/Keys/Secp256k1.lean`, whose functions check it); the theorems
 def _root_.Winnow.Keys.Secret.Valid (d : Secret) : Prop :=
   0 < d.scalar.toNat ∧ d.scalar.toNat < SecpCt.N
 
+/-! ### A key under secret types is the scalar it was
+
+`Secret` holds its number in a secret cell (`SecpCt.SecretSc`), and the functions that make and use one are
+written for the fork compiler's ownership rules: explicit matches, an error made again where it was handed
+on. What each computes has not changed. These say so, each in the words its definition had before, and the
+theorems below are proved from them. -/
+
+theorem Secret.scalar_withScalar (s : SecpCt.Sc) : (Secret.withScalar s).scalar = s := rfl
+
+theorem Secret.withScalar_scalar (d : Secret) : Secret.withScalar d.scalar = d := by
+  cases d
+  rename_i key
+  cases key
+  rfl
+
+theorem P256KError.again_eq (e : P256KError) : e.again = e := by cases e <;> rfl
+
+theorem secretOf_def (b : ByteArray) :
+    secretOf b =
+      (if b.size != 32 then throw .incorrectKeySize
+       else if SecpCt.Sc.isKey b == 1 then pure (Secret.withScalar (SecpCt.Sc.ofBytes b))
+       else throw .underlyingCryptoError) := by
+  unfold secretOf
+  split
+  · rfl
+  · show (if (SecpCt.SecretSc.isKey (SecpCt.SecretSc.load b) == 1) = true then _ else _) = _
+    rw [SecpCt.SecretSc.load_isKey]
+    split
+    · have cell : SecpCt.SecretSc.reduceInPlace (SecpCt.SecretSc.load b) = SecpCt.SecretSc.ofSc (SecpCt.Sc.ofBytes b) := by
+        have h := SecpCt.SecretSc.load_reduce b
+        generalize SecpCt.SecretSc.reduceInPlace (SecpCt.SecretSc.load b) = c at h
+        cases c
+        rw [← h]
+        rfl
+      rw [cell]
+      rfl
+    · rfl
+
+theorem pointOfSecret_def (d : Secret) : pointOfSecret d = found (SecpCt.publicPoint d.scalar) := by
+  unfold pointOfSecret
+  rw [SecpCt.publicPointSecret_eq]
+  rfl
+
+/-- **`schnorrSign` is what it was**: BIP 340 signing of the key's 32 bytes, checked before it is returned.
+Lending the key from its cell changes nothing in what is signed. -/
+theorem schnorrSign_def (d : Secret) (msg aux : ByteArray) :
+    schnorrSign d msg aux =
+      (if aux.size != 32 then throw .incorrectParameterSize else found (SecpCt.signVerified d.bytes msg aux)) := by
+  unfold schnorrSign
+  rw [SecpCt.signVerifiedSecret_eq]
+  rfl
+
+theorem Secret.sumOf_def (base : SecpCt.Sc) (tweak : PK SecpCt.Sc) :
+    Secret.sumOf base tweak = (do
+      let t ← tweak
+      let s := SecpCt.Sc.add base t
+      if s.isZero == 1 then throw .underlyingCryptoError else pure (Secret.withScalar s)) := by
+  cases tweak with
+  | error e =>
+    rw [error_bind]
+    show Except.error e.again = Except.error e
+    rw [P256KError.again_eq]
+  | ok t => rfl
+
+theorem privateAdd_def (d : Secret) (tw : ByteArray) :
+    privateAdd d tw = (do
+      let s := SecpCt.Sc.add d.scalar (← tweak32 tw)
+      if s.isZero == 1 then throw .underlyingCryptoError else pure (Secret.withScalar s)) :=
+  Secret.sumOf_def d.scalar (tweak32 tw)
+
+theorem privateNegate_def (d : Secret) : privateNegate d = Secret.withScalar (SecpCt.Sc.neg d.scalar) := by
+  unfold privateNegate Secret.withScalar
+  rfl
+
+theorem keypairXonlyAdd_def (d : Secret) (tw : ByteArray) :
+    keypairXonlyAdd d tw = (do
+      let t ← tweak32 tw
+      let s := SecpCt.Sc.add (SecpCt.evenKey d.scalar) t
+      if s.isZero == 1 then throw .underlyingCryptoError else pure (Secret.withScalar s)) :=
+  Secret.sumOf_def (SecpCt.evenKey d.scalar) (tweak32 tw)
+
 private theorem found_some {α : Type} (a : α) : found (some a) = .ok a := rfl
 private theorem found_none {α : Type} : found (none : Option α) = .error .underlyingCryptoError := rfl
 private theorem found_ok {α : Type} {o : Option α} {a : α} (h : found o = .ok a) : o = some a := by
@@ -225,14 +306,12 @@ private theorem Sc.neg_neg {x : SecpCt.Sc} (hx : x.toNat < SecpCt.N) :
 
 private theorem privateNegate_involutive {d : Secret} (hd : d.scalar.toNat < SecpCt.N) :
     privateNegate (privateNegate d) = d := by
-  unfold privateNegate
-  dsimp only
-  rw [Sc.neg_neg hd]
+  rw [privateNegate_def, privateNegate_def, Secret.scalar_withScalar, Sc.neg_neg hd, Secret.withScalar_scalar]
 
 theorem Secret.ext_below {a b : Secret}
     (ha : a.scalar.toNat < SecpCt.N) (hb : b.scalar.toNat < SecpCt.N) (h : a.scalar = b.scalar) :
     a = b := by
-  have hneg : privateNegate a = privateNegate b := by unfold privateNegate; rw [h]
+  have hneg : privateNegate a = privateNegate b := by rw [privateNegate_def, privateNegate_def, h]
   rw [← privateNegate_involutive ha, ← privateNegate_involutive hb, hneg]
 
 theorem isValidSecret_iff (b : ByteArray) :
@@ -246,7 +325,7 @@ theorem isValidSecret_iff (b : ByteArray) :
 
 theorem secretOf_valid {b : ByteArray} {d : Secret} (h : secretOf b = .ok d) :
     d.Valid ∧ d.bytes = b ∧ b.size = 32 ∧ d.scalar.toNat = Secp.fromBE b := by
-  unfold secretOf at h
+  rw [secretOf_def] at h
   by_cases hsz : b.size = 32
   · simp only [hsz, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte] at h
     by_cases hk : SecpCt.Sc.isKey b == 1
@@ -275,7 +354,7 @@ theorem secretOf_of_isValidSecret {b : ByteArray} (h : isValidSecret b = true) :
   have hk : SecpCt.Sc.isKey b = 1 := by
     rw [SecpCt.Sc.isKey_spec b hsz]; simp [hpos, hlt]
   have hs : ∃ d, secretOf b = .ok d := by
-    unfold secretOf
+    rw [secretOf_def]
     simp [hsz, hk, pure, Except.pure]
   obtain ⟨d, hd⟩ := hs
   obtain ⟨hval, hbytes, _, _⟩ := secretOf_valid hd
@@ -296,12 +375,11 @@ theorem pointOfSecret_complete {d : Secret} (hd : d.Valid) :
     ∃ p : Point, pointOfSecret d = .ok p ∧ p.Good ∧ p.spec = Spec.smul d.scalar.toNat Spec.G := by
   obtain ⟨p, hp, hspec, hgood⟩ := SecpCt.publicPoint_complete hd.1 hd.2
   refine ⟨p, ?_, hgood, hspec⟩
-  show found (SecpCt.publicPoint d.scalar) = .ok p
-  rw [hp]; rfl
+  rw [pointOfSecret_def, hp]; rfl
 
 theorem pointOfSecret_spec {d : Secret} {p : Point} (hp : pointOfSecret d = .ok p) :
     p.Good ∧ p.spec = Spec.smul d.scalar.toNat Spec.G := by
-  unfold pointOfSecret at hp
+  rw [pointOfSecret_def] at hp
   obtain ⟨hspec, hgood⟩ := SecpCt.publicPoint_spec (found_ok hp)
   exact ⟨hgood, hspec.symm⟩
 
@@ -346,7 +424,7 @@ theorem privateAdd_valid {d d' : Secret} {tw : ByteArray}
     (hd : d.Valid) (h : privateAdd d tw = .ok d') :
     d'.Valid ∧ ∃ t : SecpCt.Sc, tweak32 tw = .ok t ∧ t.toNat < SecpCt.N ∧
       d'.scalar = SecpCt.Sc.add d.scalar t := by
-  unfold privateAdd at h
+  rw [privateAdd_def] at h
   cases htw : tweak32 tw with
   | error e => rw [htw, error_bind] at h; cases h
   | ok t =>
@@ -370,7 +448,8 @@ theorem publicAdd_eq_privateAdd {d : Secret} {p : Point}
     (hd : d.Valid) (hp : pointOfSecret d = .ok p) (tw : ByteArray) :
     publicAdd p tw = (privateAdd d tw >>= pointOfSecret) := by
   obtain ⟨hpgood, hpspec⟩ := pointOfSecret_spec hp
-  unfold publicAdd privateAdd
+  unfold publicAdd
+  rw [privateAdd_def]
   cases htw : tweak32 tw with
   | error e => rfl
   | ok t =>
@@ -418,6 +497,7 @@ theorem publicAdd_eq_privateAdd {d : Secret} {p : Point}
       have hqp' : q = p' := SecpCt.Affine.ext_spec hq_good hp'_good hq_spec
       have hpa : SecpCt.pointAdd p t = some p' := by
         unfold SecpCt.pointAdd; rw [hto, hqp']
+      rw [pointOfSecret_def, Secret.scalar_withScalar]
       show found (SecpCt.pointAdd p t) = found (SecpCt.publicPoint s)
       rw [hpa, hp']
 
@@ -437,7 +517,7 @@ theorem keypairXonlyAdd_valid {d d' : Secret} {tw : ByteArray}
     (hd : d.Valid) (h : keypairXonlyAdd d tw = .ok d') :
     d'.Valid := by
   have hev_valid := evenKey_valid hd
-  unfold keypairXonlyAdd at h
+  rw [keypairXonlyAdd_def] at h
   cases htw : tweak32 tw with
   | error e => rw [htw, error_bind] at h; cases h
   | ok t =>
@@ -535,12 +615,10 @@ theorem xonlyAdd_eq_keypairXonlyAdd {d : Secret} {p : Point}
   obtain ⟨hpgood, _⟩ := pointOfSecret_spec hp
   obtain ⟨de, hde_val, hde_sc⟩ := evenSecret_exists hd
   have hpe : pointOfSecret de = .ok (evenPoint p) := by
-    unfold pointOfSecret
-    rw [hde_sc, evenKey_point hd hp]
+    rw [pointOfSecret_def, hde_sc, evenKey_point hd hp]
     rfl
   have hkeypair : keypairXonlyAdd d tw = privateAdd de tw := by
-    unfold keypairXonlyAdd privateAdd
-    rw [hde_sc]
+    rw [keypairXonlyAdd_def, privateAdd_def, hde_sc]
   have hcomm := publicAdd_eq_privateAdd hde_val hpe tw
   unfold publicAdd at hcomm
   unfold xonlyAdd
@@ -548,7 +626,7 @@ theorem xonlyAdd_eq_keypairXonlyAdd {d : Secret} {p : Point}
   cases htw : tweak32 tw with
   | error e =>
     have hpriv : privateAdd de tw = .error e := by
-      unfold privateAdd; rw [htw, error_bind]
+      rw [privateAdd_def, htw, error_bind]
     rw [hpriv, error_bind, error_bind]
   | ok t =>
     rw [htw, ok_bind] at hcomm
@@ -592,7 +670,7 @@ theorem publicKey_bytes {d : Secret} {p : Point} (hd : d.Valid) (hp : pointOfSec
 theorem schnorrSign_verifies {d : Secret} {p : Point} (hd : d.Valid) (hp : pointOfSecret d = .ok p)
     {msg aux sig : ByteArray} (h : schnorrSign d msg aux = .ok sig) :
     schnorrVerify (xonlyBytes p) msg sig = .ok true := by
-  unfold schnorrSign at h
+  rw [schnorrSign_def] at h
   split at h
   · rw [throw_eq] at h; cases h
   · have hs := found_ok h
@@ -682,7 +760,7 @@ theorem schnorrSign_complete {d : Secret} {p : Point} (hd : d.Valid) (hp : point
   have hsign : SecpCt.sign d.bytes msg aux = some sig :=
     SecpCt.sign_eq d.bytes msg aux hd_sz (by rw [hd_fb]; exact hd.2) href
   refine ⟨sig, ?_⟩
-  unfold schnorrSign
+  rw [schnorrSign_def]
   simp only [haux, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte]
   rw [SecpCt.signVerified_eq_sign, hsign, found_some]
 
@@ -1434,7 +1512,7 @@ theorem SilentPaymentPairing.address_ok {scan spend : ByteArray} {hrp : String} 
     ∃ ps pp, publicKeyOf scan = .ok ps ∧ publicKeyOf spend = .ok pp ∧
       SilentPaymentAddress.make ps pp hrp = .ok own := by
   rw [SilentPaymentPairing.address_def] at h
-  exact address_model (pko := @publicKeyOf) (mk := SilentPaymentAddress.make) h
+  exact address_model (pko := @Winnow.Keys.publicKeyOf) (mk := SilentPaymentAddress.make) h
 
 private theorem make_model {v : ByteArray → Bool} {sk pk : ByteArray} {hrp : String} {a : SilentPaymentAddress}
     (h : (body% SilentPaymentAddress.make [SilentPaymentAddress.isValidPublicKey] [v]) sk pk hrp = .ok a) :
@@ -1516,7 +1594,7 @@ theorem SilentPaymentPairing.codeForKeys_ok {scan spendKey : ByteArray} {hrp : S
     ∃ label, SilentPaymentPairing.labelFor scan k = .ok label ∧
       SilentPaymentPairing.labelledSpendKey spendKey label = .ok code.spendKey := by
   rw [SilentPaymentPairing.codeForKeys_def] at h
-  exact codeForKeys_model (pko := @publicKeyOf) (sso := SilentPaymentPairing.sharedSecretOf)
+  exact codeForKeys_model (pko := @Winnow.Keys.publicKeyOf) (sso := SilentPaymentPairing.sharedSecretOf)
     (tf := SilentPaymentPairing.tweakFor) (lf := SilentPaymentPairing.labelFor)
     (lsk := SilentPaymentPairing.labelledSpendKey) h
 

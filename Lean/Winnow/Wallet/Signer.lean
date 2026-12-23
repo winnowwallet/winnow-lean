@@ -9,6 +9,10 @@ tweaked key supplied by the caller), BIP342 script-path signatures and the BIP38
 stack. The Swift original draws fresh auxiliary randomness when none is given; here it is an argument
 (`randomAuxiliaryRand` draws it in `IO`). -/
 
+-- This module holds keys (`Winnow.Keys.Secret`): the fork compiler's ownership check, off for the package
+-- (Lean/lakefile.toml), is on here.
+set_option compiler.ownership.check true
+
 namespace Winnow
 open Keys
 

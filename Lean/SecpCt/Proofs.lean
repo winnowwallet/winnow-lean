@@ -599,6 +599,28 @@ def powerStep (a : Fe) (word : UInt64) (s : Fe) (i : Nat) : Fe :=
 def exponentStep (word : UInt64) (e i : Nat) : Nat :=
   if word >>> UInt64.ofNat (63 - i) &&& 1 = 1 then 2 * e + 1 else 2 * e
 
+/-- `Fe.power` as it was written before its loop counted in a machine word: a list of the four words and a
+range of `Nat` positions. Nothing runs it; `Fe.power_eq_powerRange` says the loop that runs computes it. -/
+def Fe.powerRange (a : Fe) (e0 e1 e2 e3 : UInt64) : Fe := Id.run do
+  let mut r := Fe.one
+  for word in [e3, e2, e1, e0] do
+    for i in [0:64] do
+      r := Fe.sqr r
+      if (word >>> (63 - i).toUInt64) &&& 1 == 1 then r := Fe.mul r a
+  return r
+
+/-- A loop position of zero is the end of the loop. -/
+theorem counter_zero {i : UInt64} (h : i.toNat = 0) : ¬ 0 < i := by
+  rw [UInt64.lt_iff_toNat_lt, h]; exact Nat.lt_irrefl _
+
+/-- A loop position that is not zero is taken, and the next one is one less. -/
+theorem counter_succ {i : UInt64} {n : Nat} (h : i.toNat = n + 1) : 0 < i ∧ (i - 1).toNat = n := by
+  have pos : 0 < i := by rw [UInt64.lt_iff_toNat_lt, h]; exact Nat.succ_pos n
+  refine ⟨pos, ?_⟩
+  have one : (1 : UInt64) ≤ i := UInt64.le_iff_toNat_le.mpr (UInt64.lt_iff_toNat_lt.mp pos)
+  rw [UInt64.toNat_sub_of_le _ _ one, h]
+  rfl
+
 theorem power_loop (l : List Nat) (a : Fe) (word : UInt64) (r : Fe) :
     (forIn l r (fun i s => if word >>> UInt64.ofNat (63 - i) &&& 1 = 1 then pure (ForInStep.yield (s.sqr.mul a))
       else pure (ForInStep.yield s.sqr)) : Id Fe).run = l.foldl (powerStep a word) r := by
@@ -610,10 +632,42 @@ theorem power_loop (l : List Nat) (a : Fe) (word : UInt64) (r : Fe) :
   rw [body, List.forIn_pure_yield_eq_foldl]
   rfl
 
+theorem powerRange_fold (a : Fe) (e0 e1 e2 e3 : UInt64) :
+    Fe.powerRange a e0 e1 e2 e3 = (List.range' 0 64).foldl (powerStep a e0) ((List.range' 0 64).foldl (powerStep a e1)
+      ((List.range' 0 64).foldl (powerStep a e2) ((List.range' 0 64).foldl (powerStep a e3) Fe.one))) := by
+  simp [Fe.powerRange, -List.foldl_cons, power_loop]
+
+/-- The loop on a machine-word position is the fold over the positions it has left. -/
+theorem Fe.powerFrom_fold (a : Fe) (word : UInt64) (n : Nat) (hn : n ≤ 64) :
+    ∀ (i : UInt64), i.toNat = n → ∀ r : Fe,
+      Fe.powerFrom a word i r = (List.range' (64 - n) n).foldl (powerStep a word) r := by
+  induction n with
+  | zero =>
+    intro i hi r
+    rw [Fe.powerFrom]
+    simp only [counter_zero hi, ↓reduceDIte]
+    rfl
+  | succ n ih =>
+    intro i hi r
+    obtain ⟨pos, hj⟩ := counter_succ hi
+    rw [Fe.powerFrom]
+    simp only [pos, ↓reduceDIte]
+    rw [ih (by omega) (i - 1) hj, List.range'_succ, List.foldl_cons]
+    have shift : i - 1 = (63 - (64 - (n + 1))).toUInt64 := by
+      apply UInt64.toNat_inj.mp
+      rw [hj]; simp only [Nat.toUInt64_eq, UInt64.toNat_ofNat']; omega
+    rw [show 64 - (n + 1) + 1 = 64 - n by omega, shift]
+    simp only [powerStep, beq_iff_eq, Nat.toUInt64_eq]
+
 theorem power_fold (a : Fe) (e0 e1 e2 e3 : UInt64) :
     Fe.power a e0 e1 e2 e3 = (List.range' 0 64).foldl (powerStep a e0) ((List.range' 0 64).foldl (powerStep a e1)
       ((List.range' 0 64).foldl (powerStep a e2) ((List.range' 0 64).foldl (powerStep a e3) Fe.one))) := by
-  simp [Fe.power, -List.foldl_cons, power_loop]
+  simp only [Fe.power, Fe.powerFrom_fold a _ 64 (Nat.le_refl _) 64 rfl]
+
+/-- **The loop that runs is the loop that was.** `Fe.power`, counting in a machine word, is `Fe.powerRange`. -/
+theorem Fe.power_eq_powerRange (a : Fe) (e0 e1 e2 e3 : UInt64) :
+    Fe.power a e0 e1 e2 e3 = Fe.powerRange a e0 e1 e2 e3 := by
+  rw [power_fold, powerRange_fold]
 
 /-- Along the bits of a word, the running power keeps being `a` to the exponent reached so far. -/
 theorem power_bits (l : List Nat) (a : Fe) (word : UInt64) (r : Fe) (e : Nat) (h : r.toNat = a.toNat ^ e % P) :
@@ -690,5 +744,53 @@ theorem Fe.choose_one (a b : Fe) : Fe.choose (mask 1) a b = a := by
 
 theorem Fe.choose_zero (a b : Fe) : Fe.choose (mask 0) a b = b := by
   simp only [Fe.choose, select_zero]
+
+/-- Two 64-bit words XOR to zero iff they are equal. -/
+theorem xor_eq_zero_iff (x y : UInt64) : x ^^^ y = 0 ↔ x = y := by
+  constructor
+  · intro h
+    apply UInt64.toNat_inj.mp
+    apply Nat.eq_of_testBit_eq
+    intro i
+    have hi := congrArg (fun u : UInt64 => u.toNat.testBit i) h
+    simp only [UInt64.toNat_xor, Nat.testBit_xor, show (0 : UInt64).toNat = 0 from rfl, Nat.zero_testBit] at hi
+    cases hx : x.toNat.testBit i <;> cases hy : y.toNat.testBit i <;> simp_all
+  · intro h
+    subst h
+    simp
+
+/-- `Fe.ctEq` is 1 iff the two field elements have identical four-word representations, else 0. -/
+theorem Fe.ctEq_spec (a b : Fe) : Fe.ctEq a b = if Fe.sameVar a b then 1 else 0 := by
+  cases a with | mk a0 a1 a2 a3 =>
+  cases b with | mk b0 b1 b2 b3 =>
+  simp only [Fe.ctEq, nonzero_spec, Fe.sameVar]
+  by_cases h : a0 = b0 ∧ a1 = b1 ∧ a2 = b2 ∧ a3 = b3
+  · obtain ⟨rfl, rfl, rfl, rfl⟩ := h
+    simp
+  · have hnz : ¬ ((a0 ^^^ b0) ||| (a1 ^^^ b1) ||| (a2 ^^^ b2) ||| (a3 ^^^ b3) = 0) := by
+      intro hz
+      obtain ⟨h0, h1, h2, h3⟩ := or_zero _ _ _ _ hz
+      exact h ⟨(xor_eq_zero_iff a0 b0).mp h0, (xor_eq_zero_iff a1 b1).mp h1,
+               (xor_eq_zero_iff a2 b2).mp h2, (xor_eq_zero_iff a3 b3).mp h3⟩
+    have hfalse : (a0 == b0 && a1 == b1 && a2 == b2 && a3 == b3) = false := by
+      by_cases h0 : a0 = b0 <;> by_cases h1 : a1 = b1 <;> by_cases h2 : a2 = b2 <;> by_cases h3 : a3 = b3
+      · exact absurd ⟨h0, h1, h2, h3⟩ h
+      all_goals simp [h0, h1, h2, h3]
+    simp [hnz, hfalse]
+
+/-- `Fe.ctEq a b = 1` iff `a = b`. -/
+theorem Fe.ctEq_eq_one_iff (a b : Fe) : Fe.ctEq a b = 1 ↔ a = b := by
+  rw [Fe.ctEq_spec]
+  cases a with | mk a0 a1 a2 a3 =>
+  cases b with | mk b0 b1 b2 b3 =>
+  simp only [Fe.sameVar]
+  by_cases h0 : a0 = b0 <;> by_cases h1 : a1 = b1 <;> by_cases h2 : a2 = b2 <;> by_cases h3 : a3 = b3
+  · subst h0 h1 h2 h3; simp
+  all_goals simp [h0, h1, h2, h3]
+
+/-- `Fe.ctEq` agrees with the short-circuiting public-only `Fe.sameVar` on all inputs. -/
+theorem Fe.ctEq_eq_sameVar (a b : Fe) : (Fe.ctEq a b == 1) = Fe.sameVar a b := by
+  rw [Fe.ctEq_spec]
+  cases Fe.sameVar a b <;> rfl
 
 end SecpCt

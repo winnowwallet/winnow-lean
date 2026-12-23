@@ -25,17 +25,17 @@ open Secp
 
 /-! ## Elements read and compared -/
 
-/-- Two elements `same` says are the same are the same. -/
-theorem Fe.same_eq {a b : Fe} (h : Fe.same a b = true) : a = b := by
+/-- Two elements `sameVar` says are the same are the same. -/
+theorem Fe.sameVar_eq {a b : Fe} (h : Fe.sameVar a b = true) : a = b := by
   cases a; cases b
-  simp only [Fe.same, Bool.and_eq_true, beq_iff_eq] at h
+  simp only [Fe.sameVar, Bool.and_eq_true, beq_iff_eq] at h
   obtain ⟨⟨⟨h0, h1⟩, h2⟩, h3⟩ := h
   subst h0 h1 h2 h3
   rfl
 
-theorem Sc.same_eq {a b : Sc} (h : Sc.same a b = true) : a = b := by
+theorem Sc.sameVar_eq {a b : Sc} (h : Sc.sameVar a b = true) : a = b := by
   cases a; cases b
-  simp only [Sc.same, Bool.and_eq_true, beq_iff_eq] at h
+  simp only [Sc.sameVar, Bool.and_eq_true, beq_iff_eq] at h
   obtain ⟨⟨⟨h0, h1⟩, h2⟩, h3⟩ := h
   subst h0 h1 h2 h3
   rfl
@@ -45,19 +45,19 @@ theorem power_valid (a : Fe) (e0 e1 e2 e3 : UInt64) : (Fe.power a e0 e1 e2 e3).V
   rw [Fe.Valid, power_spec]
   exact Nat.mod_lt _ (by decide)
 
-/-- An element whose square is `same` as another squares to it. -/
-theorem squares_of_same {a r : Fe} (h : Fe.same (Fe.sqr r) a = true) : r.toF * r.toF = a.toF := by
-  rw [← toF_mul, ← Fe.same_eq h, Fe.sqr]
+/-- An element whose square is `sameVar` as another squares to it. -/
+theorem squares_of_sameVar {a r : Fe} (h : Fe.sameVar (Fe.sqr r) a = true) : r.toF * r.toF = a.toF := by
+  rw [← toF_mul, ← Fe.sameVar_eq h, Fe.sqr]
 
 /-- What `sqrt?` returns squares to what it was given: the answer is checked, so this needs nothing about P. -/
 theorem sqrt?_sound {a r : Fe} (h : Fe.sqrt? a = some r) : r.toF * r.toF = a.toF ∧ r.Valid := by
   unfold Fe.sqrt? at h
   generalize root : Fe.power a _ _ _ _ = candidate at h
   have valid : candidate.Valid := root ▸ power_valid a _ _ _ _
-  by_cases squares : Fe.same (Fe.sqr candidate) a = true
+  by_cases squares : Fe.sameVar (Fe.sqr candidate) a = true
   · simp only [squares, ↓reduceIte, Option.some.injEq] at h
     subst h
-    exact ⟨squares_of_same squares, valid⟩
+    exact ⟨squares_of_sameVar squares, valid⟩
   · simp only [squares, Bool.false_eq_true, ↓reduceIte] at h
     cases h
 
@@ -79,7 +79,7 @@ theorem Fe.ofBytes?_spec {b : ByteArray} {x : Fe} (h : Fe.ofBytes? b = some x) :
       have words : (Fe.ofBytes b).toNat = Secp.fromBE b := by
         obtain ⟨b0, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15, b16, b17, b18, b19, b20, b21,
           b22, b23, b24, b25, b26, b27, b28, b29, b30, b31, rfl⟩ := bytes32 b size
-        rw [Fe.same_eq unchanged, fromBE_words]
+        rw [Fe.sameVar_eq unchanged, fromBE_words]
         rfl
       exact words
     · cases h
@@ -183,7 +183,7 @@ theorem parseCompressed_spec {b : ByteArray} {p : Affine} (h : parseCompressed b
 
 /-- Whether the curve's equation holds, as `onCurve` checks it, is whether it holds. -/
 theorem onCurve_spec {x y : Fe} (h : onCurve x y = true) : y.toF * y.toF = x.toF * x.toF * x.toF + 7 := by
-  have equal := Fe.same_eq h
+  have equal := Fe.sameVar_eq h
   rw [← cubic_toF, ← equal, Fe.sqr, toF_mul]
 
 /-- **An uncompressed public key.** 65 bytes `parseUncompressed` takes are an x and a y below P that are a
@@ -293,6 +293,11 @@ theorem generatorMul_spec {t : Sc} {q : Affine} (h : generatorMul t = some q) :
     Spec.smul t.toNat Spec.G = q.spec ∧ q.Good :=
   toAffine?_spec (Spec.smul_onCurve _ Spec.G_onCurve) (mulPublic_rep t Spec.G_onCurve rep_generator) h
 
+/-- **The public point under secret types is the public point.** -/
+theorem publicPointSecret_eq (d : SecretSc) : publicPointSecret d = publicPoint d.toSc := by
+  rw [publicPointSecret, SecretSc.mulAffine_eq]
+  rfl
+
 /-- **A secret's public point** is `d·G`. -/
 theorem publicPoint_spec {d : Sc} {q : Affine} (h : publicPoint d = some q) :
     Spec.smul d.toNat Spec.G = q.spec ∧ q.Good :=
@@ -387,7 +392,7 @@ theorem verify_sound {signature message key : ByteArray} (h : verify signature m
   obtain ⟨_, sNumber, sBelow⟩ := scalar?_spec readS
   simp only [Bool.and_eq_true, Bool.not_eq_true'] at checks
   obtain ⟨sumEven, sameX⟩ := checks
-  have sameX := Fe.same_eq sameX
+  have sameX := Fe.sameVar_eq sameX
   -- the sum the verifier formed stands for the specification's
   have curveP : OnCurve (Spec.smul
       (Sc.ofBytes (Secp.Sha256.tagged "BIP0340/challenge" (r.bytes ++ p.x.bytes ++ message))).toNat p.spec) :=
@@ -418,13 +423,99 @@ theorem verify_sound {signature message key : ByteArray} (h : verify signature m
     have notOne : sum.y.toNat % 2 ≠ 1 := fun e => notOdd (UInt64.toNat_inj.mp (by rw [parity, e]; rfl))
     omega
 
+/-- `signVerified` as it was written before it took the public key from signing: sign, then multiply the
+secret by the generator a second time for the key to check under. Nothing runs it;
+`signVerified_eq_twice` says what runs computes it. -/
+def signVerifiedTwice (secret message aux : ByteArray) : Option ByteArray :=
+  (sign secret message aux).filter fun signature =>
+    (publicKey secret).any fun key => verify signature message key.1
+
+/-- What `signRawKeyed` keeps beside the signature: `signRaw`'s two answers, and the x `publicRaw` gives. -/
+theorem signRawKeyed_signature (secret message aux : ByteArray) :
+    (signRawKeyed secret message aux).1 = (signRaw secret message aux).1 := rfl
+theorem signRawKeyed_ok (secret message aux : ByteArray) :
+    (signRawKeyed secret message aux).2.2 = (signRaw secret message aux).2 := rfl
+theorem signRawKeyed_key (secret message aux : ByteArray) :
+    (signRawKeyed secret message aux).2.1 = (publicRaw secret).1 := by
+  rw [publicRaw_def, signRawKeyed_def]
+theorem publicRaw_ok (secret : ByteArray) : (publicRaw secret).2.2 = Sc.isKey secret := by
+  rw [publicRaw_def]
+theorem publicRaw_y_size (secret : ByteArray) : (publicRaw secret).2.1.size = 32 := by
+  rw [publicRaw_def]
+  show (Fe.bytes _).size = 32
+  rw [Fe.bytes_spec, toBE32_size]
+
+/-- **Signing with a key lent from its cell is signing with its bytes.** -/
+theorem signVerifiedSecret_eq (d : SecretSc) (message aux : ByteArray) :
+    signVerifiedSecret d message aux = signVerified d.toSc.bytes message aux := by
+  have size : (d.toSc.bytes.size != 32) = false := by rw [Sc.bytes_size32]; rfl
+  unfold signVerifiedSecret signVerified signRawKeyed
+  rw [SecretSc.load_bytes, size, Bool.false_or]
+
+/-- What `publicKey` answers for 32 bytes that are a key. -/
+theorem publicKey_of_key (secret : ByteArray) (size : secret.size = 32) (key : Sc.isKey secret = 1) :
+    ∃ parity, publicKey secret = some ((publicRaw secret).1, parity) := by
+  unfold publicKey
+  have ne : (secret.size != 32) = false := by rw [size]; rfl
+  simp only [ne, Bool.false_eq_true, ↓reduceIte]
+  generalize hr : publicRaw secret = r
+  have ok : (r.2.2 == 1) = true := by rw [← hr, publicRaw_ok, key]; rfl
+  have sz : 31 < r.2.1.size := by rw [← hr, publicRaw_y_size]; decide
+  obtain ⟨x, y, o⟩ := r
+  simp only at ok sz
+  simp only [ok, sz, and_self, ↓reduceDIte]
+  exact ⟨_, rfl⟩
+
+/-- **Checking under the key signing computed is checking under the public key.** `signVerified`, which
+multiplies the secret by the generator once, is `signVerifiedTwice`, which does it twice. -/
+theorem signVerified_eq_twice (secret message aux : ByteArray) :
+    signVerified secret message aux = signVerifiedTwice secret message aux := by
+  unfold signVerified signVerifiedTwice sign
+  by_cases hsz : (secret.size != 32 || aux.size != 32) = true
+  · simp only [hsz, ↓reduceIte, Option.filter_none]
+  · have size : secret.size = 32 := by
+      simp only [Bool.or_eq_true, bne_iff_ne, ne_eq, not_or, Decidable.not_not] at hsz
+      exact hsz.1
+    simp only [hsz, Bool.false_eq_true, ↓reduceIte]
+    have key := signRawKeyed_key secret message aux
+    have sig := signRawKeyed_signature secret message aux
+    have okEq := signRawKeyed_ok secret message aux
+    generalize signRawKeyed secret message aux = keyed at key sig okEq
+    generalize hraw : signRaw secret message aux = raw at sig okEq
+    obtain ⟨s1, k1, o1⟩ := keyed
+    obtain ⟨s2, o2⟩ := raw
+    simp only at key sig okEq
+    subst key sig okEq
+    simp only
+    by_cases ok : (o1 == 1) = true
+    · have isKey : Sc.isKey secret = 1 := by
+        have bit : Sc.isKey secret = 0 ∨ Sc.isKey secret = 1 := by
+          rw [Sc.isKey_spec secret size]; split
+          · exact Or.inr rfl
+          · exact Or.inl rfl
+        have one : o1 = 1 := by simpa using ok
+        rcases bit with z | o
+        · exfalso
+          have zero : (signRaw secret message aux).2 = 0 := by
+            rw [signRaw_def]
+            show Sc.isKey secret &&& _ = 0
+            rw [z]; exact UInt64.zero_and
+          rw [hraw] at zero
+          simp only at zero
+          rw [zero] at one; exact absurd one (by decide)
+        · exact o
+      obtain ⟨parity, pub⟩ := publicKey_of_key secret size isKey
+      simp only [ok, Bool.true_and, ↓reduceIte, Option.filter_some, pub, Option.any_some]
+    · simp only [ok, Bool.false_and, Bool.false_eq_true, ↓reduceIte, Option.filter_none]
+
 /-- **A signature `signVerified` returns is one `verify` accepts** under the signer's own public key, and is
 the one `sign` made. -/
 theorem signVerified_verifies {secret message aux signature : ByteArray}
     (h : signVerified secret message aux = some signature) :
     sign secret message aux = some signature ∧
     ∃ key, publicKey secret = some key ∧ verify signature message key.1 = true := by
-  unfold signVerified at h
+  rw [signVerified_eq_twice] at h
+  unfold signVerifiedTwice at h
   obtain ⟨made, checked⟩ := Option.filter_eq_some_iff.mp h
   exact ⟨made, (Option.any_eq_true _ _).mp checked⟩
 
@@ -480,7 +571,7 @@ theorem Ecdsa.verify_sound {signature digest key : ByteArray}
       exact absurd low (by decide)
     · omega
   have divides : Secp.fromBE (signature.extract 32 64) * w.toNat % N = 1 := by
-    have product := congrArg Sc.toNat (Sc.same_eq inverse)
+    have product := congrArg Sc.toNat (Sc.sameVar_eq inverse)
     rw [Sc.mul_spec, Sc.one_toNat, sNumber] at product
     exact product
   obtain ⟨equation, sumGood⟩ := toAffine?_spec
@@ -490,7 +581,7 @@ theorem Ecdsa.verify_sound {signature digest key : ByteArray}
   rw [Sc.mul_spec, Sc.mul_spec, Sc.ofBytes_spec _ digestSize, rNumber] at equation
   refine ⟨size, digestSize, rRange.1, rRange.2, sRange.1, sLow, q, parsed, good, w.toNat, divides,
     sum.x.toF, sum.y.toF, equation, ?_⟩
-  have reduced := congrArg Sc.toNat (Sc.same_eq sameR)
+  have reduced := congrArg Sc.toNat (Sc.sameVar_eq sameR)
   rw [reduceOnce_mod, rNumber] at reduced
   rw [Fe.toF_val, Nat.mod_eq_of_lt sumGood.1]
   exact reduced

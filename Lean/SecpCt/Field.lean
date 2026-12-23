@@ -105,6 +105,11 @@ def neg (a : Fe) : Fe := sub zero a
 /-- 1 if the element is zero, else 0. -/
 def isZero (a : Fe) : UInt64 := nonzero (a.a0 ||| a.a1 ||| a.a2 ||| a.a3) ^^^ 1
 
+/-- Constant-time equality: 1 if `a` and `b` are the same four words, else 0.
+Combines all four word differences unconditionally via XOR/OR and `nonzero`; never short-circuits. -/
+def ctEq (a b : Fe) : UInt64 :=
+  nonzero ((a.a0 ^^^ b.a0) ||| (a.a1 ^^^ b.a1) ||| (a.a2 ^^^ b.a2) ||| (a.a3 ^^^ b.a3)) ^^^ 1
+
 /-- 1 if the element is odd, else 0. -/
 def isOdd (a : Fe) : UInt64 := a.a0 &&& 1
 
@@ -112,15 +117,24 @@ def isOdd (a : Fe) : UInt64 := a.a0 &&& 1
 def choose (m : UInt64) (a b : Fe) : Fe :=
   ⟨select m a.a0 b.a0, select m a.a1 b.a1, select m a.a2 b.a2, select m a.a3 b.a3⟩
 
+/-- `r`, squared and (where the bit is set) multiplied by `a`, once for each of the low `i` bits of `word`, most
+significant first. The position is a machine word, counted down: no list of words and no `Nat` in the loop. -/
+def powerFrom (a : Fe) (word : UInt64) (i : UInt64) (r : Fe) : Fe :=
+  if h : 0 < i then
+    let r := sqr r
+    powerFrom a word (i - 1) (if (word >>> (i - 1)) &&& 1 == 1 then mul r a else r)
+  else r
+termination_by i.toNat
+decreasing_by
+  have pos : 0 < i.toNat := UInt64.lt_iff_toNat_lt.mp h
+  have one : (1 : UInt64) ≤ i := UInt64.le_iff_toNat_le.mpr pos
+  rw [UInt64.toNat_sub_of_le _ _ one]
+  exact Nat.sub_lt pos Nat.one_pos
+
 /-- `a` to a power that is not a secret, given as four words, least significant first: the exponent's bits
 decide what is done. -/
-def power (a : Fe) (e0 e1 e2 e3 : UInt64) : Fe := Id.run do
-  let mut r := one
-  for word in [e3, e2, e1, e0] do
-    for i in [0:64] do
-      r := sqr r
-      if (word >>> (63 - i).toUInt64) &&& 1 == 1 then r := mul r a
-  return r
+def power (a : Fe) (e0 e1 e2 e3 : UInt64) : Fe :=
+  powerFrom a e0 64 (powerFrom a e1 64 (powerFrom a e2 64 (powerFrom a e3 64 one)))
 
 /-- `1/a`, as `a` to the power P − 2; zero for zero. -/
 def inv (a : Fe) : Fe :=
@@ -134,20 +148,21 @@ def ofBytes (b : ByteArray) : Fe := canon (wordAt b 24) (wordAt b 16) (wordAt b 
 What follows branches on what it is given. It is for public data: a public key's coordinates, a signature
 someone else made. -/
 
-/-- Whether two elements are the same four words. -/
-def same (a b : Fe) : Bool := a.a0 == b.a0 && a.a1 == b.a1 && a.a2 == b.a2 && a.a3 == b.a3
+/-- Whether two elements are the same four words (short-circuiting, variable-time).
+For public values only; secret comparisons must use `Fe.ctEq`. -/
+def sameVar (a b : Fe) : Bool := a.a0 == b.a0 && a.a1 == b.a1 && a.a2 == b.a2 && a.a3 == b.a3
 
 /-- The element 32 bytes spell, most significant first, if that number is below P. -/
 def ofBytes? (b : ByteArray) : Option Fe :=
   if b.size != 32 then none else
   let reduced := ofBytes b
-  if same reduced ⟨wordAt b 24, wordAt b 16, wordAt b 8, wordAt b 0⟩ then some reduced else none
+  if sameVar reduced ⟨wordAt b 24, wordAt b 16, wordAt b 8, wordAt b 0⟩ then some reduced else none
 
 /-- A square root of `a`, if it has one: `a` to the power (P + 1)/4, which is a root whenever there is one
 (P is 3 modulo 4), kept only if it squares back to `a`. -/
 def sqrt? (a : Fe) : Option Fe :=
   let root := power a 0xFFFFFFFFBFFFFF0C 0xFFFFFFFFFFFFFFFF 0xFFFFFFFFFFFFFFFF 0x3FFFFFFFFFFFFFFF
-  if same (sqr root) a then some root else none
+  if sameVar (sqr root) a then some root else none
 
 /-- The element as 32 bytes, most significant first. -/
 def bytes (a : Fe) : ByteArray :=

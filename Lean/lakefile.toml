@@ -2,6 +2,18 @@
 name = "winnow"
 defaultTargets = ["Secp", "SecpCt", "WinnowCore", "Winnow", "WinnowProofs", "io-test", "multisig-test", "ledger-test", "crypto-test", "census-check"]
 
+# The fork's compiler (lean4-stack-v4) has a check of its own on the code it has finished compiling: that
+# nothing takes a second reference to a value that must have one owner (`compiler.ownership.check`, errors
+# E0001 to E0008). It applies to every function that calls, however far down, one that owns a secret value, and
+# since the wallet's keys became secret values (Winnow/Keys/Secp256k1.lean) that is most of the wallet. On
+# ordinary code it refuses things that are right: an array handed from one turn of a loop to the next, a byte
+# string that is new on one path and shared on another, a constant used twice. So it is off for this package
+# and on, by a line at the top of the file, in every module that holds a key (scripts/check-secret-scope holds
+# that list to the code), and on for all of SecpCt below. The fork's checks before reference counting, on what
+# may be done with a secret and on who owns it, are not affected by this and run everywhere.
+[leanOptions]
+compiler.ownership.check = false
+
 # What the curve code is proved against, and the plain pieces around it: the curve as specified, signing as
 # BIP 340 and ECDSA give it, bytes, SHA-256, DER (Secp/Proofs/Gate.lean).
 [[lean_lib]]
@@ -12,6 +24,12 @@ name = "Secp"
 # specification (SecpCt/Gate.lean).
 [[lean_lib]]
 name = "SecpCt"
+# Keep generated SecpCt C strictly in the scalar integer subset (no SIMD vectorization)
+# and strip Lean runtime assert branches (`-DNDEBUG`). Lake injects `-mno-implicit-float`
+# automatically on x86-64 targets when `@[secret]` symbols are present.
+moreLeancArgs = ["-DNDEBUG", "-fno-vectorize", "-fno-slp-vectorize"]
+# the fork's ownership check is on for all of SecpCt (see the note at the top)
+leanOptions = [["compiler.ownership.check", true]]
 
 # The core (WinnowCore.lean): transaction review without seed phrases, Unicode tables, coin selection, wallet
 # naming or I/O, for a project that requires this package for that alone. Winnow imports it; scripts/check-core

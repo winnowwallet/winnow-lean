@@ -53,6 +53,11 @@ def add (a b : Sc) : Sc :=
 /-- 1 if the scalar is zero, else 0. -/
 def isZero (a : Sc) : UInt64 := nonzero (a.a0 ||| a.a1 ||| a.a2 ||| a.a3) ^^^ 1
 
+/-- Constant-time equality: 1 if `a` and `b` are the same four words, else 0.
+Combines all four word differences unconditionally via XOR/OR and `nonzero`; never short-circuits. -/
+def ctEq (a b : Sc) : UInt64 :=
+  nonzero ((a.a0 ^^^ b.a0) ||| (a.a1 ^^^ b.a1) ||| (a.a2 ^^^ b.a2) ||| (a.a3 ^^^ b.a3)) ^^^ 1
+
 /-- `−a`: N − a, and zero for zero. -/
 def neg (a : Sc) : Sc :=
   let (t0, b) := sbb n0 a.a0 0
@@ -125,15 +130,24 @@ def bytes (a : Sc) : ByteArray :=
 
 def one : Sc := ⟨1, 0, 0, 0⟩
 
+/-- `r`, squared and (where the bit is set) multiplied by `a`, once for each of the low `i` bits of `word`, most
+significant first. The position is a machine word, counted down: no list of words and no `Nat` in the loop. -/
+def powerFrom (a : Sc) (word : UInt64) (i : UInt64) (r : Sc) : Sc :=
+  if h : 0 < i then
+    let r := mul r r
+    powerFrom a word (i - 1) (if (word >>> (i - 1)) &&& 1 == 1 then mul r a else r)
+  else r
+termination_by i.toNat
+decreasing_by
+  have pos : 0 < i.toNat := UInt64.lt_iff_toNat_lt.mp h
+  have one : (1 : UInt64) ≤ i := UInt64.le_iff_toNat_le.mpr pos
+  rw [UInt64.toNat_sub_of_le _ _ one]
+  exact Nat.sub_lt pos Nat.one_pos
+
 /-- `a` to a power that is not a secret, given as four words, least significant first: the exponent's bits
 decide what is done, and the scalar's do not. -/
-def power (a : Sc) (e0 e1 e2 e3 : UInt64) : Sc := Id.run do
-  let mut r := one
-  for word in [e3, e2, e1, e0] do
-    for i in [0:64] do
-      r := mul r r
-      if (word >>> (63 - i).toUInt64) &&& 1 == 1 then r := mul r a
-  return r
+def power (a : Sc) (e0 e1 e2 e3 : UInt64) : Sc :=
+  powerFrom a e0 64 (powerFrom a e1 64 (powerFrom a e2 64 (powerFrom a e3 64 one)))
 
 /-- `1/a` modulo N, as `a` to the power N − 2; zero for zero. ECDSA divides by the secret number a signature
 is made with, and this is how: the same squarings and multiplications whatever that number is. -/
@@ -154,13 +168,19 @@ def isHigh (a : Sc) : UInt64 :=
   let (_, b) := sbb half3 a.a3 b
   b
 
-/-- Whether two scalars are the same four words. For values that are not secret. -/
-def same (a b : Sc) : Bool := a.a0 == b.a0 && a.a1 == b.a1 && a.a2 == b.a2 && a.a3 == b.a3
+/-- Whether two scalars are the same four words (short-circuiting, variable-time).
+For public values only; secret comparisons must use `Sc.ctEq`. -/
+def sameVar (a b : Sc) : Bool := a.a0 == b.a0 && a.a1 == b.a1 && a.a2 == b.a2 && a.a3 == b.a3
 
 /-- Bit `i` of the scalar (1 or 0), for a position that is not a secret. -/
 @[inline] def bit (a : Sc) (i : Nat) : UInt64 :=
   let word := if i < 64 then a.a0 else if i < 128 then a.a1 else if i < 192 then a.a2 else a.a3
   (word >>> (i % 64).toUInt64) &&& 1
+
+/-- The same bit, for a position held in a machine word: what the loop of `Point.mul` asks, with no `Nat`. -/
+@[inline] def bitAt (a : Sc) (i : UInt64) : UInt64 :=
+  let word := if i < 64 then a.a0 else if i < 128 then a.a1 else if i < 192 then a.a2 else a.a3
+  (word >>> (i &&& 63)) &&& 1
 
 end Sc
 

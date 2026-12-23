@@ -15,12 +15,21 @@ CI is LeanNative's reusable `ios-app` workflow (`.github/workflows/ci.yml` calls
 - [check-proofs](check-proofs) enforces zero proof leakage into runtime libraries (`WinnowCore`, `Winnow`,
   `WinnowApp`), zero theorems/axioms/`sorry` in runtime and spec modules, zero `sorry`/`native_decide`/`bv_decide`
   in proof modules, and zero panicking `!`-indexing in bounds-cleaned modules; CI runs it.
+- [check-secret-scope](check-secret-scope) holds the fork compiler's ownership check to where the keys are: on
+  for all of `SecpCt` and, by a line at the top, in every runtime module that takes or returns a
+  `Winnow.Keys.Secret`; off, with the package, everywhere else; and off inside those modules only for the
+  definitions it lists. `Lean/lakefile.toml` says why the check is off for the package. CI runs it.
 - [check-shell-names](check-shell-names) prepares the iOS project without Xcode (LeanNative's `build-ios` with
   `PREPARE_ONLY=1`) to run the check CI's Xcode jobs make before they compile: a string in the app's compiled C
   that equals the name of a shell capability the manifest does not list. A JSON key `"device"` stopped all
   three Xcode jobs once; this says so in the `lean` job in about fifteen seconds. CI runs it.
 - [ci-regtest](ci-regtest) runs io-test, backend-test, multisig-differential, card-regtest and
   segwit-regtest against a disposable regtest bitcoind (CI's `lean` job).
+- [audit-secret-keys](audit-secret-keys) puts the compiled code a secret key passes through, when its public key
+  is derived and when it signs (BIP 340), to the Lean fork's binary audit (`lean-bincheck`): arm64, strict, on `secpct-test` or any binary given with
+  `--binary` (the app's); `--x86-64` for the fork's x86-64 ELF audit of the secret modules; `--leak` to see the
+  compiler and the audit each refuse the leak in `Lean/SecretLeak/`. `docs/secpct-secret-v1-migration.md`,
+  sections 8 and 9, has the results.
 - [beta-feedback](beta-feedback) reads TestFlight's screenshot and crash feedback from App Store Connect: the photos
   and crash logs testers send, what they wrote, the build and the device. `pull` runs the workflow that holds
   the key (`.github/workflows/beta-feedback.yml`), downloads the one sealed file it uploads and opens it under
@@ -37,6 +46,9 @@ CI is LeanNative's reusable `ios-app` workflow (`.github/workflows/ci.yml` calls
   `LeanApp/JOURNEYS_SPEC.md` diff checking; `--spec` regenerates `LeanApp/JOURNEYS_SPEC.md`). Without names it
   runs all of them.
 - [ios-simulator](ios-simulator) prints one available iPhone (default) or iPad on the newest iOS runtime.
+- [ios-toolchain-libs](ios-toolchain-libs) gives the iOS build the toolchain's libraries LeanNative does not name:
+  libuv and GMP when the toolchain is a Lean build directory, and CaDiCaL folded into the runtime for Lean 4.38.
+  `build-ios`, `journeys` and `check-shell-names` run it; it does nothing for a toolchain that needs neither.
 - [signet-fixture](signet-fixture) provisions a disposable custom-signet bitcoind (`up`, `down`, `status`,
   `snapshot DIR`, `destroy`). For a regtest node with a funded wallet, use `LeanApp`'s `backend-test --fixture <dir>`.
 - [import-census](import-census) fetches the census's `census/peers.json` at a census commit (default: its

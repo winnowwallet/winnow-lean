@@ -99,7 +99,7 @@ open Winnow.Keys Winnow.Spec.Custody Winnow.Proofs.Custody
 -- Tweaking a public key is tweaking the secret key: the same point or the same refusal, for any bytes
 example : ∀ {d : Secret} {p : Point}, d.Valid → pointOfSecret d = .ok p → ∀ (tw : ByteArray),
     publicAdd p tw = (privateAdd d tw >>= pointOfSecret) :=
-  @publicAdd_eq_privateAdd
+  @Winnow.Proofs.Custody.publicAdd_eq_privateAdd
 
 example : ∀ {d : Secret} {p : Point}, d.Valid → pointOfSecret d = .ok p → ∀ (tw : ByteArray),
     xonlyAdd (xonlyBytes p) tw =

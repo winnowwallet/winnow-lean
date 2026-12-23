@@ -14,6 +14,10 @@ The code (`SilentPaymentAddress`) lives in `Winnow`: wallet records name the cod
 paid to and are validated with `parse`. Differences: Swift's `SegwitAddress.convertBits` throws its own
 `Bech32Error` out of the address initializer; here it is the case `SilentPaymentAddressError.encoding`. -/
 
+-- This module holds keys (`Winnow.Keys.Secret`): the fork compiler's ownership check, off for the package
+-- (Lean/lakefile.toml), is on here.
+set_option compiler.ownership.check true
+
 namespace Winnow
 
 inductive SilentPaymentAddressError where
@@ -163,6 +167,8 @@ def publicKeyPoint (s : ByteArray) : SP ByteArray :=
     | .ok k => pure k
     | .error _ => throw .invalidPrivateKey
 
+-- no cell reuse here: see the note at the top of Winnow/Keys/Secp256k1.lean
+set_option compiler.reuse false in
 /-- (a + b) mod n; a zero operand passes the other through, a zero sum stays zero. -/
 def scalarAdd (a b : ByteArray) : SP ByteArray :=
   if a == scalarZero then pure b
@@ -287,6 +293,13 @@ def outputScript (secret spendKey : ByteArray) (k : UInt32) : SP ByteArray := do
     | .error _ => throw .invalidRecipientKey
   return ByteArray.mk #[0x51, 0x20] ++ xonlyBytes out
 
+-- No cell reuse here: see the note at the top of Winnow/Keys/Secp256k1.lean.
+-- And the fork's ownership check is off for this one definition. `outputScripts` reaches `secretOf` through
+-- `outputScript`, so the check applies to it, and it refuses the loop that fills `scripts` ("E0003: `_x`
+-- violates uniqueness or aliasing exclusivity", twice, in the loop Lean generates for the outer `for`): an
+-- array of byte strings handed from one turn of a loop to the next. No `Secret` is held in this function.
+set_option compiler.reuse false in
+set_option compiler.ownership.check false in
 /-- One P2TR scriptPubKey per recipient, in recipient order. Recipients are grouped by scan key (one ECDH
 per group, groups in first-appearance order); within a group k counts up, so paying one code twice gives
 two outputs. -/

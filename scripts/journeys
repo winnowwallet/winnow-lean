@@ -43,6 +43,8 @@ fi
 
 [ -f "$ROOT/build/census/peers.json" ] || "$ROOT/scripts/import-census"
 (cd "$APP_DIR" && lake build journeys >/dev/null)
+# a toolchain that is a Lean build directory has no libuv.a and libgmp.a of its own (scripts/ios-toolchain-libs)
+"$ROOT/scripts/ios-toolchain-libs" iossim
 export UI_OUT="${UI_OUT:-$APP_DIR/ios/build/ui-journey}" UI_NAME=journey
 export UI_JOURNEY="$APP_DIR/.lake/build/bin/journeys${*:+ $*}"
 "$CI/ui-tests"

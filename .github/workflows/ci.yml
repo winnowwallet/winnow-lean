@@ -152,6 +152,7 @@ jobs:
           TESTS: |
             . scripts/check-core
             . scripts/check-proofs
+            . scripts/check-secret-scope
             . scripts/check-shell-names
             . scripts/secp-vectors --check
             . Lean/.lake/build/bin/census-check build/census/peers.json
@@ -185,6 +186,8 @@ jobs:
         run: |
           set -euo pipefail
           export DERIVED_DATA="$CI_RESULTS/DerivedData-Debug"
+          # a toolchain that needs extra static libs (e.g. libcadical.a for Lean 4.38) gets them here
+          scripts/ios-toolchain-libs iossim
           BUILD_LOG="$CI_RESULTS/Debug-iossim.log" "$LEANNATIVE_CI/build-ios" Debug iossim
           "$LEANNATIVE_CI/check-no-swift" "$CI_RESULTS/Debug-iossim.log" "$DERIVED_DATA/Build/Products/Debug-iphonesimulator/$SCHEME.app"
 
@@ -234,6 +237,7 @@ jobs:
           export DERIVED_DATA="$CI_RESULTS/DerivedData-Release"
           REL_APP="$DERIVED_DATA/Build/Products/Release-iphonesimulator/$SCHEME.app"
           DBG_APP="$CI_RESULTS/DerivedData-Debug/Build/Products/Debug-iphonesimulator/$SCHEME.app"
+          scripts/ios-toolchain-libs iossim
           BUILD_LOG="$CI_RESULTS/Release-iossim.log" "$LEANNATIVE_CI/build-ios" Release iossim
           "$LEANNATIVE_CI/check-no-swift" "$CI_RESULTS/Release-iossim.log" "$REL_APP"
           test -x "$REL_APP/$SCHEME"
@@ -244,6 +248,7 @@ jobs:
           set -euo pipefail
           export DERIVED_DATA="$CI_RESULTS/DerivedData-Release"
           REL_APP="$DERIVED_DATA/Build/Products/Release-iphoneos/$SCHEME.app"
+          scripts/ios-toolchain-libs ios
           BUILD_LOG="$CI_RESULTS/Release-ios.log" "$LEANNATIVE_CI/build-ios" Release ios
           "$LEANNATIVE_CI/check-no-swift" "$CI_RESULTS/Release-ios.log" "$REL_APP"
           test -x "$REL_APP/$SCHEME"

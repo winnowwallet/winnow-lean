@@ -38,6 +38,16 @@ theorem Sc.one_toNat : Sc.one.toNat = 1 := by
 def Sc.powerStep (a : Sc) (word : UInt64) (s : Sc) (i : Nat) : Sc :=
   if word >>> UInt64.ofNat (63 - i) &&& 1 = 1 then (s.mul s).mul a else s.mul s
 
+/-- `Sc.power` as it was written before its loop counted in a machine word. Nothing runs it;
+`Sc.power_eq_powerRange` says the loop that runs computes it. -/
+def Sc.powerRange (a : Sc) (e0 e1 e2 e3 : UInt64) : Sc := Id.run do
+  let mut r := Sc.one
+  for word in [e3, e2, e1, e0] do
+    for i in [0:64] do
+      r := Sc.mul r r
+      if (word >>> (63 - i).toUInt64) &&& 1 == 1 then r := Sc.mul r a
+  return r
+
 theorem Sc.power_loop (l : List Nat) (a : Sc) (word : UInt64) (r : Sc) :
     (forIn l r (fun i s => if word >>> UInt64.ofNat (63 - i) &&& 1 = 1 then pure (ForInStep.yield ((s.mul s).mul a))
       else pure (ForInStep.yield (s.mul s))) : Id Sc).run = l.foldl (Sc.powerStep a word) r := by
@@ -49,10 +59,42 @@ theorem Sc.power_loop (l : List Nat) (a : Sc) (word : UInt64) (r : Sc) :
   rw [body, List.forIn_pure_yield_eq_foldl]
   rfl
 
+theorem Sc.powerRange_fold (a : Sc) (e0 e1 e2 e3 : UInt64) :
+    Sc.powerRange a e0 e1 e2 e3 = (List.range' 0 64).foldl (Sc.powerStep a e0) ((List.range' 0 64).foldl (Sc.powerStep a e1)
+      ((List.range' 0 64).foldl (Sc.powerStep a e2) ((List.range' 0 64).foldl (Sc.powerStep a e3) Sc.one))) := by
+  simp [Sc.powerRange, -List.foldl_cons, Sc.power_loop]
+
+/-- The loop on a machine-word position is the fold over the positions it has left. -/
+theorem Sc.powerFrom_fold (a : Sc) (word : UInt64) (n : Nat) (hn : n ≤ 64) :
+    ∀ (i : UInt64), i.toNat = n → ∀ r : Sc,
+      Sc.powerFrom a word i r = (List.range' (64 - n) n).foldl (Sc.powerStep a word) r := by
+  induction n with
+  | zero =>
+    intro i hi r
+    rw [Sc.powerFrom]
+    simp only [counter_zero hi, ↓reduceDIte]
+    rfl
+  | succ n ih =>
+    intro i hi r
+    obtain ⟨pos, hj⟩ := counter_succ hi
+    rw [Sc.powerFrom]
+    simp only [pos, ↓reduceDIte]
+    rw [ih (by omega) (i - 1) hj, List.range'_succ, List.foldl_cons]
+    have shift : i - 1 = (63 - (64 - (n + 1))).toUInt64 := by
+      apply UInt64.toNat_inj.mp
+      rw [hj]; simp only [Nat.toUInt64_eq, UInt64.toNat_ofNat']; omega
+    rw [show 64 - (n + 1) + 1 = 64 - n by omega, shift]
+    simp only [Sc.powerStep, beq_iff_eq, Nat.toUInt64_eq]
+
 theorem Sc.power_fold (a : Sc) (e0 e1 e2 e3 : UInt64) :
     Sc.power a e0 e1 e2 e3 = (List.range' 0 64).foldl (Sc.powerStep a e0) ((List.range' 0 64).foldl (Sc.powerStep a e1)
       ((List.range' 0 64).foldl (Sc.powerStep a e2) ((List.range' 0 64).foldl (Sc.powerStep a e3) Sc.one))) := by
-  simp [Sc.power, -List.foldl_cons, Sc.power_loop]
+  simp only [Sc.power, Sc.powerFrom_fold a _ 64 (Nat.le_refl _) 64 rfl]
+
+/-- **The loop that runs is the loop that was.** `Sc.power`, counting in a machine word, is `Sc.powerRange`. -/
+theorem Sc.power_eq_powerRange (a : Sc) (e0 e1 e2 e3 : UInt64) :
+    Sc.power a e0 e1 e2 e3 = Sc.powerRange a e0 e1 e2 e3 := by
+  rw [Sc.power_fold, Sc.powerRange_fold]
 
 /-- Along the bits of a word, the running power keeps being `a` to the exponent reached so far. -/
 theorem Sc.power_bits (l : List Nat) (a : Sc) (word : UInt64) (r : Sc) (e : Nat) (h : r.toNat = a.toNat ^ e % N) :

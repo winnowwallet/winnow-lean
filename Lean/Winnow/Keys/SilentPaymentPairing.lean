@@ -54,6 +54,10 @@ scan.
 Nothing here reads the wallet; `card-keys-test` holds it to vectors an independent implementation wrote
 (`scripts/card-keys-vectors`). The curve work is `Secp256k1`, which is not constant-time. -/
 
+-- This module holds keys (`Winnow.Keys.Secret`): the fork compiler's ownership check, off for the package
+-- (Lean/lakefile.toml), is on here.
+set_option compiler.ownership.check true
+
 namespace Winnow
 
 /-- What a card of 0.9.12 handed one person: the recipient's two silent payment keys (their `hrp` the card's
@@ -197,6 +201,8 @@ def codeScript (c : CardCode) (i : UInt32) : PP ByteArray := do
   | .error .invalidTweak => throw .invalidTweak
   | .error _ => throw .invalidAddress
 
+-- no cell reuse here: see the note at the top of Winnow/Keys/Secp256k1.lean
+set_option compiler.reuse false in
 /-- The key that signs for `P_i`: `b_spend + t_i mod n`, with the person's `label` added when their code's
 spend key is a labelled one. Only for the secret (and label) the code's spend key is of. -/
 def codeSpendSecret (spend : ByteArray) (label : Option ByteArray) (c : CardCode) (i : UInt32) : PP ByteArray := do

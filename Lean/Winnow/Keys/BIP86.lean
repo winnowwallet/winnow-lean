@@ -2,6 +2,10 @@ import Winnow.Keys.BIP32
 
 /-! # BIP86 single-key Taproot derivation (port of `Keys/BIP86.swift`) -/
 
+-- This module holds keys (`Winnow.Keys.Secret`): the fork compiler's ownership check, off for the package
+-- (Lean/lakefile.toml), is on here.
+set_option compiler.ownership.check true
+
 namespace Winnow.Keys
 
 namespace BIP86

@@ -12,6 +12,10 @@ timelock first and puts exactly the leaf's threshold of signatures in the witnes
 (`unsignedTransaction` itself is in `Winnow.Tx.PSBT`.) Dictionaries of the Swift original are arrays of
 pairs here, with the last value per key kept and keys in byte order (`PSBT.dictSorted`). -/
 
+-- This module holds keys (`Winnow.Keys.Secret`): the fork compiler's ownership check, off for the package
+-- (Lean/lakefile.toml), is on here.
+set_option compiler.ownership.check true
+
 namespace Winnow
 open Keys
 
@@ -167,6 +171,10 @@ def selfVerifiedLeafSignature (secret xonly : ByteArray) (k : Nat) (leaf : TapLe
   let sig ← (Signer.scriptPathSignature tx k spent ⟨leaf.script⟩ leaf.leafVersion hashType none secret aux).mapError .sign
   return some ({ publicKey := xonly, leafHash := leaf.leafHash }, sig)
 
+-- The fork's ownership check is off for this one definition. It refuses the two loops that collect
+-- `signatures` ("E0003: `_x` violates uniqueness or aliasing exclusivity"): an array handed from one turn of
+-- a loop to the next. The keys here are byte strings; the only `Secret` in this file is in `xonlyOfSecret`.
+set_option compiler.ownership.check false in
 /-- PSBT_IN_TAP_SCRIPT_SIG for every given secret whose x-only key is a leaf key, on every leaf whose
 timelock (if any) the input's sequence already meets. -/
 def signScriptPath (p : PSBT) (index : Int) (privateKeys : Array ByteArray) (auxiliaryRand : ByteArray) : RM PSBT := do

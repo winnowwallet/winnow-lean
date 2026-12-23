@@ -21,5 +21,7 @@ esac
 [ -f "$ROOT/build/census/peers.json" ] || IMPORT=1
 if [ "$IMPORT" = 1 ]; then "$ROOT/scripts/import-census"; fi
 (cd "$ROOT/LeanApp" && lake env true)
+# a toolchain that is a Lean build directory has no libuv.a and libgmp.a of its own (scripts/ios-toolchain-libs)
+case "${2:-iossim}" in iossim|ios) "$ROOT/scripts/ios-toolchain-libs" "${2:-iossim}" ;; esac
 APP_DIR="$ROOT/LeanApp" APP_ROOT=WinnowApp SCHEME=WinnowLean \
   exec "$ROOT/LeanApp/.lake/packages/leannative/framework/native/ci/build-ios" "$@"
