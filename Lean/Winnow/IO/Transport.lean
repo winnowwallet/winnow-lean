@@ -1,20 +1,24 @@
 import Winnow.IO.Base
 
-/-! # One Bitcoin P2P peer over Lean's libuv TCP (`Network/Transport/PeerConnection.swift`)
+/-! # One Bitcoin P2P peer over an abstract byte-stream transport (`Network/Transport/PeerConnection.swift`)
 
 The Swift `actor PeerConnection` is a structure whose mutable state sits in one `IO.Ref`; every state
-transition is an atomic `modifyGet` over it, and the effects (socket writes, resolving waiters,
+transition is an atomic `modifyGet` over it, and the effects (channel writes, resolving waiters,
 notifying subscribers) happen outside it, as the actor's code runs between suspension points.
 
-Lifecycle, as in Swift: `connect` opens the socket and performs the version/verack handshake
+TCP sockets, DNS resolution, and timers are abstracted behind `TransportChannel`, `TransportClock`, and
+`PeerTransport`, with `PeerTransport.live` supplying the libuv (`Std.Async`) implementation and tests free
+to inject an in-memory channel and virtual clock without touching real sockets or wall-clock timers.
+
+Lifecycle, as in Swift: `connect` opens the channel and performs the version/verack handshake
 (protocol 70016, services 0, UA `/winnow:0.1/`, our BIP37 relay flag), refuses a peer without
 NODE_COMPACT_FILTERS, sends `sendheaders` (BIP130) and starts the keepalive (ping every 60 s, dead
 after 150 s of silence). Inbound `ping` is answered and `feefilter` recorded (and multicast); any other
 message resolves a waiting request or collector, or goes to the bounded backlog (256 messages /
 `backlogByteLimit` bytes, oldest dropped; `block`/`addr` are not kept; an unsolicited message larger than
 the whole buffer is a protocol violation) and to every `events` subscriber. A request purges the backlog
-of its reply command first. A relayed `tx` over 400,000 bytes is dropped undecoded. Timeouts run on
-libuv timers; the keepalive is a chain of timers; each connection has one dedicated receive thread.
+of its reply command first. A relayed `tx` over 400,000 bytes is dropped undecoded. Timeouts and the
+keepalive chain run through `PeerTransport.clock`; each connection has one dedicated receive thread.
 
 Differences the platform forces (deliberate, small):
 * `NWConnection` sits in `.waiting` on a refused dial until the timeout fires (`PeerError.timeout`);
@@ -31,6 +35,35 @@ Differences the platform forces (deliberate, small):
 
 namespace Winnow.IO
 open Winnow.Net Std.Net Std.Async
+
+/-- A client byte-stream channel (live libuv TCP socket, or an in-memory mock in tests).
+Allocated before `dial` so `teardown` can call `close` to abort an in-flight dial or read. -/
+structure TransportChannel where
+  /-- Connect this channel to `endpoint` (e.g. DNS resolution + TCP connect). -/
+  dial : PeerEndpoint → IO Unit
+  /-- Send framed bytes over the connected channel. -/
+  send : ByteArray → IO Unit
+  /-- Receive up to `maxBytes` bytes; `none` signals clean EOF. -/
+  recv? : UInt64 → IO (Option ByteArray)
+  /-- Cancel any pending receive and shut down the channel (best-effort, must not throw). -/
+  close : IO Unit
+
+/-- Timer and clock interface for `PeerConnection` (libuv timers + OS clocks in production, or a
+deterministic virtual clock in unit tests). -/
+structure TransportClock where
+  /-- Schedule `act` after `ms` milliseconds without blocking the caller. -/
+  after : Nat → IO Unit → IO Unit
+  /-- Monotonic clock in milliseconds (for read-idle measurement). -/
+  monoMs : IO Nat := Winnow.IO.monoMs
+  /-- Wall clock in whole seconds since the Unix epoch (for `version` timestamps). -/
+  wallSeconds : IO Int := Winnow.IO.wallSeconds
+
+/-- Abstract network transport and timer runtime injected into `PeerConnection`. -/
+structure PeerTransport where
+  /-- Allocate a fresh unconnected channel. -/
+  newChannel : IO TransportChannel
+  /-- Timers and clocks for connect/request timeouts and keepalive beats. -/
+  clock : TransportClock := { after := Winnow.IO.after }
 
 /-- Unsolicited things a peer tells us outside request/response exchanges. -/
 inductive PeerEvent where
@@ -65,7 +98,7 @@ structure ConnState where
   didTeardown : Bool := false
   /-- Swift's `connection != nil`. -/
   hasConnection : Bool := false
-  socket : Option TCP.Socket.Client := none
+  channel : Option TransportChannel := none
   ready : Option (IO.Promise (Except NetError Unit)) := none
   framer : MessageFramer
   pending : Array PendingRequest := #[]
@@ -93,6 +126,8 @@ structure PeerConnection where
   /-- An external SOCKS5 gateway (a Tor or I2P proxy): dialled instead of the peer, which is named to it
   unresolved, so `.onion` and `.i2p` hosts reach the gateway as names. -/
   socksProxy : Option PeerEndpoint := none
+  /-- Transport (sockets + timers); defaults to `PeerTransport.live` (libuv TCP + timers). -/
+  transport : PeerTransport
   state : IO.Ref ConnState
 
 instance : BEq PeerConnection := ⟨fun a b => a.uid == b.uid⟩
@@ -107,16 +142,46 @@ def backlogLimit : Nat := 256
 def defaultBacklogByteLimit : Nat := 8_000_000
 def maximumRelayedTransactionBytes : Nat := 400_000
 
+/-- The socket address for a host (IPv4 or IPv6 literal, else `getaddrinfo`). -/
+def resolveAddress (host : String) (port : UInt16) : Async SocketAddress := do
+  if let some a := IPv4Addr.ofString host then return .v4 ⟨a, port⟩
+  let h := if host.startsWith "[" && host.endsWith "]" then ((host.drop 1).dropEnd 1).toString else host
+  if !h.contains '%' then
+    if let some a := IPv6Addr.ofString h then return .v6 ⟨a, port⟩
+  let addrs ← DNS.getAddrInfo host (toString port)
+  let v4 := addrs.find? fun | .v4 _ => true | _ => false
+  match v4 <|> addrs[0]? with
+  | some (.v4 a) => return .v4 ⟨a, port⟩
+  | some (.v6 a) => return .v6 ⟨a, port⟩
+  | none => throw (IO.userError s!"no address for {host}")
+
+/-- Wrap a libuv `Std.Async.TCP.Socket.Client` as a `TransportChannel`. -/
+def _root_.Winnow.IO.TransportChannel.ofTcpSocket (sock : TCP.Socket.Client) : TransportChannel where
+  dial ep := (do
+    let addr ← resolveAddress ep.host ep.port
+    sock.connect addr : Async Unit).block
+  send bytes := (sock.send bytes).block
+  recv? maxBytes := (sock.recv? maxBytes).block
+  close := do
+    try sock.native.cancelRecv catch _ => pure ()
+    try discard <| sock.shutdown.toIO catch _ => pure ()
+
+/-- The live production transport backed by `Std.Async` (libuv TCP sockets, DNS, and timers). -/
+def _root_.Winnow.IO.PeerTransport.live : PeerTransport where
+  newChannel := do return TransportChannel.ofTcpSocket (← TCP.Socket.Client.mk)
+  clock := { after := Winnow.IO.after, monoMs := Winnow.IO.monoMs, wallSeconds := Winnow.IO.wallSeconds }
+
 /-- `PeerConnection(endpoint:params:…)`; `backlogByteLimit` must be positive (a precondition in Swift). -/
 def new (endpoint : PeerEndpoint) (params : NetworkParams) (localServices : UInt64 := 0)
     (localStartHeight : Int32 := 0) (relayPreference : Bool := false)
     (backlogByteLimit : Nat := defaultBacklogByteLimit) (pingIntervalMs : Nat := 60_000)
-    (readIdleTimeoutMs : Nat := 150_000) (socksProxy : Option PeerEndpoint := none) : IO PeerConnection := do
+    (readIdleTimeoutMs : Nat := 150_000) (socksProxy : Option PeerEndpoint := none)
+    (transport : PeerTransport := .live) : IO PeerConnection := do
   if backlogByteLimit == 0 then throw (IO.userError "the gossip buffer needs a positive ceiling")
   let uid ← connectionCounter.modifyGet fun n => (n, n + 1)
-  let now ← monoMs
+  let now ← transport.clock.monoMs
   return { uid, endpoint, params, localServices, localStartHeight, relayPreference, backlogByteLimit,
-           pingIntervalMs, readIdleTimeoutMs, socksProxy,
+           pingIntervalMs, readIdleTimeoutMs, socksProxy, transport,
            state := ← IO.mkRef { framer := { magic := params.magic }, lastReceivedAt := now } }
 
 def peerServices (c : PeerConnection) : BaseIO UInt64 := do return (← c.state.get).peerServices
@@ -137,14 +202,13 @@ private def awaitPromise {α} (p : IO.Promise (Except NetError α)) : NetM α :=
 def teardown (c : PeerConnection) (error : Option NetError) : IO Unit := do
   let taken ← c.state.modifyGet fun st =>
     if st.didTeardown then (none, st)
-    else (some (st.socket, st.ready, st.pending, st.collectors, st.subscribers),
-          { st with didTeardown := true, isConnected := false, hasConnection := false, socket := none,
+    else (some (st.channel, st.ready, st.pending, st.collectors, st.subscribers),
+          { st with didTeardown := true, isConnected := false, hasConnection := false, channel := none,
                     ready := none, pending := #[], collectors := #[], backlog := #[], backlogBytes := 0,
                     subscribers := #[] })
-  let some (sock, ready, pending, collectors, subscribers) := taken | return
-  if let some s := sock then
-    try s.native.cancelRecv catch _ => pure ()
-    try discard <| s.shutdown.toIO catch _ => pure ()
+  let some (chan, ready, pending, collectors, subscribers) := taken | return
+  if let some ch := chan then
+    try ch.close catch _ => pure ()
   let failure := error.getD (.peer (.disconnected "closed"))
   if let some r := ready then r.resolve (.error failure)
   for p in pending do p.promise.resolve (.error failure)
@@ -162,10 +226,10 @@ def disconnect (c : PeerConnection) : IO Unit := do
 
 def send (c : PeerConnection) (m : PeerMessage) : NetM Unit := do
   let st ← c.state.get
-  let some sock := st.socket | throw (.peer .notConnected)
+  let some ch := st.channel | throw (.peer .notConnected)
   if st.didTeardown then throw (.peer .notConnected)
   let framed := MessageFramer.frame m.command m.payload c.params.magic
-  match ← (sock.send framed).block.toBaseIO with
+  match ← (ch.send framed).toBaseIO with
   | .ok () => pure ()
   | .error e => throw (.peer (.disconnected (toString e)))
 
@@ -178,7 +242,7 @@ private def expire (c : PeerConnection) (id : Nat) : IO Unit := do
   if let some col := col then col.promise.resolve (.error (.peer .timeout))
 
 private def scheduleTimeout (c : PeerConnection) (id : Nat) (ms : Nat) : IO Unit :=
-  after ms (c.expire id)
+  c.transport.clock.after ms (c.expire id)
 
 private def takeFromBacklog (st : ConnState) (i : Nat) : PeerMessage × ConnState :=
   let (m, bytes) := st.backlog[i]!
@@ -341,17 +405,17 @@ private partial def drainFrames (c : PeerConnection) : IO Unit := do
     c.handleInbound command payload
     c.drainFrames
 
-private partial def receiveLoop (c : PeerConnection) (sock : TCP.Socket.Client) : IO Unit := do
+private partial def receiveLoop (c : PeerConnection) (ch : TransportChannel) : IO Unit := do
   if (← c.state.get).didTeardown then return
-  match ← (sock.recv? ((1 : UInt64) <<< 22)).block.toBaseIO with
+  match ← (ch.recv? ((1 : UInt64) <<< 22)).toBaseIO with
   | .error e => c.teardown (some (.peer (.disconnected (toString e))))
   | .ok none => c.teardown (some (.peer (.disconnected "connection closed")))
   | .ok (some chunk) =>
     if chunk.isEmpty then c.teardown (some (.peer (.disconnected "empty read"))); return
-    let now ← monoMs
+    let now ← c.transport.clock.monoMs
     c.state.modify fun st => { st with lastReceivedAt := now, framer := st.framer.append chunk }
     c.drainFrames
-    c.receiveLoop sock
+    c.receiveLoop ch
 
 /-! ## Keepalive -/
 
@@ -359,30 +423,18 @@ private partial def receiveLoop (c : PeerConnection) (sock : TCP.Socket.Client) 
 private partial def keepaliveTick (c : PeerConnection) : IO Unit := do
   let st ← c.state.get
   if st.didTeardown then return
-  let silence := (← monoMs) - st.lastReceivedAt
+  let silence := (← c.transport.clock.monoMs) - st.lastReceivedAt
   if silence > c.readIdleTimeoutMs then
     c.teardown (some (.peer (.disconnected s!"no bytes received for {silence / 1000}.{(silence % 1000) / 100} seconds")))
     return
   match ← (c.send (.ping (← randomU64))).attempt with
   | .error e => c.teardown (some e)
-  | .ok () => after c.pingIntervalMs c.keepaliveTick
+  | .ok () => c.transport.clock.after c.pingIntervalMs c.keepaliveTick
 
-private def startKeepalive (c : PeerConnection) : IO Unit := after c.pingIntervalMs c.keepaliveTick
+private def startKeepalive (c : PeerConnection) : IO Unit :=
+  c.transport.clock.after c.pingIntervalMs c.keepaliveTick
 
 /-! ## Connect / handshake -/
-
-/-- The socket address for a host (IPv4 or IPv6 literal, else `getaddrinfo`). -/
-def resolveAddress (host : String) (port : UInt16) : Async SocketAddress := do
-  if let some a := IPv4Addr.ofString host then return .v4 ⟨a, port⟩
-  let h := if host.startsWith "[" && host.endsWith "]" then ((host.drop 1).dropEnd 1).toString else host
-  if !h.contains '%' then
-    if let some a := IPv6Addr.ofString h then return .v6 ⟨a, port⟩
-  let addrs ← DNS.getAddrInfo host (toString port)
-  let v4 := addrs.find? fun | .v4 _ => true | _ => false
-  match v4 <|> addrs[0]? with
-  | some (.v4 a) => return .v4 ⟨a, port⟩
-  | some (.v6 a) => return .v6 ⟨a, port⟩
-  | none => throw (IO.userError s!"no address for {host}")
 
 private def sendAndWait (c : PeerConnection) (m : PeerMessage) (commands : Array String) (timeoutMs : Nat) :
     NetM PeerMessage := do
@@ -400,7 +452,7 @@ private def exchangeVersion (c : PeerConnection) (timeoutMs : Nat) : NetM Unit :
   let version : VersionMessage := {
     version := protocolVersion
     services := c.localServices
-    timestamp := Int64.ofInt (← wallSeconds)
+    timestamp := Int64.ofInt (← c.transport.clock.wallSeconds)
     receiver := .unspecified
     sender := .unspecified
     nonce := ← randomU64
@@ -432,29 +484,30 @@ def socksReplyDescription (code : UInt8) : String :=
   | 0x07 => "command not supported" | 0x08 => "address type not supported"
   | c => s!"reply code {c}"
 
-/-- Exactly `n` bytes off the proxy, or why not. -/
-private partial def recvExactly (sock : TCP.Socket.Client) (n : Nat) (acc : ByteArray := .empty) :
-    Async (Except PeerError ByteArray) := do
+/-- Exactly `n` bytes off a `TransportChannel`, or why not. -/
+private partial def recvExactlyChannel (ch : TransportChannel) (n : Nat) (acc : ByteArray := .empty) :
+    IO (Except PeerError ByteArray) := do
   if acc.size ≥ n then return .ok acc
-  match ← sock.recv? (n - acc.size).toUInt64 with
-  | none => return .error (.disconnected "proxy closed the connection")
-  | some chunk =>
+  match ← (ch.recv? (n - acc.size).toUInt64).toBaseIO with
+  | .error e => return .error (.disconnected (toString e))
+  | .ok none => return .error (.disconnected "proxy closed the connection")
+  | .ok (some chunk) =>
     if chunk.isEmpty then return .error (.disconnected "empty read from proxy")
-    recvExactly sock n (acc ++ chunk)
+    recvExactlyChannel ch n (acc ++ chunk)
 
-/-- `negotiateSOCKS5`: the no-authentication greeting, then CONNECT with the destination as a name
-(address type 3, unresolved), then the reply and its bound address. A proxy that cannot reach the peer is
-the peer being unreachable (`disconnected`), not a protocol fault. -/
-def negotiateSOCKS5 (sock : TCP.Socket.Client) (destination : PeerEndpoint) : Async (Except PeerError Unit) := do
-  sock.send (ByteArray.mk #[0x05, 0x01, 0x00])
-  let chosen ← match ← recvExactly sock 2 with | .ok b => pure b | .error e => return .error e
+/-- `negotiateSOCKS5` over an abstract `TransportChannel`: the no-authentication greeting, then CONNECT
+with the destination as a name (address type 3, unresolved), then the reply and its bound address. A
+proxy that cannot reach the peer is the peer being unreachable (`disconnected`), not a protocol fault. -/
+def negotiateSOCKS5Channel (ch : TransportChannel) (destination : PeerEndpoint) : IO (Except PeerError Unit) := do
+  ch.send (ByteArray.mk #[0x05, 0x01, 0x00])
+  let chosen ← match ← recvExactlyChannel ch 2 with | .ok b => pure b | .error e => return .error e
   unless chosen == ByteArray.mk #[0x05, 0x00] do
     return .error (.handshakeFailed "SOCKS5 proxy refused an unauthenticated connection")
   let name := destination.host.toUTF8
   unless 0 < name.size && name.size ≤ 255 do return .error (.handshakeFailed "SOCKS5 destination name too long")
-  sock.send (ByteArray.mk #[0x05, 0x01, 0x00, 0x03, name.size.toUInt8] ++ name ++
+  ch.send (ByteArray.mk #[0x05, 0x01, 0x00, 0x03, name.size.toUInt8] ++ name ++
     ByteArray.mk #[(destination.port >>> 8).toUInt8, (destination.port &&& 0xFF).toUInt8])
-  let head ← match ← recvExactly sock 4 with | .ok b => pure b | .error e => return .error e
+  let head ← match ← recvExactlyChannel ch 4 with | .ok b => pure b | .error e => return .error e
   unless head[0]! == 0x05 && head[2]! == 0 do return .error (.handshakeFailed "SOCKS5 proxy returned an invalid reply header")
   let reply := head[1]!
   unless reply == 0 do return .error (.disconnected s!"SOCKS5 proxy: {socksReplyDescription reply}")
@@ -462,48 +515,52 @@ def negotiateSOCKS5 (sock : TCP.Socket.Client) (destination : PeerEndpoint) : As
     | 0x01 => pure (.ok (4 + 2))
     | 0x04 => pure (.ok (16 + 2))
     | 0x03 => do
-      match ← recvExactly sock 1 with
+      match ← recvExactlyChannel ch 1 with
       | .ok len => pure (.ok (len[0]!.toNat + 2))
       | .error e => pure (.error e)
     | _ => pure (.error (.handshakeFailed "SOCKS5 proxy answered with an unknown address type"))
   match rest with
   | .error e => return .error e
-  | .ok n => match ← recvExactly sock n with
+  | .ok n => match ← recvExactlyChannel ch n with
     | .ok _ => return .ok ()
     | .error e => return .error e
 
-/-- TCP connect (through `socksProxy` when set) + version handshake; `missingCompactFilters` when the peer
-cannot serve BIP157. -/
+/-- `negotiateSOCKS5` adapter for callers holding a raw `Std.Async.TCP.Socket.Client`. -/
+def negotiateSOCKS5 (sock : TCP.Socket.Client) (destination : PeerEndpoint) : Async (Except PeerError Unit) :=
+  liftM (negotiateSOCKS5Channel (TransportChannel.ofTcpSocket sock) destination)
+
+/-- Channel connect (through `socksProxy` when set) + version handshake; `missingCompactFilters` when the
+peer cannot serve BIP157. -/
 def connect (c : PeerConnection) (timeoutMs : Nat := 20_000) : NetM Unit := do
-  let sock ← TCP.Socket.Client.mk
+  let ch ← c.transport.newChannel
   let ready ← IO.Promise.new
   let go ← c.state.modifyGet fun st =>
     if st.permanentlyClosed then (some false, st)
     else if st.hasConnection then (none, st)
-    else (some true, { st with hasConnection := true, socket := some sock, ready := some ready })
+    else (some true, { st with hasConnection := true, channel := some ch, ready := some ready })
   match go with
   | none => return
   | some false => throw (.peer .notConnected)
   | some true => pure ()
   -- through a gateway, the proxy is dialled and the peer named to it inside the same deadline
   let target := c.socksProxy.getD c.endpoint
-  let dial ← (do
-      let addr ← resolveAddress target.host target.port
-      sock.connect addr
-      match c.socksProxy with
-      | none => return Except.ok ()
-      | some _ => negotiateSOCKS5 sock c.endpoint : Async (Except PeerError Unit)).toIO
+  let dial ← IO.asTask (prio := .dedicated) do
+    ch.dial target
+    match c.socksProxy with
+    | none => return Except.ok ()
+    | some _ => negotiateSOCKS5Channel ch c.endpoint
   discard <| IO.mapTask (t := dial) fun r => ready.resolve (match r with
     | .ok (.ok ()) => .ok ()
     | .ok (.error e) => .error (.peer e)
     | .error e => .error (.peer (.disconnected (toString e))))
-  after timeoutMs (ready.resolve (.error (.peer .timeout)))
+  c.transport.clock.after timeoutMs (ready.resolve (.error (.peer .timeout)))
   match ← IO.wait ready.result? with
   | some (.ok ()) => pure ()
   | some (.error e) => c.teardown (some e); throw e
   | none => let e := NetError.peer (.disconnected "closed"); c.teardown (some e); throw e
-  c.state.modify fun st => { st with ready := none, lastReceivedAt := st.lastReceivedAt }
-  spawn (c.receiveLoop sock)
+  let now ← c.transport.clock.monoMs
+  c.state.modify fun st => { st with ready := none, lastReceivedAt := now }
+  spawn (c.receiveLoop ch)
   c.exchangeVersion timeoutMs
 
 end PeerConnection

@@ -436,11 +436,195 @@ def pureHelperBranchChecks : IO Unit := do
                  (c.entries .i2p).map (·.host) == #[i2pA, i2pB]
       | .error _ => false))
 
+/-- Mock transport and virtual clock checks (`PeerTransport`, `TransportChannel`, `TransportClock`):
+verifies handshake, missing-compact-filters refusal, deterministic request timeout, keepalive ping and
+read-idle teardown, SOCKS5 over an abstract channel, and connect timeout with zero real sockets or sleeps. -/
+def mockTransportChecks : IO Unit := do
+  say "mock transport (offline)"
+  let regtest := NetworkParams.regtest
+  let frameMsg (m : PeerMessage) : ByteArray :=
+    MessageFramer.frame m.command m.payload regtest.magic
+  let mkClock : IO (TransportClock × (Nat → IO Unit) × IO Nat) := do
+    let state ← Std.Mutex.new ((1_000 : Nat), (#[] : Array (Nat × IO Unit)))
+    let clock : TransportClock := {
+      after := fun ms act =>
+        state.atomically (modify fun (now, ts) => (now, ts.push (now + ms, act)))
+      monoMs := state.atomically (return (← get).1)
+      wallSeconds := pure 1_700_000_000
+    }
+    let advance (delta : Nat) : IO Unit := do
+      let due ← state.atomically (modifyGet fun (now, ts) =>
+        let now' := now + delta
+        let (fire, keep) := ts.partition (·.1 ≤ now')
+        (fire, (now', keep)))
+      for (_, act) in due do act
+    let timerCount : IO Nat := state.atomically (return (← get).2.size)
+    return (clock, advance, timerCount)
+  -- Helper: in-memory byte channel fed by `pushIn` and observing writes via `onSend`
+  let mkChannel (onSend : ByteArray → IO Unit) (onDial : PeerEndpoint → IO Unit := fun _ => pure ()) :
+      IO (TransportChannel × (ByteArray → IO Unit) × IO.Ref Bool × IO.Ref (Array PeerEndpoint)) := do
+    let stream ← EventStream.new (α := ByteArray) (ε := Unit) 0 128
+    let bufRef ← IO.mkRef ByteArray.empty
+    let closedRef ← IO.mkRef false
+    let dialedRef ← IO.mkRef (#[] : Array PeerEndpoint)
+    let pushIn (b : ByteArray) : IO Unit := stream.yield b
+    let rec recvUpTo (maxBytes : Nat) : IO (Option ByteArray) := do
+      let buffered ← bufRef.get
+      if !buffered.isEmpty then
+        let take := min maxBytes buffered.size
+        bufRef.set (buffered.extract take buffered.size)
+        return some (buffered.extract 0 take)
+      match ← stream.next with
+      | .finished _ => return none
+      | .value chunk =>
+        if chunk.size ≤ maxBytes then return some chunk
+        bufRef.set (chunk.extract maxBytes chunk.size)
+        return some (chunk.extract 0 maxBytes)
+    let ch : TransportChannel := {
+      dial := fun ep => do dialedRef.modify (·.push ep); onDial ep
+      send := fun bytes => do
+        if ← closedRef.get then throw (IO.userError "closed")
+        onSend bytes
+      recv? := fun maxBytes => recvUpTo maxBytes.toNat
+      close := do
+        closedRef.set true
+        stream.finish none
+    }
+    return (ch, pushIn, closedRef, dialedRef)
+  let mockVersion (services : UInt64) (ua : String := "/mock:1/") (height : Int32 := 42) : PeerMessage :=
+    .version {
+      version := 70_016, services, timestamp := 1_700_000_000
+      receiver := .unspecified, sender := .unspecified, nonce := 77
+      userAgent := ua, startHeight := height, relay := false
+    }
+  -- 1. Handshake, sendheaders, deterministic request timeout, keepalive ping, and read-idle teardown
+  do
+    let (clock, advance, _) ← mkClock
+    let framerRef ← IO.mkRef ({ magic := regtest.magic } : MessageFramer)
+    let sentCmds ← IO.mkRef (#[] : Array String)
+    let pushRef ← IO.mkRef (fun (_ : ByteArray) => pure () : ByteArray → IO Unit)
+    let (ch, pushIn, closedRef, dialedRef) ← mkChannel fun bytes => do
+      let f ← framerRef.modifyGet fun f =>
+        let f := f.append bytes
+        (f, f)
+      let mut cur := f
+      while true do
+        match cur.nextMessage with
+        | .ok (some (cmd, _), next) =>
+          cur := next
+          sentCmds.modify (·.push cmd)
+          if cmd == "version" then
+            (← pushRef.get) (frameMsg (mockVersion PeerConnection.nodeCompactFilters))
+          else if cmd == "verack" then
+            (← pushRef.get) (frameMsg .verack)
+        | _ => break
+      framerRef.set cur
+    pushRef.set pushIn
+    let ep : PeerEndpoint := { host := "mock.peer", port := 18444 }
+    let transport : PeerTransport := { newChannel := pure ch, clock }
+    let c ← PeerConnection.new ep regtest (pingIntervalMs := 60_000) (readIdleTimeoutMs := 150_000) (transport := transport)
+    runNet "mock connect" (c.connect 10_000)
+    check "mock transport: dialed target endpoint" ((← dialedRef.get) == #[ep])
+    check "mock transport: connected with peer metadata"
+      ((← c.isConnected) && (← c.peerUserAgent) == "/mock:1/" && (← c.peerStartHeight) == 42 &&
+       ((← c.peerServices) &&& PeerConnection.nodeCompactFilters != 0))
+    check "mock transport: sent version, verack, and sendheaders"
+      ((← sentCmds.get).contains "version" && (← sentCmds.get).contains "verack" && (← sentCmds.get).contains "sendheaders")
+    -- Request timeout fired deterministically by virtual clock (no real sleep)
+    let reqTask ← IO.asTask (prio := .dedicated) (c.request (.ping 99) #["pong"] 10_000).attempt
+    let pingSent ← waitUntil 2_000 (every := 2) (do return (← sentCmds.get).contains "ping")
+    check "mock transport: request sent ping" pingSent
+    advance 5_000
+    check "mock transport: request still pending before deadline" (!(← IO.hasFinished reqTask))
+    advance 5_000
+    let reqRes ← IO.wait reqTask
+    check "mock transport: virtual clock expires request with PeerError.timeout"
+      (match reqRes with | .ok (.error (.peer .timeout)) => true | _ => false)
+    -- Keepalive ping at 60 s, then read-idle teardown after > 150 s silence
+    let pingsBefore := (← sentCmds.get).filter (· == "ping") |>.size
+    advance 50_000
+    let pingsAfter := (← sentCmds.get).filter (· == "ping") |>.size
+    check "mock transport: keepalive timer fires ping at 60 s" (pingsAfter == pingsBefore + 1)
+    advance 100_000
+    check "mock transport: read-idle timeout tears down and closes channel"
+      (!(← c.isConnected) && (← closedRef.get))
+  -- 2. Peer without NODE_COMPACT_FILTERS is refused and channel is closed
+  do
+    let (clock, _, _) ← mkClock
+    let framerRef ← IO.mkRef ({ magic := regtest.magic } : MessageFramer)
+    let pushRef ← IO.mkRef (fun (_ : ByteArray) => pure () : ByteArray → IO Unit)
+    let (ch, pushIn, closedRef, _) ← mkChannel fun bytes => do
+      let f := (← framerRef.get).append bytes
+      match f.nextMessage with
+      | .ok (some (cmd, _), next) =>
+        framerRef.set next
+        if cmd == "version" then (← pushRef.get) (frameMsg (mockVersion 0 "/nofilters:1/" 1))
+      | _ => framerRef.set f
+    pushRef.set pushIn
+    let c ← PeerConnection.new { host := "nofilters.peer", port := 18444 } regtest
+      (transport := { newChannel := pure ch, clock })
+    let res ← (c.connect 5_000).attempt
+    check "mock transport: missingCompactFilters refused and channel closed"
+      ((match res with | .error (.peer (.missingCompactFilters 0)) => true | _ => false) && (← closedRef.get))
+  -- 3. SOCKS5 negotiation + Bitcoin handshake over mock channel
+  do
+    let (clock, _, _) ← mkClock
+    let phase ← IO.mkRef (0 : Nat)
+    let framerRef ← IO.mkRef ({ magic := regtest.magic } : MessageFramer)
+    let pushRef ← IO.mkRef (fun (_ : ByteArray) => pure () : ByteArray → IO Unit)
+    let (ch, pushIn, _, dialedRef) ← mkChannel fun bytes => do
+      match ← phase.get with
+      | 0 =>
+        phase.set 1
+        (← pushRef.get) (ByteArray.mk #[0x05, 0x00])
+      | 1 =>
+        phase.set 2
+        (← pushRef.get) (ByteArray.mk #[0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0x20, 0x8D])
+      | _ =>
+        let mut cur := (← framerRef.get).append bytes
+        while true do
+          match cur.nextMessage with
+          | .ok (some (cmd, _), next) =>
+            cur := next
+            if cmd == "version" then (← pushRef.get) (frameMsg (mockVersion PeerConnection.nodeCompactFilters "/onion:1/" 100))
+            else if cmd == "verack" then (← pushRef.get) (frameMsg .verack)
+          | _ => break
+        framerRef.set cur
+    pushRef.set pushIn
+    let proxy : PeerEndpoint := { host := "socks.local", port := 9050 }
+    let onion : PeerEndpoint := { host := "mockpeer.onion", port := 8333 }
+    let c ← PeerConnection.new onion regtest (socksProxy := some proxy)
+      (transport := { newChannel := pure ch, clock })
+    runNet "mock socks5 connect" (c.connect 5_000)
+    check "mock transport: SOCKS5 dials proxy and completes handshake"
+      ((← dialedRef.get) == #[proxy] && (← c.isConnected) && (← c.peerUserAgent) == "/onion:1/")
+    c.disconnect
+  -- 4. Connect timeout via virtual clock aborts in-flight dial and closes channel
+  do
+    let (clock, advance, timerCount) ← mkClock
+    let dialStarted ← IO.Promise.new
+    let dialGate ← IO.Promise.new
+    let (ch, _, closedRef, _) ← mkChannel (fun _ => pure ()) fun _ => do
+      dialStarted.resolve ()
+      discard <| IO.wait dialGate.result?
+    let c ← PeerConnection.new { host := "stalled.peer", port := 18444 } regtest
+      (transport := { newChannel := pure ch, clock })
+    let connTask ← IO.asTask (prio := .dedicated) (c.connect 5_000).attempt
+    discard <| IO.wait dialStarted.result?
+    let armed ← waitUntil 2_000 (every := 2) (do return (← timerCount) > 0)
+    check "mock transport: connect armed deadline timer" armed
+    advance 5_000
+    let res ← IO.wait connTask
+    dialGate.resolve ()
+    check "mock transport: virtual clock connect timeout fails with timeout and closes channel"
+      ((match res with | .ok (.error (.peer .timeout)) => true | _ => false) && (← closedRef.get))
+
 def offlineChecks (dir : String) : IO Unit := do
   errorTextChecks
   urlParserChecks
   pureHelperBranchChecks
   exportStagingChecks dir
+  mockTransportChecks
   say "policy (offline)"
   -- Seed filtering and IP literals (BSD inet_pton)
   check "inet_pton4 refuses leading zeros" ((inetPton4 "01.2.3.4").isNone && (inetPton4 "1.2.3.4").isSome)
@@ -2834,16 +3018,21 @@ def nodeChecks (dir : String) (n : Node) : IO Unit := do
   let leanTip ← freshStore.height
   -- The broadcast transaction may spend the watched coin, so its block can match too.
   check "fresh scan from genesis: tip and match" (leanTip.toNat == (← n.height) && leanMatches.contains fundHeight) s!"{leanMatches}"
-def main (_args : List String) : IO UInt32 := runMain "io-test" (progress := true) do
+def main (args : List String) : IO UInt32 := runMain "io-test" (progress := true) do
   let tmp ← IO.FS.createTempDir
   let dir := tmp.toString
   say s!"io-test: work dir {dir}"
   try
-    withNode dir fun n => do
+    if args.contains "--offline" then
       offlineChecks dir
       fakeChecks dir
       routedHTTPChecks dir
-      nodeChecks dir n
-      gatewayChecks n
+    else
+      withNode dir fun n => do
+        offlineChecks dir
+        fakeChecks dir
+        routedHTTPChecks dir
+        nodeChecks dir n
+        gatewayChecks n
   finally
     try IO.FS.removeDirAll tmp catch _ => pure ()

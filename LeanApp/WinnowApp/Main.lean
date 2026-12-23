@@ -13,42 +13,115 @@ capabilities (auth, clipboard, open). -/
 namespace WinnowApp
 open LeanNative LeanNative.Native Lean
 
+/-- Mutex-guarded mutable cell replacing unsynchronized cross-thread `IO.Ref` globals. Preserves the
+`.get`/`.set`/`.modify`/`.modifyGet` surface while serializing cross-thread accesses and exposing
+`.atomically` for compound check-then-act transitions. -/
+structure SyncCell (α : Type) where
+  mutex : Std.Mutex α
+  deriving Nonempty
+
+namespace SyncCell
+def new (a : α) : BaseIO (SyncCell α) := return ⟨← Std.Mutex.new a⟩
+def get (c : SyncCell α) : BaseIO α := c.mutex.atomically MonadState.get
+def set (c : SyncCell α) (a : α) : BaseIO Unit := c.mutex.atomically (MonadStateOf.set a)
+def modify (c : SyncCell α) (f : α → α) : BaseIO Unit := c.mutex.atomically (MonadStateOf.modifyGet fun a => ((), f a))
+def modifyGet (c : SyncCell α) (f : α → β × α) : BaseIO β := c.mutex.atomically (MonadStateOf.modifyGet f)
+def atomically [Monad m] [MonadLiftT BaseIO m] [MonadFinally m] (c : SyncCell α) (k : Std.AtomicT α m β) : m β :=
+  c.mutex.atomically k
+end SyncCell
+
+/-- Synchronized state shared between direct sync commands, `startNetworking`/`stopNetworking`, and the 1 s
+status watcher so snapshot de-duplication, token invalidation, and continued-sync heartbeats never race. -/
+structure SyncSnapshotState where
+  /-- The last `(Status, SyncPhase)` snapshot posted to the model, shared between direct sync commands and the
+  1 s status watcher so a transient `syncing = true` posted by `reconnect`/`refresh` is always cleared on the
+  next tick. -/
+  lastKey : String := ""
+  /-- The running status watcher's token: starting or stopping networking bumps it, ending the old one. -/
+  watcherToken : Nat := 0
+  /-- Monotonic sequence bumped on every snapshot write or watcher reset so an in-flight watcher tick cannot
+  overwrite a newer direct snapshot. -/
+  snapshotSeq : Nat := 0
+  /-- Whether an iOS 26 continued background sync is live: the status watcher sends periodic progress heartbeats
+  while waiting on slow peers so iOS does not expire the task for silence. -/
+  continuedSyncActive : Bool := false
+  deriving Inhabited
+
+/-- Outcome of an atomic watcher snapshot check (`claimWatcherSnapshot`). -/
+inductive WatcherSnapshotAction where
+  | stopped
+  | superseded
+  | changed
+  | unchanged (continuedActive : Bool)
+  deriving BEq, Repr
+
 /-- Where the app keeps its files: `<Application Support>/BTCSwift`, as the Swift app did. -/
-initialize rootDir : IO.Ref String ← IO.mkRef ""
+initialize rootDir : SyncCell String ← SyncCell.new ""
 /-- The temporary directory (`paths.tmp`): backup files are staged there for the share sheet. -/
-initialize tmpDir : IO.Ref String ← IO.mkRef ""
-initialize backendRef : IO.Ref Backend ← IO.mkRef Backend.pending
-/-- The running status watcher's token: starting or stopping networking bumps it, ending the old one. -/
-initialize watcherToken : IO.Ref Nat ← IO.mkRef 0
-/-- The last `(Status, SyncPhase)` snapshot posted to the model, shared between direct sync commands and the 1 s
-status watcher so a transient `syncing = true` posted by `reconnect`/`refresh` is always cleared on the next tick. -/
-initialize lastPostedSnapshot : IO.Ref String ← IO.mkRef ""
-/-- Whether an iOS 26 continued background sync is live: the status watcher sends periodic progress heartbeats
-while waiting on slow peers so iOS does not expire the task for silence. -/
-initialize continuedSyncActive : IO.Ref Bool ← IO.mkRef false
+initialize tmpDir : SyncCell String ← SyncCell.new ""
+initialize backendRef : SyncCell Backend ← SyncCell.new Backend.pending
+initialize syncSnapshotState : SyncCell SyncSnapshotState ← SyncCell.new {}
 /-- The background checks running, by task identifier, each with the serial of its launch here and the
 shell's tag for it (`BackgroundSyncRun`): at most one per identifier, since a later launch supersedes the
 run before it. -/
-initialize backgroundRuns : IO.Ref (List (String × Nat × Option Nat × Real.BackgroundSyncRun)) ← IO.mkRef []
+initialize backgroundRuns : SyncCell (List (String × Nat × Option Nat × Real.BackgroundSyncRun)) ← SyncCell.new []
 /-- The next launch's serial: a run's completion removes its own entry and no other. -/
-initialize backgroundSerial : IO.Ref Nat ← IO.mkRef 0
+initialize backgroundSerial : SyncCell Nat ← SyncCell.new 0
 instance : Nonempty LeanNative.Native.BackgroundRun.Deadline := ⟨.never⟩
 /-- How a launched task's budget (`backgroundBudgetMs`) becomes the deadline that expires its run:
 `Deadline.after`. Only records-test's `backgroundTaskCommands` replaces it, with a manual deadline that
 records the budget it was given and that the test fires. -/
-initialize backgroundDeadline : IO.Ref (Nat → BaseIO LeanNative.Native.BackgroundRun.Deadline) ←
-  IO.mkRef fun ms => pure (.after ms)
+initialize backgroundDeadline : SyncCell (Nat → BaseIO LeanNative.Native.BackgroundRun.Deadline) ←
+  SyncCell.new fun ms => pure (.after ms)
 /-- Test mode (`E2E.lean`), resolved at boot in a Debug build only. -/
-initialize e2eRef : IO.Ref (Option E2E.Mode) ← IO.mkRef none
+initialize e2eRef : SyncCell (Option E2E.Mode) ← SyncCell.new none
 /-- `<Application Support>` itself: test mode's journal lives in its run directory there. -/
-initialize supportDir : IO.Ref String ← IO.mkRef ""
+initialize supportDir : SyncCell String ← SyncCell.new ""
 /-- The settings saves asked for so far, and the lock their writes take: each save writes only while it is
 still the last one asked for (`performWallet`'s `saveSettings`). -/
-initialize settingsAsked : IO.Ref Nat ← IO.mkRef 0
+initialize settingsAsked : SyncCell Nat ← SyncCell.new 0
 initialize settingsWrite : Std.Mutex Unit ← Std.Mutex.new ()
 /-- A Debug build, as the shell's `build` capability answers at boot. Test mode, sample data and tracing
 are Debug-only: a Release build ignores their environment variables. -/
-initialize debugBuild : IO.Ref Bool ← IO.mkRef false
+initialize debugBuild : SyncCell Bool ← SyncCell.new false
+
+/-- Record a snapshot posted directly by a sync command (`refresh`, `syncNow`, `retryPeers`, `reconnect`). -/
+def recordDirectSnapshot (key : String) : BaseIO Unit :=
+  syncSnapshotState.modify fun st => { st with lastKey := key, snapshotSeq := st.snapshotSeq + 1 }
+
+/-- Start a new watcher generation and clear the last posted snapshot key atomically. -/
+def beginWatcher : BaseIO Nat :=
+  syncSnapshotState.modifyGet fun st =>
+    let token := st.watcherToken + 1
+    (token, { st with watcherToken := token, lastKey := "", snapshotSeq := st.snapshotSeq + 1 })
+
+/-- Stop the active watcher, clear continued-sync heartbeat state, and reset the last posted snapshot key. -/
+def stopWatcher : BaseIO Unit :=
+  syncSnapshotState.modify fun st =>
+    { st with continuedSyncActive := false, lastKey := "", watcherToken := st.watcherToken + 1,
+              snapshotSeq := st.snapshotSeq + 1 }
+
+/-- Update whether an iOS 26 continued background sync heartbeat is active. -/
+def setContinuedSyncActive (active : Bool) : BaseIO Unit :=
+  syncSnapshotState.modify fun st => { st with continuedSyncActive := active }
+
+/-- Current snapshot sequence if `token` is still the active watcher, else `none`. -/
+def watcherSnapshotEpoch (token : Nat) : BaseIO (Option Nat) :=
+  syncSnapshotState.atomically do
+    let st ← get
+    return if st.watcherToken == token then some st.snapshotSeq else none
+
+/-- Atomically check whether `token` is still current, no direct snapshot superseded `beforeSeq`, and `key`
+changed since the last posted snapshot. Updates `lastKey` in the same critical section when changed. -/
+def claimWatcherSnapshot (token beforeSeq : Nat) (key : String) : BaseIO WatcherSnapshotAction :=
+  syncSnapshotState.atomically do
+    let st ← get
+    if st.watcherToken != token then return .stopped
+    if st.snapshotSeq != beforeSeq then return .superseded
+    if key != st.lastKey then
+      set { st with lastKey := key, snapshotSeq := st.snapshotSeq + 1 }
+      return .changed
+    return .unchanged st.continuedSyncActive
 
 /-- `e2e?.journal(_:fields:)`: nothing outside test mode. -/
 def journal (name : String) (fields : List (String × String) := []) : IO Unit := do
@@ -83,38 +156,54 @@ def settingsPath : IO System.FilePath := return System.FilePath.mk (← rootDir.
 def networkDir (n : Network) : IO String := return ((System.FilePath.mk (← rootDir.get)) / n.name).toString
 
 /-- The place the last `openWallet` or `openSlot` opened: the generation it was asked in, the network, the
-slot. What makes, imports, restores or deletes a wallet acts there and nowhere else. -/
-initialize openPlace : IO.Ref (Option (Nat × Network × String)) ← IO.mkRef none
+slot. What makes, imports, restores or deletes a wallet acts there and nowhere else. Guarded by a mutex so
+concurrent opens, checks, and deletes serialize cleanly without check-then-act races. -/
+initialize openPlace : SyncCell (Option (Nat × Network × String)) ← SyncCell.new none
 
 /-- The directory a command of generation `gen` for `n` acts in: the place open, when it was opened no later
 than the command was given. A command given before another place was opened is of the wallet that was open
 then, and is refused rather than run where it was not meant. -/
-def placeDir (gen : Nat) (n : Network) : IO String := do
-  match ← openPlace.get with
-  | some (opened, network, slot) =>
-    unless network == n && opened ≤ gen do Real.failWith .walletReplaced
-    return Real.slotDir (← networkDir n) slot
-  -- nothing was opened by a command yet (the app always opens first; a test may not): the network's own place
-  | none => networkDir n
+def placeDir (gen : Nat) (n : Network) : IO String :=
+  openPlace.atomically do
+    match ← get with
+    | some (opened, network, slot) =>
+      unless network == n && opened ≤ gen do Real.failWith .walletReplaced
+      return Real.slotDir (← networkDir n) slot
+    -- nothing was opened by a command yet (the app always opens first; a test may not): the network's own place
+    | none => networkDir n
 
 /-- Opens `slot` of `n` for generation `gen` and says which place it is and what is kept (`walletPlace`) before
-the answer. An added place left empty (an addition given up) is taken away once another is open. -/
+the answer. An added place left empty (an addition given up) is taken away once another is open. Serialized
+through `openPlace`'s mutex so concurrent opens cannot interleave or regress `openPlace` to an older generation. -/
 def openPlaceAt (b : Backend) (fx : Effects Host) (gen : Nat) (n : Network) (slot : String) : IO BootResult := do
-  let network ← networkDir n
-  let dir := Real.slotDir network slot
-  IO.FS.createDirAll dir
-  let before ← openPlace.get
-  let r ← b.openWallet n dir
-  openPlace.set (some (gen, n, slot))
-  if let some (_, was, old) := before then
-    if was != n || old != slot then Real.discardEmptySlot (Real.slotDir (← networkDir was) old)
-  fx.post (.walletPlace gen slot (← b.wallets network))
+  let (r, wallets) ← openPlace.atomically do
+    let before ← get
+    if let some (opened, _, _) := before then
+      if gen < opened then Real.failWith .walletReplaced
+    let network ← networkDir n
+    let dir := Real.slotDir network slot
+    IO.FS.createDirAll dir
+    let r ← b.openWallet n dir
+    set (some (gen, n, slot))
+    if let some (_, was, old) := before then
+      if was != n || old != slot then Real.discardEmptySlot (Real.slotDir (← networkDir was) old)
+    let ws ← b.wallets network
+    return (r, ws)
+  fx.post (.walletPlace gen slot wallets)
   return r
 
 /-- The wallets kept for the place open, told again (one was made, imported or restored there). -/
 def tellWallets (b : Backend) (fx : Effects Host) (gen : Nat) (n : Network) : IO Unit := do
-  if let some (_, network, slot) ← openPlace.get then
-    if network == n then fx.post (.walletPlace gen slot (← b.wallets (← networkDir n)))
+  let info ← openPlace.atomically do
+    match ← get with
+    | some (_, network, slot) =>
+      if network == n then
+        let ws ← b.wallets (← networkDir n)
+        return some (slot, ws)
+      else return none
+    | none => return none
+  if let some (slot, ws) := info then
+    fx.post (.walletPlace gen slot ws)
 
 def loadSettings : IO Settings := do
   let p ← settingsPath
@@ -134,10 +223,30 @@ def loadSettingsNoting : IO (Settings × Bool) := do
 def trace (msg : String) : IO Unit := do
   if (← debugBuild.get) && (← IO.getEnv "WINNOW_LEAN_TRACE") == some "1" then IO.eprintln s!"[trace] {msg}"
 
-/-- Run `act` in a task and post its answer, or `failed gen target false message`. -/
+/-- Error reporter for detached background tasks whose failure cannot be posted as a `Host` message.
+Writes the static task label and error (never the command or secrets) to stderr, matching
+`LeanNative.Native.runtime`. Tests can replace it to verify detached task errors are never lost. -/
+initialize taskErrorReporter : SyncCell (String → IO.Error → IO Unit) ← SyncCell.new fun label e => do
+  trace s!"task {label}: {e}"
+  try IO.eprintln s!"WinnowApp: background task {label} failed: {e}" catch _ => pure ()
+
+/-- Report an error from a detached background task (never throws). -/
+def reportTaskError (label : String) (e : IO.Error) : IO Unit := do
+  try (← taskErrorReporter.get) label e catch _ => pure ()
+
+/-- Start a detached task on a dedicated OS thread with a top-level `try`/`catch` so blocking I/O cannot
+starve Lean's shared task pool (`LeanNative.Native.App.perform`) and unhandled errors never vanish silently
+inside a discarded `Task`. -/
+def spawnDetached (label : String) (act : IO Unit) : IO Unit :=
+  discard <| IO.asTask (prio := .dedicated) do
+    try act catch e => reportTaskError label e
+
+/-- Run `act` on a dedicated thread and post its answer, or `failed gen target false message`. -/
 def background (fx : Effects Host) (gen : Nat) (target : FailTarget) (act : IO Host) : IO Unit :=
-  discard <| IO.asTask do
-    try fx.post (← act) catch e => do trace s!"failed {gen} {reprStr target}: {e}"; fx.post (.failed gen target false (toString e))
+  spawnDetached s!"background({reprStr target})" do
+    try fx.post (← act) catch e => do
+      trace s!"failed {gen} {reprStr target}: {e}"
+      fx.post (.failed gen target false (toString e))
 
 /-- How long the shell keeps an authentication for the Keychain reads of the action it was asked for, at
 most (seconds; the shell's own ceiling). The action ends it sooner (`Real.withKeychainContext`). -/
@@ -148,27 +257,31 @@ holds the wallet's secret behind the person's presence, is satisfied by this one
 def authRequest (reason : String) : Json :=
   Json.mkObj [("reason", Json.str reason), ("keep", toJson authenticationKeptFor)]
 
-/-- `authenticateSensitiveAction`: device-owner authentication before `act` (inside a task). A
+/-- `authenticateSensitiveAction`: device-owner authentication before `act` (on a dedicated thread). A
 cancelled prompt is a decision, not a failure: `cancelled := true` clears the busy state quietly for targets
 that treat cancellation as a dismissal. `act` runs under the authentication the shell kept, which ends with it;
 a search for cards that waits for the wallet's secret gets what it needs of it first (`Backend.personPresent`). -/
 def authenticated (fx : Effects Host) (gen : Nat) (target : FailTarget) (reason : String) (act : IO Host) : IO Unit :=
-  discard <| IO.asTask do
-    -- automated Debug runs skip device authentication (production tests exercise it with `e2eRef = none`)
-    if (← e2eRef.get).isSome then
-      try fx.post (← act) catch e => fx.post (.failed gen target false (toString e))
-      return
-    let auth ← IO.wait (← fx.ask "auth" (authRequest reason))
-    if (auth.getObjValAs? Bool "ok").toOption.getD false then
-      Real.withKeychainContext fx.ask (auth.getObjValAs? String "context").toOption do
-        try (← backendRef.get).personPresent catch _ => pure ()
-        try fx.post (← act) catch e => fx.post (.failed gen target false (toString e))
-    else
-      let err := (auth.getObjValAs? String "error").toOption.getD "Device authentication failed."
-      let name := (auth.getObjValAs? String "name").toOption.getD ""
-      let cancelled := name == "userCancel" || name == "appCancel" || name == "systemCancel" ||
-        (err.toLower.splitOn "cancel").length > 1
-      fx.post (.failed gen target cancelled err)
+  spawnDetached s!"authenticated({reprStr target})" do
+    try
+      -- automated Debug runs skip device authentication (production tests exercise it with `e2eRef = none`)
+      if (← e2eRef.get).isSome then
+        fx.post (← act)
+        return
+      let auth ← IO.wait (← fx.ask "auth" (authRequest reason))
+      if (auth.getObjValAs? Bool "ok").toOption.getD false then
+        Real.withKeychainContext fx.ask (auth.getObjValAs? String "context").toOption do
+          try (← backendRef.get).personPresent catch e => reportTaskError "personPresent" e
+          fx.post (← act)
+      else
+        let err := (auth.getObjValAs? String "error").toOption.getD "Device authentication failed."
+        let name := (auth.getObjValAs? String "name").toOption.getD ""
+        let cancelled := name == "userCancel" || name == "appCancel" || name == "systemCancel" ||
+          (err.toLower.splitOn "cancel").length > 1
+        fx.post (.failed gen target cancelled err)
+    catch e =>
+      trace s!"authenticated failed {gen} {reprStr target}: {e}"
+      fx.post (.failed gen target false (toString e))
 
 /-- `authenticateSensitiveAction(reason:)` for the backend's own flows (the iCloud backup's preparation
 and restore): throws when the owner declines or cancels, installs any kept authentication in
@@ -291,7 +404,7 @@ def readBundleVersion : IO (Option String) := do
   catch _ => return none
 
 /-- `boot()`: the build and paths, test mode, the backend, the storage directory and the settings. -/
-def bootApp (fx : Effects Host) : IO Unit := discard <| IO.asTask do
+def bootApp (fx : Effects Host) : IO Unit := spawnDetached "bootApp" do
   if let some text ← readBundleVersion then fx.post (.versionRead text)
   let build := (← IO.wait (← fx.ask "build" Json.null))
   let debug := (build.getObjValAs? Bool "debug").toOption.getD false
@@ -340,7 +453,7 @@ def performWallet (b : Backend) (fx : Effects Host) (c : Cmd) : IO Unit := do
       -- finish out of order: a save that a later one has superseded writes nothing, so the file and the
       -- backend end with the last settings (records-test's `settingsScreen`)
       let n ← settingsAsked.modifyGet fun k => (k + 1, k + 1)
-      discard <| IO.asTask do
+      spawnDetached "saveSettings" do
         settingsWrite.atomically do
           if (← settingsAsked.get) != n then return
           IO.FS.writeFile (← settingsPath) (toJson s).pretty
@@ -381,7 +494,7 @@ def performWallet (b : Backend) (fx : Effects Host) (c : Cmd) : IO Unit := do
       | .error _ => false
     if seeded then authenticated fx g (.wallet .importWallet) "Import this wallet's recovery phrase" act
     else background fx g (.wallet .importWallet) act
-  | .finishOnboarding _ => discard <| IO.asTask b.finishOnboarding
+  | .finishOnboarding _ => spawnDetached "finishOnboarding" b.finishOnboarding
   | .renameWallet g name => background fx g (.wallet .sync) do
       match ← (b.renameWallet name).toBaseIO with
       | .ok () =>
@@ -390,8 +503,10 @@ def performWallet (b : Backend) (fx : Effects Host) (c : Cmd) : IO Unit := do
       | .error e => return .renamed g (some (toString e))
   | .deleteWallet g => background fx g (.wallet .delete) do
       -- the wallet open when this was asked: another opened since is not the one meant
-      if let some (_, network, _) ← openPlace.get then discard <| placeDir g network
-      b.deleteWallet
+      openPlace.atomically do
+        if let some (opened, _, _) ← get then
+          unless opened ≤ g do Real.failWith .walletReplaced
+        b.deleteWallet
       return .deleted g
   | _ => pure ()
 
@@ -399,7 +514,7 @@ def performWallet (b : Backend) (fx : Effects Host) (c : Cmd) : IO Unit := do
 def performSync (b : Backend) (fx : Effects Host) (c : Cmd) : IO Unit := do
   let snapshotMsg (g : Nat) (settled : Bool := false) : IO Host := do
     let (s, p) ← b.snapshot
-    lastPostedSnapshot.set (reprStr (s, p))
+    recordDirectSnapshot (reprStr (s, p))
     return .snapshot g s p settled
   match c with
   | .refresh g => do
@@ -407,7 +522,7 @@ def performSync (b : Backend) (fx : Effects Host) (c : Cmd) : IO Unit := do
       background fx g (.wallet .sync) do return .records g (← b.records)
       background fx g (.multisig .overview) do return .multisig g (← b.multisigOverview)
       -- `refresh()` ends by scheduling the iCloud backup's update (and a preparation when due)
-      discard <| IO.asTask (try b.cloudTick catch _ => pure ())
+      spawnDetached "cloudTick" b.cloudTick
   | .records g => background fx g (.wallet .sync) do return .records g (← b.records)
   | .syncNow g => background fx g (.wallet .sync) do
       b.syncNow
@@ -423,51 +538,53 @@ def performSync (b : Backend) (fx : Effects Host) (c : Cmd) : IO Unit := do
       b.reconnect s
       snapshotMsg g (settled := true)
   | .startNetworking g s => do
-      discard <| IO.asTask (b.startNetworking s)
+      spawnDetached "startNetworking" (b.startNetworking s)
       -- AppModel's 1 s `phaseTask`: what the sync loop changed reaches the model as a snapshot.
       -- It runs while the scene is active, so it gets its own thread: on Lean's shared pool a task
       -- queued right behind it can wait forever (LeanNative's `Native.App.perform` says why)
-      lastPostedSnapshot.set ""
-      let token ← watcherToken.modifyGet fun t => (t + 1, t + 1)
-      discard <| IO.asTask (prio := .dedicated) do
+      let token ← beginWatcher
+      spawnDetached "statusWatcher" do
         let mut lastMultisig : Option MultisigOverview := none
         let mut idleTicks : Nat := 0
-        while (← watcherToken.get) == token do
+        while true do
+          let some beforeSeq ← watcherSnapshotEpoch token | break
           try
             let (st, p) ← b.snapshot
             let key := reprStr (st, p)
-            if key != (← lastPostedSnapshot.get) then
-              lastPostedSnapshot.set key
+            match ← claimWatcherSnapshot token beforeSeq key with
+            | .stopped => break
+            | .superseded => idleTicks := 0
+            | .changed =>
               idleTicks := 0
-              try b.cloudTick catch _ => pure ()
+              try b.cloudTick catch e => reportTaskError "watcher.cloudTick" e
               trace s!"watcher {g} posts balance {st.balance} peers {st.peerCount} tip {st.tipHeight} scan {st.nextScanHeight} error {st.lastSyncError}"
               fx.post (.snapshot g st p)
-            else if ← continuedSyncActive.get then
-              idleTicks := idleTicks + 1
-              if idleTicks ≥ 5 then
-                idleTicks := 0
-                fx.post (.snapshot g st p)
+            | .unchanged continuedActive =>
+              if continuedActive then
+                idleTicks := idleTicks + 1
+                if idleTicks ≥ 5 then
+                  idleTicks := 0
+                  fx.post (.snapshot g st p)
             -- `refresh()` also mirrors `multisigAccounts`: what the sync credited reaches the screens
             let o ← b.multisigOverview
+            if (← watcherSnapshotEpoch token).isNone then break
             if lastMultisig != some o then
               lastMultisig := some o
               fx.post (.multisig g o)
           catch e => trace s!"watcher {g}: {e}"
           IO.sleep 1000
   | .stopNetworking => do
-      continuedSyncActive.set false
-      lastPostedSnapshot.set ""
-      watcherToken.modify (· + 1)
-      discard <| IO.asTask b.stopNetworking
+      stopWatcher
+      spawnDetached "stopNetworking" b.stopNetworking
   | _ => pure ()
 
 /-- Receiving, sending, a payment's details and a fee bump. -/
 def performPayments (b : Backend) (fx : Effects Host) (c : Cmd) : IO Unit := do
   match c with
   | .receiveAddress g fresh => background fx g (.payment .receive) do return .receiveAddress g (← b.receiveAddress fresh)
-  | .watchAddress g address => discard <| IO.asTask do
-      try b.watchAddress address (fun txid amount => fx.post (.unconfirmed g address txid amount)) catch _ => pure ()
-  | .stopWatchingAddress => discard <| IO.asTask b.stopWatchingAddress
+  | .watchAddress g address => spawnDetached "watchAddress" do
+      b.watchAddress address (fun txid amount => fx.post (.unconfirmed g address txid amount))
+  | .stopWatchingAddress => spawnDetached "stopWatchingAddress" b.stopWatchingAddress
   | .setReceiveLabel g address label => background fx g (.payment .label) (recordsAfter g .labelSaved (b.setReceiveLabel address label))
   | .resolveRate g inputs _ => background fx g (.payment .rate) do
       return .resolvedRate g inputs (← b.resolveFeeRate inputs.priority (parseRateMilli inputs.override))
@@ -477,8 +594,8 @@ def performPayments (b : Backend) (fx : Effects Host) (c : Cmd) : IO Unit := do
         let r ← b.sendPayment inputs p
         return .sent g r.txid r.derivedAddresses
   | .rawTransaction g txid => background fx g (.wallet .sync) do return .rawTransaction g txid (← b.rawTransactionHex txid)
-  | .watchRelay g txid => discard <| IO.asTask do
-      try b.watchRelay txid (fun e => fx.post (.relay g txid e)) catch _ => pure ()
+  | .watchRelay g txid => spawnDetached "watchRelay" do
+      b.watchRelay txid (fun e => fx.post (.relay g txid e))
   | .loadPaymentDetails g txid => background fx g (.payment .payment) do
       b.loadPaymentDetails txid
       return .paymentLoaded g txid
@@ -516,11 +633,11 @@ def performSettings (b : Backend) (fx : Effects Host) (c : Cmd) : IO Unit := do
       -- a file that carries the recovery phrase is the phrase: it is asked for as showing the phrase is
       if withPhrase then authenticated fx g (.settings .exportBundle) "Export your recovery phrase" act
       else background fx g (.settings .exportBundle) act
-  | .removeExport file => discard <| IO.asTask do
+  | .removeExport file => spawnDetached "removeExport" do
       -- only a staging directory, never anything else a stale path could name
       let some dir := (System.FilePath.mk file).parent | return
       if (dir.fileName.getD "").startsWith Winnow.ExportStagingFile.prefix_ then
-        try IO.FS.removeDirAll dir catch _ => pure ()
+        if ← dir.pathExists then IO.FS.removeDirAll dir
   | .revealPhrase g e =>
       authenticated fx g (.settings .reveal) "Show your recovery phrase" do
         let words ← b.revealMnemonic
@@ -535,7 +652,7 @@ def performSettings (b : Backend) (fx : Effects Host) (c : Cmd) : IO Unit := do
       return .personCard g personName card address records
     -- making a card reads the wallet's private key, so the device's owner is asked, as before every read of
     -- it; a card already made is read back without a key
-    discard <| IO.asTask do
+    spawnDetached "personCard" do
       if ← (try b.hasPersonCard personID personName catch _ => pure false) then background fx g (.people .personCard) act
       else authenticated fx g (.people .personCard) s!"Make {personName}’s address and card" act
   | _ => pure ()
@@ -543,7 +660,7 @@ def performSettings (b : Backend) (fx : Effects Host) (c : Cmd) : IO Unit := do
 /-- People and sender labels. -/
 def performPeople (b : Backend) (fx : Effects Host) (c : Cmd) : IO Unit := do
   match c with
-  | .parsePaste g text => discard <| IO.asTask do
+  | .parsePaste g text => spawnDetached "parsePaste" do
       try fx.post (.pasteParsed g text (.ok (← b.parsePaste text)))
       catch e => fx.post (.pasteParsed g text (.error (toString e)))
   | .addPerson g name paste prov source labelTxid => background fx g (.people .person) do
@@ -564,7 +681,7 @@ def performPeople (b : Backend) (fx : Effects Host) (c : Cmd) : IO Unit := do
 def performMultisig (b : Backend) (fx : Effects Host) (c : Cmd) : IO Unit := do
   match c with
   | .multisigOverview g => background fx g (.multisig .overview) do return .multisig g (← b.multisigOverview)
-  | .checkMultisigDescriptor g text => discard <| IO.asTask do
+  | .checkMultisigDescriptor g text => spawnDetached "checkMultisigDescriptor" do
       try fx.post (.multisigChecked g text (.ok (← b.checkMultisigDescriptor text)))
       catch e => fx.post (.multisigChecked g text (.error (toString e)))
   | .addMultisigAccount g name d => background fx g (.multisig .add) do
@@ -582,7 +699,7 @@ def performMultisig (b : Backend) (fx : Effects Host) (c : Cmd) : IO Unit := do
   | .createMultisigAccount g name k members rec => background fx g (.multisig .build) do
       let (id, d, registration) ← b.createMultisigAccount name k members rec
       return .multisigCreated g id d registration
-  | .registerLedger g id => discard <| IO.asTask do
+  | .registerLedger g id => spawnDetached "registerLedger" do
       try
         b.registerLedger id
         fx.post (.ledgerRegistered g id (.ok ()))
@@ -596,7 +713,7 @@ def performMultisig (b : Backend) (fx : Effects Host) (c : Cmd) : IO Unit := do
   | .removeSigner g id => background fx g (.multisig .signer) do
       b.removeSigner id
       return .signerRemoved g id
-  | .verifyLedgerAddress g id index => discard <| IO.asTask do
+  | .verifyLedgerAddress g id index => spawnDetached "verifyLedgerAddress" do
       try fx.post (.ledgerAddressShown g id index (.ok (← b.verifyLedgerAddress id index)))
       catch e => fx.post (.ledgerAddressShown g id index (.error (toString e)))
   | .signAndDraft g inputs p =>
@@ -628,11 +745,11 @@ def performMultisig (b : Backend) (fx : Effects Host) (c : Cmd) : IO Unit := do
   | .abandonSpend g id txid => background fx g (.multisig .spend) do
       b.abandonSpend id txid
       return .spendHandled g id txid
-  | .scanLedgers g => discard <| IO.asTask do
+  | .scanLedgers g => spawnDetached "scanLedgers" do
       -- Bluetooth off, not allowed or absent sees nothing: the card simply does not come
       let seen ← try b.scanLedgers catch _ => pure []
       fx.post (.ledgersNearby g seen)
-  | .askBluetooth => discard <| IO.asTask do try b.askBluetooth catch _ => pure ()
+  | .askBluetooth => spawnDetached "askBluetooth" b.askBluetooth
   | _ => pure ()
 
 /-- `bgtask.complete`: task `id` is over, naming its launch's `tag` when the shell gave one, so that the shell
@@ -646,17 +763,17 @@ def answerBackgroundTask (fx : Effects Host) (id : String) (success : Bool) (tag
 def performShell (b : Backend) (fx : Effects Host) (c : Cmd) : IO Unit := do
   match c with
   | .copy text policy => fx.cap "clipboard.set" (clipPolicyArgs text policy) fun _ => .copiedExpired ""
-  | .timer ms h => discard <| IO.asTask do
+  | .timer ms h => spawnDetached "timer" do
       IO.sleep ms.toUInt32
       fx.post h
   | .openURL url => fx.cap "open" (Json.mkObj [("url", Json.str url)]) fun _ => .copiedExpired ""
-  | .setAppearance a => discard <| IO.asTask (discard <| fx.ask "appearance" (Json.mkObj [("style", Json.str a.style)]))
+  | .setAppearance a => spawnDetached "setAppearance" (discard <| fx.ask "appearance" (Json.mkObj [("style", Json.str a.style)]))
   | .journal name fields => journal name fields
   | .unlockRecords g => authenticated fx g (.wallet .unlock) "Unlock Winnow's records" do
       let (s, p) ← b.snapshot
       return .snapshot g s p
-  | .discoverCloud => discard <| IO.asTask (try b.discoverCloudBackups catch _ => pure ())
-  | .setAutomaticCloud enabled => discard <| IO.asTask (try b.setAutomaticCloudBackup enabled catch _ => pure ())
+  | .discoverCloud => spawnDetached "discoverCloud" b.discoverCloudBackups
+  | .setAutomaticCloud enabled => spawnDetached "setAutomaticCloud" (b.setAutomaticCloudBackup enabled)
   | .restoreCloud g n id => background fx g (.wallet .cloudRestore) do
       let dir ← placeDir g n
       if ← Real.holdsWallet dir then Real.failWith .walletAlreadyHere
@@ -665,9 +782,9 @@ def performShell (b : Backend) (fx : Effects Host) (c : Cmd) : IO Unit := do
       | .restored walletID verified context =>
         tellWallets b fx g n
         return .cloudRestored g walletID verified context
-  | .suspendCloud => discard <| IO.asTask b.suspendCloud
-  | .cloudScene active => discard <| IO.asTask (try b.cloudScene active catch _ => pure ())
-  | .scheduleBackgroundTasks => discard <| IO.asTask do
+  | .suspendCloud => spawnDetached "suspendCloud" b.suspendCloud
+  | .cloudScene active => spawnDetached "cloudScene" (b.cloudScene active)
+  | .scheduleBackgroundTasks => spawnDetached "scheduleBackgroundTasks" do
       -- replacing our own requests keeps one of each pending; a refused request (Background App Refresh
       -- off, or the simulator) changes nothing: Settings shows when the chain was last checked
       discard <| fx.ask "bgtask.schedule" (Json.mkObj [("id", Json.str Real.backgroundRefreshID), ("kind", Json.str "refresh"),
@@ -694,7 +811,7 @@ def performShell (b : Backend) (fx : Effects Host) (c : Cmd) : IO Unit := do
         -- one has drained: a run of the same identifier is expired first, as LeanNative's
         -- `BackgroundTasks.launch` does, and one of the other kind is left to finish
         for (_, _, _, r) in superseded do r.expire
-        discard <| IO.asTask (prio := .dedicated) do
+        spawnDetached "runBackgroundTask.drain" do
           for (_, _, _, r) in superseded ++ ahead do r.wait
           run.start
   | .expireBackgroundTask id tag => do
@@ -707,9 +824,9 @@ def performShell (b : Backend) (fx : Effects Host) (c : Cmd) : IO Unit := do
       | none => pure ()
   | .completeBackgroundTask id success tag => do
       -- expired before boot ran it, or a continued sync that finished/expired
-      if id.startsWith Real.backgroundContinuedPrefix then continuedSyncActive.set false
+      if id.startsWith Real.backgroundContinuedPrefix then setContinuedSyncActive false
       answerBackgroundTask fx id success tag
-  | .continueBackgroundSync id title subtitle => discard <| IO.asTask do
+  | .continueBackgroundSync id title subtitle => spawnDetached "continueBackgroundSync" do
       let args := Json.mkObj [("id", Json.str id), ("title", Json.str title), ("subtitle", Json.str subtitle)]
       let r ← IO.wait (← fx.ask "bgtask.continue" args)
       let ok := (r.getObjValAs? Bool "ok").toOption.getD false
@@ -717,10 +834,10 @@ def performShell (b : Backend) (fx : Effects Host) (c : Cmd) : IO Unit := do
       let detail := (r.getObjValAs? String "detail").toOption.getD ""
       journal "bgtask.continue" [("id", id), ("ok", toString ok), ("error", if ok then "" else err)]
       unless ok do
-        continuedSyncActive.set false
+        setContinuedSyncActive false
         fx.post (.continuedSyncRefused id err detail)
-  | .progressBackgroundSync id tag completed total title subtitle => discard <| IO.asTask do
-      continuedSyncActive.set true
+  | .progressBackgroundSync id tag completed total title subtitle => spawnDetached "progressBackgroundSync" do
+      setContinuedSyncActive true
       let args := Json.mkObj (
         [("id", Json.str id), ("completed", toJson completed), ("total", toJson total),
          ("title", Json.str title), ("subtitle", Json.str subtitle)] ++
@@ -729,7 +846,7 @@ def performShell (b : Backend) (fx : Effects Host) (c : Cmd) : IO Unit := do
   | .backgroundRefreshStatus =>
     fx.cap "bgtask.refreshStatus" Json.null fun r =>
       .backgroundRefresh ((r.getObjValAs? String "status").toOption.getD "available" == "available")
-  | .paste target => discard <| IO.asTask do
+  | .paste target => spawnDetached "paste" do
       -- `pasteboardText()`: the runner's control file under test mode, the pasteboard otherwise
       let fromControl ← match ← e2eRef.get with
         | some m => pure ((← m.control).bind (·.clipboard))
@@ -743,36 +860,39 @@ def performShell (b : Backend) (fx : Effects Host) (c : Cmd) : IO Unit := do
 
 def perform (c : Cmd) (fx : Effects Host) : IO Unit := do
   traceCmd c
-  let b ← backendRef.get
   match c with
   | .boot => bootApp fx
-  | .saveSettings .. | .openWallet .. | .openSlot .. | .createWallet .. | .importWallet .. | .finishOnboarding ..
-  | .deleteWallet .. | .renameWallet .. =>
-    performWallet b fx c
-  | .refresh .. | .records .. | .syncNow .. | .retryPeers .. | .reconnect .. | .startNetworking .. | .stopNetworking =>
-    performSync b fx c
-  | .receiveAddress .. | .watchAddress .. | .stopWatchingAddress | .setReceiveLabel .. | .resolveRate ..
-  | .previewSend .. | .sendPayment .. | .rawTransaction .. | .watchRelay .. | .loadPaymentDetails ..
-  | .pendingFeeRate .. | .previewFeeBump .. | .bumpFee .. =>
-    performPayments b fx c
-  | .catalogStatus .. | .connectedPeers .. | .resetPeers .. | .exportBundle .. | .removeExport ..
-  | .revealPhrase .. | .personCard .. =>
-    performSettings b fx c
-  | .parsePaste .. | .addPerson .. | .editPerson .. | .updateRecipient .. | .labelSender ..
-  | .removeSenderLabel .. | .lookupSender .. =>
-    performPeople b fx c
-  | .multisigOverview .. | .checkMultisigDescriptor .. | .addMultisigAccount .. | .removeMultisigAccount ..
-  | .setAsideMultisig ..
-  | .newMultisigAddress .. | .createMultisigAccount .. | .registerLedger .. | .pairLedger .. | .addSignerKeys ..
-  | .renameSigner .. | .removeSigner .. | .verifyLedgerAddress .. | .signAndDraft .. | .signDraft .. | .handOverDraft ..
-  | .signDraftWithLedger .. | .adoptDraft .. | .broadcastDraft .. | .discardDraft .. | .rebroadcastSpend ..
-  | .abandonSpend .. | .scanLedgers .. | .askBluetooth =>
-    performMultisig b fx c
-  | .copy .. | .timer .. | .openURL .. | .setAppearance .. | .journal .. | .unlockRecords .. | .discoverCloud | .setAutomaticCloud .. | .restoreCloud ..
-  | .suspendCloud | .cloudScene .. | .scheduleBackgroundTasks | .runBackgroundTask .. | .expireBackgroundTask ..
-  | .completeBackgroundTask .. | .continueBackgroundSync .. | .progressBackgroundSync ..
-  | .backgroundRefreshStatus | .paste .. =>
-    performShell b fx c
+  | _ =>
+    let b ← backendRef.get
+    match c with
+    | .boot => pure ()
+    | .saveSettings .. | .openWallet .. | .openSlot .. | .createWallet .. | .importWallet .. | .finishOnboarding ..
+    | .deleteWallet .. | .renameWallet .. =>
+      performWallet b fx c
+    | .refresh .. | .records .. | .syncNow .. | .retryPeers .. | .reconnect .. | .startNetworking .. | .stopNetworking =>
+      performSync b fx c
+    | .receiveAddress .. | .watchAddress .. | .stopWatchingAddress | .setReceiveLabel .. | .resolveRate ..
+    | .previewSend .. | .sendPayment .. | .rawTransaction .. | .watchRelay .. | .loadPaymentDetails ..
+    | .pendingFeeRate .. | .previewFeeBump .. | .bumpFee .. =>
+      performPayments b fx c
+    | .catalogStatus .. | .connectedPeers .. | .resetPeers .. | .exportBundle .. | .removeExport ..
+    | .revealPhrase .. | .personCard .. =>
+      performSettings b fx c
+    | .parsePaste .. | .addPerson .. | .editPerson .. | .updateRecipient .. | .labelSender ..
+    | .removeSenderLabel .. | .lookupSender .. =>
+      performPeople b fx c
+    | .multisigOverview .. | .checkMultisigDescriptor .. | .addMultisigAccount .. | .removeMultisigAccount ..
+    | .setAsideMultisig ..
+    | .newMultisigAddress .. | .createMultisigAccount .. | .registerLedger .. | .pairLedger .. | .addSignerKeys ..
+    | .renameSigner .. | .removeSigner .. | .verifyLedgerAddress .. | .signAndDraft .. | .signDraft .. | .handOverDraft ..
+    | .signDraftWithLedger .. | .adoptDraft .. | .broadcastDraft .. | .discardDraft .. | .rebroadcastSpend ..
+    | .abandonSpend .. | .scanLedgers .. | .askBluetooth =>
+      performMultisig b fx c
+    | .copy .. | .timer .. | .openURL .. | .setAppearance .. | .journal .. | .unlockRecords .. | .discoverCloud | .setAutomaticCloud .. | .restoreCloud ..
+    | .suspendCloud | .cloudScene .. | .scheduleBackgroundTasks | .runBackgroundTask .. | .expireBackgroundTask ..
+    | .completeBackgroundTask .. | .continueBackgroundSync .. | .progressBackgroundSync ..
+    | .backgroundRefreshStatus | .paste .. =>
+      performShell b fx c
 
 def app : Native.App Model Msg Cmd Host :=
   { init := {}, update, view, cmds, host := Msg.host, perform := fun c fx => do

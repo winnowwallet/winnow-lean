@@ -73,7 +73,7 @@ def endpoints (hosts : Array String) (port : UInt16) (allowPrivate : Bool) : Arr
 
 /-- A and AAAA over dns-json, in parallel; a failed fetch or body contributes nothing. -/
 def dohHosts (name : String) (fetchJSON : String → String → NetM ByteArray) : IO (Array String) := do
-  let tasks ← #["A", "AAAA"].mapM fun t => IO.asTask (do
+  let tasks ← #["A", "AAAA"].mapM fun t => IO.asTask (prio := .dedicated) (do
     match ← (fetchJSON name t).attempt with
     | .ok data => return (DNSJSON.hosts data).toOption.getD #[]
     | .error _ => return #[])
@@ -110,7 +110,7 @@ def resolveSeeds (r : SeedResolver) (seeds : Array String) (port : UInt16) (allo
     IO (Array PeerEndpoint) := do
   if seeds.isEmpty then return #[]
   let order ← shuffle seeds
-  let tasks ← order.mapM fun s => IO.asTask (r.resolve s port allowPrivate)
+  let tasks ← order.mapM fun s => IO.asTask (prio := .dedicated) (r.resolve s port allowPrivate)
   let mut collected := #[]
   for t in tasks do
     match ← IO.wait t with

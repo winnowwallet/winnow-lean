@@ -3586,9 +3586,198 @@ def pureHelperEdgeCases : IO Unit := do
      wsScalars.all (fun n => WinnowApp.E2E.isWhitespaceCluster (String.singleton (Char.ofNat n))) &&
      nonWsScalars.all (fun n => !WinnowApp.E2E.isWhitespaceCluster (String.singleton (Char.ofNat n))))
 
+/-- #188: concurrency and task hygiene in `WinnowApp.Main`:
+1. Detached background tasks (`spawnDetached`, `.finishOnboarding`, `.startNetworking`, `.stopNetworking`,
+   `.stopWatchingAddress`, `.suspendCloud`, `.saveSettings`) catch and report errors instead of dropping them.
+2. `background` and `authenticated` run on dedicated OS threads so blocking tasks never starve the shared
+   task pool.
+3. `openPlace` serializes concurrent `openPlaceAt` calls and refuses stale generations (`gen < opened`).
+4. `syncSnapshotState` (`lastPostedSnapshot`) atomically deduplicates, rejects superseded watcher ticks, and
+   honors `stopWatcher`.
+5. `backendRef` (`SyncCell Backend`) serializes cross-thread updates and reads cleanly. -/
+def concurrencyHygiene (root : System.FilePath) : IO Unit := do
+  -- 1. Detached task error capture
+  let prevReporter ← taskErrorReporter.get
+  let captured ← Std.Mutex.new (#[] : Array (String × String))
+  let noopFx : LeanNative.Native.Effects Host := {
+    post := fun _ => pure ()
+    cap := fun _ _ _ => pure ()
+    ask := fun _ _ => pure (Task.pure (Lean.Json.mkObj [("ok", Lean.Json.bool true)]))
+  }
+  try
+    taskErrorReporter.set fun label e =>
+      captured.atomically (modify (·.push (label, toString e)))
+    let failBackend : Backend := {
+      Backend.pending with
+      finishOnboarding := throw (IO.userError "boom-onboarding")
+      startNetworking := fun _ => throw (IO.userError "boom-start")
+      stopNetworking := throw (IO.userError "boom-stop")
+      stopWatchingAddress := throw (IO.userError "boom-stop-watch")
+      suspendCloud := throw (IO.userError "boom-suspend")
+      updateSettings := fun _ => throw (IO.userError "boom-settings")
+    }
+    backendRef.set failBackend
+    rootDir.set (root / "hygiene-errors").toString
+    IO.FS.createDirAll (root / "hygiene-errors")
+    WinnowApp.perform (.finishOnboarding 1) noopFx
+    WinnowApp.perform (.startNetworking 1 {}) noopFx
+    WinnowApp.perform .stopNetworking noopFx
+    WinnowApp.perform .stopWatchingAddress noopFx
+    WinnowApp.perform .suspendCloud noopFx
+    WinnowApp.perform (.saveSettings {}) noopFx
+    spawnDetached "custom-check" (throw (IO.userError "boom-custom"))
+    let expectedLabels := #["finishOnboarding", "startNetworking", "stopNetworking",
+      "stopWatchingAddress", "suspendCloud", "saveSettings", "custom-check"]
+    let gotAll ← waitUntil 3_000 (every := 5) do
+      let items ← captured.atomically get
+      return expectedLabels.all fun lbl => items.any (·.1 == lbl)
+    let items ← captured.atomically get
+    check "hygiene: detached tasks report errors instead of dropping them" gotAll (reprStr items)
+    backendRef.set Backend.pending
+  finally
+    taskErrorReporter.set prevReporter
+    stopWatcher
+
+  -- 2. Dedicated threads: blocking `background` / `authenticated` tasks must not starve the shared task pool
+  do
+    let prevE2E ← e2eRef.get
+    try
+      -- Use auth-enabled path for half the tasks (blocking on `fx.ask "auth"`) and `background` for the rest
+      e2eRef.set none
+      let gate ← IO.Promise.new
+      let authGate ← IO.Promise.new
+      let started ← Std.Mutex.new (0 : Nat)
+      let doneCount ← Std.Mutex.new (0 : Nat)
+      let fx : LeanNative.Native.Effects Host := {
+        post := fun _ => doneCount.atomically (modify (· + 1))
+        cap := fun _ _ _ => pure ()
+        ask := fun _ _ => pure (authGate.result?.map fun _ => Lean.Json.mkObj [("ok", Lean.Json.bool true)])
+      }
+      let nBlocked := 24
+      for i in [0:nBlocked] do
+        if i % 2 == 0 then
+          background fx i (.wallet .sync) do
+            started.atomically (modify (· + 1))
+            discard <| IO.wait gate.result?
+            return .records i {}
+        else
+          authenticated fx i (.wallet .sync) "hygiene-test" do
+            started.atomically (modify (· + 1))
+            return .records i {}
+      -- Half enter `started` immediately; the other half block inside `IO.wait (← fx.ask "auth" ...)`
+      let halfStarted ← waitUntil 3_000 (every := 5) do
+        return (← started.atomically get) ≥ nBlocked / 2
+      check "hygiene: blocking background tasks launched on dedicated threads" halfStarted
+      -- While all 24 tasks are blocked, both a shared-pool task and another `background` task must finish promptly
+      let poolProbe ← IO.asTask (pure (42 : Nat))
+      let probeDone ← IO.Promise.new
+      let probeFx : LeanNative.Native.Effects Host := {
+        post := fun _ => probeDone.resolve ()
+        cap := fun _ _ _ => pure ()
+        ask := fun _ _ => pure (Task.pure Lean.Json.null)
+      }
+      background probeFx 99 (.wallet .sync) (pure (.records 99 {}))
+      let poolOk ← waitUntil 2_000 (every := 5) (IO.hasFinished poolProbe)
+      let bgOk ← waitUntil 2_000 (every := 5) (IO.hasFinished probeDone.result?)
+      check "hygiene: shared task pool is not starved while 24 background/authenticated tasks block" (poolOk && bgOk)
+      gate.resolve ()
+      authGate.resolve ()
+      let allFinished ← waitUntil 3_000 (every := 5) do
+        return (← doneCount.atomically get) == nBlocked
+      check "hygiene: all blocked background/authenticated tasks complete once unblocked" allFinished
+    finally
+      e2eRef.set prevE2E
+
+  -- 3. `openPlace` mutex serialization and monotonic generation guard
+  do
+    let prevPlace ← openPlace.get
+    try
+      openPlace.set none
+      rootDir.set (root / "hygiene-openplace").toString
+      IO.FS.createDirAll (root / "hygiene-openplace")
+      let enteredFirst ← IO.Promise.new
+      let releaseFirst ← IO.Promise.new
+      let activeOpens ← Std.Mutex.new (0 : Nat)
+      let overlapDetected ← Std.Mutex.new false
+      let serialBackend : Backend := {
+        Backend.pending with
+        openWallet := fun _ dir => do
+          let concurrent : Bool ← activeOpens.atomically (modifyGet fun n => (decide (n > 0), n + 1))
+          if concurrent then overlapDetected.atomically (set true)
+          if dir.endsWith "/slotA" then
+            enteredFirst.resolve ()
+            discard <| IO.wait releaseFirst.result?
+          activeOpens.atomically (modify (· - 1))
+          return .missing
+        wallets := fun _ => pure []
+      }
+      let t1 ← IO.asTask (prio := .dedicated) (openPlaceAt serialBackend noopFx 2 .signet "slotA")
+      discard <| IO.wait enteredFirst.result?
+      -- Concurrent newer open (gen 5) waits for t1 to leave the mutex; stale open (gen 1) is rejected after
+      let t2 ← IO.asTask (prio := .dedicated) (openPlaceAt serialBackend noopFx 5 .signet "slotB")
+      IO.sleep 20
+      check "hygiene: openPlace mutex serializes concurrent openPlaceAt" (!(← IO.hasFinished t2))
+      releaseFirst.resolve ()
+      let r1 ← IO.wait t1
+      let r2 ← IO.wait t2
+      let stale ← (openPlaceAt serialBackend noopFx 3 .signet "slotC").toBaseIO
+      let curPlace ← openPlace.get
+      let overlapped ← overlapDetected.atomically get
+      check "hygiene: concurrent openPlaceAt never overlap" (!overlapped && r1.isOk && r2.isOk)
+      check "hygiene: stale openPlaceAt generation is refused without regressing openPlace"
+        (!stale.isOk && curPlace == some (5, .signet, "slotB")) (reprStr curPlace)
+    finally
+      openPlace.set prevPlace
+
+  -- 4. `syncSnapshotState` atomic deduplication, superseding, and stop invalidation
+  do
+    let tok ← beginWatcher
+    let some seq0 ← watcherSnapshotEpoch tok | check "hygiene: beginWatcher establishes active token" false
+    let a1 ← claimWatcherSnapshot tok seq0 "snap-1"
+    let some seq1 ← watcherSnapshotEpoch tok | check "hygiene: watcher epoch advances after claim" false
+    let a2 ← claimWatcherSnapshot tok seq1 "snap-1"
+    check "hygiene: watcher claims changed snapshot once, then sees unchanged"
+      (a1 == .changed && a2 == .unchanged false && seq1 > seq0)
+    -- Direct sync posts a newer snapshot while watcher holds `seq1`
+    recordDirectSnapshot "snap-2"
+    let aSup ← claimWatcherSnapshot tok seq1 "snap-stale"
+    let some seq2 ← watcherSnapshotEpoch tok | check "hygiene: watcher stays active after direct snapshot" false
+    let aSameAfterDirect ← claimWatcherSnapshot tok seq2 "snap-2"
+    check "hygiene: superseded watcher tick does not overwrite lastPostedSnapshot"
+      (aSup == .superseded && aSameAfterDirect == .unchanged false)
+    setContinuedSyncActive true
+    let aCont ← claimWatcherSnapshot tok seq2 "snap-2"
+    check "hygiene: continuedSyncActive surfaces on unchanged watcher tick" (aCont == .unchanged true)
+    stopWatcher
+    let aStop ← claimWatcherSnapshot tok seq2 "snap-3"
+    check "hygiene: stopWatcher invalidates in-flight watcher tick"
+      (aStop == .stopped && (← watcherSnapshotEpoch tok).isNone)
+
+  -- 5. `backendRef` mutex serialization across concurrent reads and writes
+  do
+    let prev ← backendRef.get
+    try
+      let b1 : Backend := { Backend.pending with revealMnemonic := pure ["alpha"] }
+      let b2 : Backend := { Backend.pending with revealMnemonic := pure ["beta"] }
+      backendRef.set b1
+      let writers ← (List.range 8).mapM fun i => IO.asTask (prio := .dedicated) do
+        for _ in [0:50] do
+          backendRef.set (if i % 2 == 0 then b1 else b2)
+      let readers ← (List.range 8).mapM fun _ => IO.asTask (prio := .dedicated) do
+        for _ in [0:50] do
+          let words ← (← backendRef.get).revealMnemonic
+          unless words == ["alpha"] || words == ["beta"] do
+            throw (IO.userError s!"unexpected backend words: {words}")
+      for t in writers do discard <| IO.ofExcept (← IO.wait t)
+      for t in readers do discard <| IO.ofExcept (← IO.wait t)
+      check "hygiene: backendRef concurrent reads/writes remain consistent" true
+    finally
+      backendRef.set prev
+
 def main : IO UInt32 := runMain "records-test" do
   let root ← IO.FS.createTempDir
   IO.println s!"records-test in {root}"
+  concurrencyHygiene root
   syncErrorBookkeeping
   parseDoubleCases
   appErrorsAndVault
