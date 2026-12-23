@@ -27,8 +27,9 @@ different for every digest, as ECDSA needs (two signatures with one `k` give the
 rest on the randomness being good. The tags are not BIP 340's, so a key used for both kinds of signature
 never has one `k` in both. RFC 6979 is the usual way to do the same; it is not used so that a signer that
 hashes a fixed number of times can make this same signature, byte for byte. The division by `k` is the power
-N − 2 (`inverse_eq`), which is `1/k` because N is prime. That N is prime is not proved, and nothing proved
-needs it: whoever signs puts the signature to a verifier that checks its own division. -/
+N − 2 (`inverse_eq`), which is `1/k` because N is prime. Primality of both `P` and `N` (along with
+`fermat_N` and `power_inverse_N`) is proved unconditionally in `Secp/Proofs/Primes.lean`; whoever signs still
+puts the signature to a verifier that checks its own division. -/
 
 namespace Secp
 open Spec (N)

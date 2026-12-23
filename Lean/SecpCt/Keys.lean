@@ -101,6 +101,11 @@ def pointAdd (p : Affine) (t : Sc) : Option Affine :=
 product is a point is looked at afterwards (it is, for every `k` from 1 to N − 1). -/
 def pointMul (k : Sc) (p : Affine) : Option Affine := (Point.mul k p.point).toAffine?
 
+/-- `k·P`, for a `k` held in secret words (`SecpCt/SecretLadder.lean`); nothing for infinity. -/
+def pointMulSecret (k : @& SecretSc) (p : Affine) : Option Affine :=
+  let coordinates := SecretSc.mulAffine k p.point
+  if coordinates.2.2 == 1 then none else some ⟨coordinates.1, coordinates.2.1⟩
+
 /-- The sum of points; nothing when it is the point at infinity, or for no points at all. -/
 def combine (points : List Affine) : Option Affine :=
   (points.foldl (fun sum p => Point.add sum p.point) Point.infinity).toAffine?
@@ -118,6 +123,11 @@ def publicPointSecret (d : @& SecretSc) : Option Affine :=
 /-- `d`, or `N − d` if `d·G` has an odd y: the key BIP 340 and BIP 341 mean by a secret, the one whose public
 point has an even y. Chosen by a mask. -/
 def evenKey (d : Sc) : Sc := Sc.negIf (Point.mulGenerator d).affine.2.1.isOdd d
+
+/-- `d`, or `N − d` if `d·G` has an odd y, staying in secret cells throughout. -/
+def evenKeySecret (d : @& SecretSc) : @* SecretSc :=
+  let (_, py, _) := SecretSc.mulAffine d Point.generator
+  SecretSc.negIfInPlace py.isOdd (SecretSc.chooseInPlace 1 d (SecretSc.ofSc Sc.zero))
 
 /-! ## BIP 340 verification -/
 

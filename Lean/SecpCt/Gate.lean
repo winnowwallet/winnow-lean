@@ -106,7 +106,6 @@ curve's abelian group law, and generator order `N` are proved unconditionally. N
 #assert_axioms SecpCt.SecretFe.chooseInPlace_toFe
 #assert_axioms SecpCt.SecretFe.ctEq_eq
 #assert_axioms SecpCt.SecretFe.tempStackEq_eq
-#assert_axioms SecpCt.SecretFe.consumeWipe_eq
 #assert_axioms SecpCt.SecretSc.reduceOnceInPlace_toSc
 #assert_axioms SecpCt.SecretSc.addInPlace_toSc
 #assert_axioms SecpCt.SecretSc.chooseInPlace_toSc
@@ -114,7 +113,6 @@ curve's abelian group law, and generator order `N` are proved unconditionally. N
 #assert_axioms SecpCt.SecretSc.isBelowN_eq
 #assert_axioms SecpCt.SecretSc.isBelowNWords_eq
 #assert_axioms SecpCt.SecretSc.isKey_eq
-#assert_axioms SecpCt.SecretSc.consumeWipe_eq
 -- the rest of what deriving a public key needs, under secret types: multiplication in a cell, the scalar read
 -- out of bytes and reduced, and what is revealed at the end
 #assert_axioms SecpCt.SecretFe.mulInPlace_toFe
@@ -128,6 +126,9 @@ curve's abelian group law, and generator order `N` are proved unconditionally. N
 -- cell, which is `Sc.mul`
 #assert_axioms SecpCt.select64_eq_select
 #assert_axioms SecpCt.SecretSc.negIfInPlace_toSc
+#assert_axioms SecpCt.SecretSc.lowSInPlace_toSc
+#assert_axioms SecpCt.SecretSc.toBytes_eq
+#assert_axioms SecpCt.SecretSc.inv_toSc
 #assert_axioms SecpCt.SecretSc.isZero_eq
 #assert_axioms SecpCt.SecretWide.setLowInPlace_low
 #assert_axioms SecpCt.SecretWide.mulInPlace_words
@@ -138,7 +139,7 @@ curve's abelian group law, and generator order `N` are proved unconditionally. N
 #assert_axioms SecpCt.Sha256.compress_eq_words
 #assert_axioms SecpCt.SecretSha256.compress_chain
 -- the secret number of a signature, hashed on a cell: what padding appends, a hash as a chain of blocks, the
--- block that holds the key, the digest as a scalar, and the whole as BIP 340's line
+-- block that holds the key, the digest as a scalar, and the whole as BIP 340's / ECDSA's line
 #assert_axioms SecpCt.Sha256.pad_eq
 #assert_axioms SecpCt.Sha256.hash_eq_chain
 #assert_axioms SecpCt.Sha256.hash_two_blocks
@@ -146,14 +147,16 @@ curve's abelian group law, and generator order `N` are proved unconditionally. N
 #assert_axioms SecpCt.SecretSha256.absorb_chain
 #assert_axioms SecpCt.SecretSha256.digestInPlace_toSc
 #assert_axioms SecpCt.SecretSc.nonce_toSc
+#assert_axioms SecpCt.SecretSc.ecdsaNonce_toSc
 -- signing on secret cells is the signing every other theorem here is about
 #assert_axioms SecpCt.signRawKeyed_def
--- and signing with a key lent from its cell is signing with the key's bytes
+#assert_axioms SecpCt.Ecdsa.signRaw_def
+-- and signing / tweaking / point multiplication with a key lent from its cell is what it was
 #assert_axioms SecpCt.SecretSc.load_bytes
 #assert_axioms SecpCt.signVerifiedSecret_eq
--- and signing with a key lent from its cell is signing with the key's bytes
-#assert_axioms SecpCt.SecretSc.load_bytes
-#assert_axioms SecpCt.signVerifiedSecret_eq
+#assert_axioms SecpCt.Ecdsa.signVerifiedSecret_eq
+#assert_axioms SecpCt.pointMulSecret_eq
+#assert_axioms SecpCt.evenKeySecret_toSc
 -- the ladder on its cells: each step is the lines of `Point.double` and `Point.add` it stands for, the loop is
 -- `Point.mulFrom`, the power loop is `Fe.powerFrom`, the division is `Fe.inv`
 #assert_axioms SecpCt.SecretLadder.double_spec

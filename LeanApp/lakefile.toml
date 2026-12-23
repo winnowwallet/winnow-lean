@@ -2,6 +2,9 @@
 # Lean port in ../Lean. Built into the iOS app by LeanNative's framework/native (see ../PORT.md).
 name = "winnowapp"
 defaultTargets = ["WinnowApp"]
+# Keep exported `@[secret]` symbols alive past `-Wl,-dead_strip` / `--gc-sections` for Lake's post-link
+# `lean-bincheck sail-audit --strict` on `v4.38.0-lnpp.3` (see ../Lean/lakefile.toml).
+moreLinkArgs = ["-rdynamic"]
 
 # The fork compiler's ownership check is off for the app, as for the wallet outside the modules that hold a key:
 # ../Lean/lakefile.toml says why. No module of the app holds one (scripts/check-secret-scope).

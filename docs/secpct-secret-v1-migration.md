@@ -249,14 +249,13 @@ axioms (`SecpCt/Gate.lean`).
 | `SecretFe.reveal` (four words, twice per point) | the x and y of a point | the point is published: a public key, or a signature's R. R's x is in the signature; its y as it comes off the ladder says one thing more, whether that number was negated to make y even. BIP 340's reference signing and libsecp256k1 treat R as public in the same way | public key, signing |
 | `SecretSc.isZero` | one bit: the number a signature is made with is zero | there is then no signature (probability 2⁻²⁵⁶), and the caller is told | signing |
 | `SecretSc.reveal` (four words) | the `s` of a signature | it is published | signing |
-| `Winnow.Keys.Secret.scalar` (four words) | **the key itself**, as a plain `Sc` | adding a tweak, negating, multiplying, ECDSA signing and writing a key as bytes are not under secret types yet | neither |
+| `SecretSc.toBytes` (four words) | 32 key bytes at explicit serialization boundaries (BIP 32 child keys, BIP 86 / BIP 352 tweaked keys) | explicit byte export boundary (replaces the deleted plain-scalar escape hatch) | serialization |
 | `SecretFe.ctEq`, `SecretSc.ctEq` | one bit: two cells are equal | the verdict of a comparison | neither (not called yet) |
 | `SecretSc.isBelowN` | one bit: four words are below N | the verdict of a range check | neither (not called yet) |
-| `SecretFe.consumeWipe`, `SecretSc.consumeWipe` (`"feSum"`, `"scSum"`) | the sum of a cell's four words | none that holds for a key: these came with the port as demonstrations of wipe-on-drop and reveal a function of the whole value. Nothing calls them; they should go before anything does | neither |
 
-`Secret.scalar` is the honest size of what is left. The public point and BIP 340 signing no longer need it.
-A Taproot key-path spend still does, once: the key is tweaked as a plain scalar (`keypairXonlyAdd`) before it
-signs in cells.
+The plain-scalar escape hatch and the unused `consumeWipe` demonstrations have been deleted (section 10):
+public key derivation, BIP 340 signing, ECDSA signing, Taproot key-path tweaks, scalar negation/addition/
+multiplication, secret-scalar point multiplication, and key-byte serialization all run on `@[secret]` cells.
 
 ### 7.3 Where the fork's checks could not express the code
 
@@ -532,15 +531,72 @@ test vectors among them), `lake exe fuzz --iterations 10000` (310,000 cases), `s
 (unchanged). The app: `scripts/build-ios Release iossim` and `Release ios` build, and the five Simulator
 journeys pass (`scripts/journeys`: 5 passed, 0 failed; iPhone 17 Pro, iOS 26.5).
 
-### 9.4 What is not done, and what the audit does not cover
+### 9.4 What remained after PR #185 (resolved in section 10)
 
-- **`Secret.scalar` is still there.** Tweaks, negation, products, ECDSA signing and writing a key as bytes
-  read the key out as a plain scalar. A Taproot key-path spend tweaks its key that way before signing.
-- **The functions between the steps are not audited.** `signCellKeyed`, `SecretSc.nonce`, `absorb`,
-  `signVerifiedSecret` and the wallet's `schnorrSign` are not `@[secret]`: they hand cells from one step to
-  the next and read only what a step has let out. The compiler's checks before reference counting apply to
-  them; the binary audit does not look at them. Section 8.6 holds here too.
+- **Plain-scalar operations and ECDSA** (resolved in section 10): ECDSA signing, Taproot key-path tweaks,
+  negation, products, secret-scalar point multiplication, and key-byte serialization were moved onto `@[secret]`
+  cells and the plain-scalar escape hatch was deleted.
+- **The functions between the steps are not audited.** `signCellKeyed`, `Ecdsa.signCell`, `SecretSc.nonce`,
+  `SecretSc.ecdsaNonce`, `SecretSc.inv`, `absorb`, `signVerifiedSecret`, and the wallet's `schnorrSign` /
+  `ecdsaSign` are not `@[secret]`: they hand cells from one step to the next and read only what a step has let
+  out. The compiler's checks before reference counting apply to them; the binary audit does not look at them.
+  Section 8.6 holds here too.
 - **x86-64 is not clean** (above), and for the same reason as before: it would take the compiler wiping a
   `@[secret]` function's frame.
 - **Nothing was timed**, nothing ran on a device, and `PSTATE.DIT` is not set.
 - **The tags' hashes are computed again for each signature**, three of them. That is time, not secrecy.
+
+---
+
+## 10. Full `@[secret]` migration & unified `lean-silicon v0.2.2` release path (issues `#186` & `#187`)
+
+### 10.1 Toolchain & pinned `lean-silicon v0.2.2` release path (`#187`)
+
+- **Lean toolchain:** `leanplusplus/lean4:v4.38.0-lnpp.3` (`Lean/lean-toolchain`, `LeanApp/lean-toolchain`).
+  Lake now runs built-in `lean-bincheck sail-audit --strict` directly on linked ARM64 Mach-O binaries (zero
+  `objdump`, native ICF alias handling). `Lean/lakefile.toml` and `LeanApp/lakefile.toml` set
+  `moreLinkArgs = ["-rdynamic"]` so `-Wl,-dead_strip` / `--gc-sections` does not strip exported
+  `@[inline, secret]` helpers listed in `.secret.json`.
+- **Pinned `lean-silicon` release:** [`leanplusplus/lean-silicon v0.2.2`](https://github.com/leanplusplus/lean-silicon/releases/tag/v0.2.2)
+  (`e9cbfec6`), installed and checksum-verified by `scripts/install-lean-silicon`:
+  - `lean-silicon-v0.2.2-darwin-arm64.tar.gz` SHA-256: `3fb8d830555fc6b69447d8b8367e57e11b10a8e94bdd5ee7b7e5bcf4d0e8b1c5`
+  - `lean-silicon-v0.2.2-linux-x86_64.tar.gz` SHA-256: `504c3e6cb055005553a9054e18ab20eda229856b15aa27b3b90b9454e050c2b7`
+  - `darwin-arm64` `bin/lean-silicon` SHA-256: `23e34e5259f6a8e27be0ede714b15bf76db43c2cd8164094ae41fff317687ed3`
+  - `linux-x86_64` `bin/lean-silicon` SHA-256: `0489b1ed716e1487caafd2a46586ed8faebb024bee74b0c7ded1cbc99a7650cb`
+- **Unified pure `lean-silicon` compilation (zero hybrid C fallback for secret modules):**
+  `lean-silicon v0.2.2` natively recognizes cross-module imported `@[secret]` callees and emits ARM64
+  barriers, stack/heap wipes, and `.secret.json` manifests on Lean 4.38. `scripts/build-ios` supports
+  `LEAN_SILICON=1` (strict mode `LEAN_SILICON_STRICT=1`, `LEAN_SILICON_RT=0` keeping Lean's libuv/GMP/CaDiCaL
+  runtime with matching `scripts/ios-toolchain-libs` stamp), and `scripts/audit-secret-keys --silicon` compiles
+  all 5 `SecpCt.Secret*` modules purely through `lean-silicon v0.2.2` and audits the linked ARM64 Mach-O binary
+  under `lean-bincheck sail-audit --strict`: **69 of 69 `@[secret]` symbols CLEAN, 51 of 51 path functions CLEAN**.
+  Full Release iOS Simulator app builds (`LEAN_SILICON=1 LEAN_SILICON_STRICT=1 LEAN_SILICON_RT=0 scripts/build-ios
+  Release iossim`) compile `180/180` app modules with `0` Clang fallbacks and pass `scripts/audit-secret-keys
+  --binary` on `WinnowLean.app/WinnowLean` (**52 of 52 linked `@[secret]` symbols CLEAN, 51 of 51 path functions
+  CLEAN**).
+
+### 10.2 Completion of `@[secret]` migration & side-channel cleanup (`#186`)
+
+- **Zero plain-scalar escape hatch:** `Winnow.Keys.Secp256k1` has zero `declassify%` and zero plain-scalar
+  escape hatches (spec-only proofs use erased `noncomputable def Secret.toSc`). All key operations —
+  `pointOfSecret`, `schnorrSign`, `ecdsaSign`, `privateAdd`, `privateNegate`, `Secret.add`, `Secret.multiply`,
+  `publicMultiply` (`SecpCt.pointMulSecret`), `keypairXonlyAdd` (`SecpCt.evenKeySecret`), and `Secret.bytes`
+  (`SecpCt.SecretSc.toBytes`) — run directly on `@[secret]` cells. Unused `consumeWipe` demos were removed.
+- **ECDSA signing under secret types:** `SecpCt.Ecdsa.signCell` / `signRaw` / `signSecret` /
+  `signVerifiedSecret` derive nonces on `SecretSha256` (`SecretSc.ecdsaNonce`), compute `k·G` on
+  `SecretLadder`, invert `k` on `SecretScPow` (`SecretSc.inv`), multiply/add on `SecretWide`/`SecretSc`, and
+  normalize low-S branchlessly without declassifying parity (`SecretSc.lowSInPlace`), all kernel-proved against
+  `Secp.Ecdsa.signWith` (`SecpCt.Gate`: 1,169 theorems; `Winnow.Proofs.Gate`: 3,915 theorems, 0 `sorry`,
+  standard axioms only).
+- **Eliminated secret-indexed lookups & extra secret `String` copies:**
+  - `Lean/Winnow/Crypto/AES.lean`: algebraic branchless `GF(2⁸)` `SubBytes` (`x²⁵⁴` + affine) and `MixColumns`
+    (`xtime`) with zero secret-indexed S-box or T-table lookups.
+  - `Lean/Winnow/Keys/BIP39.lean`: constant-time 2048-entry packed-word linear scans for both `indexOf?` and
+    `mnemonic` word selection (zero secret-indexed `wordlist[...]` lookups or early exits).
+  - `Lean/Winnow/Crypto/Base58.lean`, `Lean/Winnow/Keys/BIP32.lean`, `Lean/Winnow/Keys/KeyStore.lean`:
+    byte-level Base58Check (`encodeBytes`/`decodeBytes` with constant-time 58-byte scans), `HDKey.serializedBytes` /
+    `deserializeBytes`, byte-level `WalletSecret.serialized` / `parse` (no whole-buffer secret `String` copies),
+    redacted `Repr WalletSecret`, and `ByteArray.validateUTF8` in `Shell.lean`.
+- **Outdated comments updated:** `Lean/Secp/Signing.lean`, `Lean/SecpCt/EcdsaProofs.lean`, `SECURITY.md`, and
+  `Lean/Winnow/Keys/BIP32.lean` now reflect unconditional primality proofs (`Secp/Proofs/Primes.lean`) and
+  `SecpCt` `@[secret]` execution.

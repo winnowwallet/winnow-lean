@@ -191,11 +191,6 @@ def tempStackEq (a b : @& SecretFe) (m : UInt64) : UInt64 :=
   let tmp : @* SecretFe := ⟨a.a0 ^^^ m, a.a1 ^^^ m, a.a2 ^^^ m, a.a3 ^^^ m⟩
   ctEq tmp b
 
-/-- Consume an owned `@* SecretFe`, wiping all 32 payload bytes before `mi_free`. -/
-@[noinline, secret]
-def consumeWipe (x : @* SecretFe) : UInt64 :=
-  declassify% "feSum" (x.a0 + x.a1 + x.a2 + x.a3)
-
 /-- `b := a · b`, in `b`'s cell. -/
 @[noinline, secret]
 def mulInPlace (a : @& SecretFe) (b : @* SecretFe) : @* SecretFe :=
@@ -318,11 +313,6 @@ def isKey (s : @& SecretSc) : UInt64 :=
   let nz := CT.isZero64 (s.a0 ||| s.a1 ||| s.a2 ||| s.a3) ^^^ 1
   declassify% "scIsKey" (below &&& nz)
 
-/-- Consume an owned `@* SecretSc`, wiping all 32 payload bytes before `mi_free`. -/
-@[noinline, secret]
-def consumeWipe (x : @* SecretSc) : UInt64 :=
-  declassify% "scSum" (x.a0 + x.a1 + x.a2 + x.a3)
-
 /-- The four words of 32 bytes, most significant byte first, as they stand (not reduced). -/
 @[noinline]
 def load (b : @& ByteArray) : @* SecretSc := ⟨wordAt b 24, wordAt b 16, wordAt b 8, wordAt b 0⟩
@@ -357,6 +347,22 @@ def negIfInPlace (bit : UInt64) (a : @* SecretSc) : @* SecretSc :=
   let m := sMask bit
   ⟨sSelect m n.1 a.a0, sSelect m n.2.1 a.a1, sSelect m n.2.2.1 a.a2, sSelect m n.2.2.2 a.a3⟩
 
+/-- `a := N − a` if `a > (N − 1)/2`, else `a`, in `a`'s cell: low-S normalization (BIP 146) computed
+branchlessly without declassifying whether `a` was in the upper half. -/
+@[noinline, secret]
+def lowSInPlace (a : @* SecretSc) : @* SecretSc :=
+  let d0 := Sc.half0 - a.a0
+  let b0 := sBorrowOf Sc.half0 a.a0 d0
+  let d1 := Sc.half1 - a.a1 - b0
+  let b1 := sBorrowOf Sc.half1 a.a1 d1
+  let d2 := Sc.half2 - a.a2 - b1
+  let b2 := sBorrowOf Sc.half2 a.a2 d2
+  let d3 := Sc.half3 - a.a3 - b2
+  let high := sBorrowOf Sc.half3 a.a3 d3
+  let n := Sc.negWords a.a0 a.a1 a.a2 a.a3
+  let m := sMask high
+  ⟨sSelect m n.1 a.a0, sSelect m n.2.1 a.a1, sSelect m n.2.2.1 a.a2, sSelect m n.2.2.2 a.a3⟩
+
 /-- 1 if the scalar is zero, else 0: a verdict. For the number a signature is made with, which is zero with
 probability 2⁻²⁵⁶ and refused when it is. -/
 @[noinline, secret]
@@ -368,6 +374,16 @@ def isZero (a : @& SecretSc) : UInt64 :=
 def reveal (a : @& SecretSc) : Sc :=
   ⟨declassify% "the s of a signature, which is published" a.a0, declassify% "the s of a signature, which is published" a.a1,
    declassify% "the s of a signature, which is published" a.a2, declassify% "the s of a signature, which is published" a.a3⟩
+
+/-- Serialize a secret scalar cell directly to 32 big-endian bytes at an explicit serialization boundary
+(BIP 32 child keys, BIP 86 / BIP 352 tweaked keys), without extracting a plain `Sc`. -/
+@[noinline]
+def toBytes (a : @& SecretSc) : ByteArray :=
+  let a3 := declassify% "key byte serialization at explicit boundary, word 3" a.a3
+  let a2 := declassify% "key byte serialization at explicit boundary, word 2" a.a2
+  let a1 := declassify% "key byte serialization at explicit boundary, word 1" a.a1
+  let a0 := declassify% "key byte serialization at explicit boundary, word 0" a.a0
+  pushWord (pushWord (pushWord (pushWord (ByteArray.emptyWithCapacity 32) a3) a2) a1) a0
 
 /-- Bit `i` of the scalar (1 or 0), for a position that is not a secret. -/
 @[inline, secret]
@@ -397,5 +413,59 @@ a constant: a constant is made once and shared, and a cell has one owner. -/
 def filled (fill : UInt64) : @* SecretWide := ⟨fill, fill, fill, fill, fill, fill, fill, fill⟩
 
 end SecretWide
+
+/-- Running power and wide scratch cell for constant-time scalar exponentiation modulo N (`SecretSc.inv`). -/
+@[secret]
+structure SecretScPow where
+  r : @* SecretSc
+  wide : @* SecretWide
+
+namespace SecretScPow
+
+def square (st : @* SecretScPow) : @* SecretScPow :=
+  let ⟨r, wide⟩ := st
+  let wide := SecretWide.mulInPlace r (SecretWide.setLowInPlace r wide)
+  let r := SecretSc.reduceWideInPlace wide r
+  ⟨r, wide⟩
+
+def mul (a : @& SecretSc) (st : @* SecretScPow) : @* SecretScPow :=
+  let ⟨r, wide⟩ := st
+  let wide := SecretWide.mulInPlace r (SecretWide.setLowInPlace a wide)
+  let r := SecretSc.reduceWideInPlace wide r
+  ⟨r, wide⟩
+
+def result (st : @* SecretScPow) : @* SecretSc :=
+  let ⟨r, _⟩ := st
+  r
+
+end SecretScPow
+
+namespace SecretSc
+
+/-- `st.r` squared and (where the bit of public `word` is set) multiplied by `a`, once for each of the low `i`
+bits of `word`, most significant first. Every arithmetic step runs in-place on `st.r` and `st.wide`. -/
+def powerFrom (a : @& SecretSc) (word : UInt64) (i : UInt64) (st : @* SecretScPow) : @* SecretScPow :=
+  if h : 0 < i then
+    let st := SecretScPow.square st
+    powerFrom a word (i - 1) (if (word >>> (i - 1)) &&& 1 == 1 then SecretScPow.mul a st else st)
+  else st
+termination_by i.toNat
+decreasing_by
+  have pos : 0 < i.toNat := UInt64.lt_iff_toNat_lt.mp h
+  have one : (1 : UInt64) ≤ i := UInt64.le_iff_toNat_le.mpr pos
+  rw [UInt64.toNat_sub_of_le _ _ one]
+  exact Nat.sub_lt pos Nat.one_pos
+
+/-- `1/a` modulo N, as `a` to the power N − 2 in secret cells; zero for zero. Every squaring and
+multiplication runs through `SecretWide.setLowInPlace`, `SecretWide.mulInPlace`, and `reduceWideInPlace`. -/
+def inv (a : @& SecretSc) : @* SecretSc :=
+  let st : @* SecretScPow := ⟨ofSc Sc.one, SecretWide.filled 0⟩
+  let st := powerFrom a 0xFFFFFFFFFFFFFFFF 64 st
+  let st := powerFrom a 0xFFFFFFFFFFFFFFFE 64 st
+  let st := powerFrom a 0xBAAEDCE6AF48A03B 64 st
+  let st := powerFrom a 0xBFD25E8CD036413F 64 st
+  SecretScPow.result st
+
+end SecretSc
 
 end SecpCt

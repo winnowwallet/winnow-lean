@@ -807,7 +807,7 @@ theorem Ecdsa.verify_sign {secret digest aux sig : ByteArray}
     simp only [beq_iff_eq] at hok_eq
     subst hok_eq
     -- Unpack `Ecdsa.signRaw` via `generalize` so `(Point.mulGenerator _).affine` is never duplicated or unfolded
-    unfold Ecdsa.signRaw at hraw
+    rw [Ecdsa.signRaw_def secret digest aux hdig_sz] at hraw
     generalize hd : Sc.ofBytes secret = d at hraw
     generalize hz : Sc.ofBytes digest = z at hraw
     simp +zetaHave only at hraw
@@ -1023,11 +1023,23 @@ theorem Ecdsa.verify_sign {secret digest aux sig : ByteArray}
 theorem Ecdsa.signVerified_eq_sign (secret digest aux : ByteArray) :
     Ecdsa.signVerified secret digest aux = Ecdsa.sign secret digest aux := by
   unfold Ecdsa.signVerified
+  rw [publicPointSecret_eq, SecretSc.load_reduce]
   cases hs : Ecdsa.sign secret digest aux with
   | none => rfl
   | some sig =>
     obtain ⟨key, hpk, hver, _⟩ := Ecdsa.verify_sign hs
     rw [filter_some_eq, hpk, any_some_eq, hver]
     rfl
+
+/-- **ECDSA signing with a key lent from its cell is signing with its bytes.** -/
+theorem Ecdsa.signVerifiedSecret_eq (d : SecretSc) (digest aux : ByteArray)
+    (hd : d.toSc.toNat < N) :
+    Ecdsa.signVerifiedSecret d digest aux = Ecdsa.signVerified d.toSc.bytes digest aux := by
+  have size : (d.toSc.bytes.size != 32) = false := by rw [Sc.bytes_size32]; rfl
+  have hof : Sc.ofBytes d.toSc.bytes = d.toSc :=
+    Sc.toNat_inj (by rw [Sc.ofBytes_spec _ (Sc.bytes_size32 _), Sc.fromBE_bytes, Nat.mod_eq_of_lt hd])
+  unfold Ecdsa.signVerifiedSecret Ecdsa.signVerified Ecdsa.signSecret Ecdsa.sign Ecdsa.signRaw
+  rw [publicPointSecret_eq, publicPointSecret_eq, SecretSc.load_reduce, SecretSc.load_bytes,
+      size, Bool.false_or, hof]
 
 end SecpCt

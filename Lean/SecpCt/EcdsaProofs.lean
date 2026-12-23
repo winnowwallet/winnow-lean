@@ -15,13 +15,10 @@ BIP 340 proof (`SecpCt/SignProofs.lean`) is the division: `Sc.inv` is shown to b
 (`Sc.inv_spec`), which is how the reference writes it too (`Secp.Ecdsa.inverse_eq`), and `Sc.isHigh` is
 shown to say whether a number is above N/2 (`Sc.isHigh_spec`).
 
-One thing is assumed, as a hypothesis and never as an axiom: that P is prime, as Fermat's little theorem for
-P (`SecpCt/CurveProofs.lean`), since the point's x is found by a division modulo P.
-
-What is not proved: that a signature the reference gives is one the verifier accepts. That needs the curve's
-group law and N to be prime, neither of which is proved. So that step is checked each time instead of once:
-`Ecdsa.signVerified` puts the signature to `Ecdsa.verify` before letting it out, and what that accepting
-means is `Ecdsa.verify_sound` (`SecpCt/KeySpecs.lean`).
+Primality of both P and N, the curve's abelian group law, and generator order N are proved unconditionally
+(`Secp/Proofs/Primes.lean`, `Secp/Proofs/Group.lean`, `SecpCt/CompleteProofs.lean`). Even so, `Ecdsa.signVerified`
+puts every signature to `Ecdsa.verify` before letting it out, and what that accepting means is `Ecdsa.verify_sound`
+(`SecpCt/KeySpecs.lean`).
 
 Nothing that runs imports this file; `SecpCt/Gate.lean` does. -/
 
@@ -175,6 +172,24 @@ theorem lower_half (s : Nat) (below : s < N) : (N - s) % N = if s = 0 then 0 els
   · simp only [zero, ↓reduceIte]
     exact Nat.mod_eq_of_lt (by omega)
 
+/-- **`Ecdsa.signRaw` under secret types is what it was**: ECDSA signing step by step on plain scalars. -/
+theorem Ecdsa.signRaw_def (secret digest aux : ByteArray) (hdig : digest.size = 32) :
+    SecpCt.Ecdsa.signRaw secret digest aux =
+      (let d := Sc.ofBytes secret
+       let z := Sc.ofBytes digest
+       let t := xor32 d.bytes (Secp.Sha256.tagged "winnow/ecdsa/aux" aux)
+       let k := Sc.ofBytes (Secp.Sha256.tagged "winnow/ecdsa/nonce" (t ++ digest))
+       let (rx, _, _) := (Point.mulGenerator k).affine
+       let r := Sc.reduceOnce rx.a0 rx.a1 rx.a2 rx.a3 0
+       let s0 := Sc.mul (Sc.inv k) (Sc.add z (Sc.mul r d))
+       let s := Sc.negIf (Sc.isHigh s0) s0
+       (r.bytes ++ s.bytes, Sc.isKey secret &&& (k.isZero ^^^ 1) &&& (r.isZero ^^^ 1) &&& (s.isZero ^^^ 1))) := by
+  simp only [SecpCt.Ecdsa.signRaw, SecpCt.Ecdsa.signCell, SecretSc.mulAffine_eq, SecretSc.reduce_copy,
+    SecretSc.load_isKey, SecretSc.ecdsaNonce_toSc _ _ _ (tagged_size32 _ _) hdig, SecretSc.isZero_eq,
+    SecretSc.addInPlace_toSc, SecretSc.mul_steps, SecretSc.inv_toSc, SecretSc.lowSInPlace_toSc,
+    SecretSc.reveal_eq, SecretSc.ofSc_toSc]
+  rfl
+
 /-- **The signature is the reference's.** Whenever the reference gives an ECDSA signature for the number
 thirty-two bytes of secret spell, `signRaw` gives the same `r` and `s`, as bytes, and says they are a
 signature. -/
@@ -217,7 +232,7 @@ theorem Ecdsa.signRaw_eq (secret digest aux : ByteArray) (size : secret.size = 3
       · simp [hs00] at h
       simp only [hs00, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at h
       obtain ⟨rfl, rfl⟩ := h
-      simp only [SecpCt.Ecdsa.signRaw]
+      simp only [Ecdsa.signRaw_def secret digest aux digestSize]
       -- the key's bytes are winnow's, and so the number the signature is made with
       have dBytes : (Sc.ofBytes secret).bytes = toBE32 (Secp.fromBE secret) := by
         rw [Sc.bytes_spec, secretNumber]

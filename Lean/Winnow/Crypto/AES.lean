@@ -3,68 +3,100 @@ import Winnow.Bytes
 /-! # The AES block cipher (FIPS 197): AES-128, AES-192 and AES-256 encryption
 
 Only the forward cipher: GCM (`Winnow.Crypto.AESGCM`) runs AES in counter mode, so decryption never
-inverts the block cipher. The S-box is computed, not transcribed (the multiplicative inverse in GF(2⁸)
-followed by the affine map), and the rounds use the usual four 256-word T-tables built from it.
+inverts the block cipher.
 
-**Not constant-time.** Correct by the FIPS 197 vectors and, through AES-GCM, Wycheproof's and CryptoKit's
-(`crypto-test`), but the S-box and T-table lookups are indexed by secret bytes, so their cache timing
-depends on the key and the data; this matches neither CryptoKit's hardware AES nor a bitsliced
-implementation. That is acceptable for what Winnow does with it: encrypting and decrypting its backup,
-rarely, on the user's own device, where no one can trigger encryptions on demand or time them (an attacker
-able to time cache lines there already has the process). Do not reuse it in servers, shared hosts, or
-anything that encrypts or decrypts on someone else's request (SECURITY.md, "Timing side channels"). -/
+**No secret-indexed table lookups and no secret-dependent branches.** Both `SubBytes` (the multiplicative
+inverse `x²⁵⁴` in GF(2⁸) followed by the affine map) and `MixColumns` (`xtime` arithmetic) are computed
+algebraically and branchlessly on every byte, without indexing `sbox` or T-tables by key or state bytes.
+Correct by the FIPS 197 vectors and, through AES-GCM, Wycheproof's and CryptoKit's (`crypto-test`).
+`sbox` is retained only as a public reference array for unit tests; key expansion and `encryptBlock` never
+index it. -/
 
 namespace Winnow.AES
 
-/-- Multiplication by x in GF(2⁸) modulo x⁸ + x⁴ + x³ + x + 1. -/
-def xtime (b : UInt8) : UInt8 := (b <<< 1) ^^^ (if b &&& 0x80 != 0 then 0x1b else 0)
+/-- Branchless multiplication by x in GF(2⁸) modulo x⁸ + x⁴ + x³ + x + 1. -/
+@[inline] def xtime (b : UInt8) : UInt8 :=
+  let m : UInt8 := (0 : UInt8) - (b >>> 7)
+  (b <<< 1) ^^^ (0x1b &&& m)
 
-/-- Multiplication in GF(2⁸). -/
-def gmul (a b : UInt8) : UInt8 := Id.run do
-  let mut x := a
-  let mut y := b
-  let mut acc : UInt8 := 0
-  for _ in [0:8] do
-    if y &&& 1 != 0 then acc := acc ^^^ x
-    x := xtime x
-    y := y >>> 1
-  return acc
+/-- Branchless multiplication in GF(2⁸) (8 unrolled shift-and-mask steps). -/
+def gmul (a b : UInt8) : UInt8 :=
+  let m0 : UInt8 := (0 : UInt8) - (b &&& 1)
+  let acc := a &&& m0
+  let x := xtime a
+  let m1 : UInt8 := (0 : UInt8) - ((b >>> 1) &&& 1)
+  let acc := acc ^^^ (x &&& m1)
+  let x := xtime x
+  let m2 : UInt8 := (0 : UInt8) - ((b >>> 2) &&& 1)
+  let acc := acc ^^^ (x &&& m2)
+  let x := xtime x
+  let m3 : UInt8 := (0 : UInt8) - ((b >>> 3) &&& 1)
+  let acc := acc ^^^ (x &&& m3)
+  let x := xtime x
+  let m4 : UInt8 := (0 : UInt8) - ((b >>> 4) &&& 1)
+  let acc := acc ^^^ (x &&& m4)
+  let x := xtime x
+  let m5 : UInt8 := (0 : UInt8) - ((b >>> 5) &&& 1)
+  let acc := acc ^^^ (x &&& m5)
+  let x := xtime x
+  let m6 : UInt8 := (0 : UInt8) - ((b >>> 6) &&& 1)
+  let acc := acc ^^^ (x &&& m6)
+  let x := xtime x
+  let m7 : UInt8 := (0 : UInt8) - ((b >>> 7) &&& 1)
+  acc ^^^ (x &&& m7)
 
-/-- The multiplicative inverse (x²⁵⁴; 0 maps to 0). -/
-def ginv (x : UInt8) : UInt8 := Id.run do
-  -- 254 = 0b11111110
-  let mut result : UInt8 := 1
-  let mut base := x
-  let mut e : Nat := 254
-  while e > 0 do
-    if e % 2 == 1 then result := gmul result base
-    base := gmul base base
-    e := e / 2
-  return result
+/-- Branchless multiplicative inverse in GF(2⁸) (`x²⁵⁴`; 0 maps to 0), via an 11-multiply addition chain. -/
+def ginv (x : UInt8) : UInt8 :=
+  let x2 := gmul x x
+  let x3 := gmul x2 x
+  let x6 := gmul x3 x3
+  let x12 := gmul x6 x6
+  let x15 := gmul x12 x3
+  let x30 := gmul x15 x15
+  let x60 := gmul x30 x30
+  let x120 := gmul x60 x60
+  let x126 := gmul x120 x6
+  let x127 := gmul x126 x
+  gmul x127 x127
 
-private def rotl8 (b : UInt8) (n : UInt8) : UInt8 := (b <<< n) ||| (b >>> (8 - n))
+@[inline] private def rotl8 (b : UInt8) (n : UInt8) : UInt8 := (b <<< n) ||| (b >>> (8 - n))
 
 /-- The affine map of the S-box. -/
-def affine (b : UInt8) : UInt8 := b ^^^ rotl8 b 1 ^^^ rotl8 b 2 ^^^ rotl8 b 3 ^^^ rotl8 b 4 ^^^ 0x63
+def affine (b : UInt8) : UInt8 :=
+  b ^^^ rotl8 b 1 ^^^ rotl8 b 2 ^^^ rotl8 b 3 ^^^ rotl8 b 4 ^^^ 0x63
 
-/-- The S-box. -/
-def sbox : Array UInt8 := (Array.range 256).map fun i => affine (ginv i.toUInt8)
+/-- Algebraic, table-free AES S-box evaluation on one byte. -/
+def subByte (b : UInt8) : UInt8 := affine (ginv b)
 
-private def word (a b c d : UInt8) : UInt32 :=
+/-- The S-box as a reference array (tested by `crypto-test`; never indexed during encryption or key expansion). -/
+def sbox : Array UInt8 := (Array.range 256).map fun i => subByte i.toUInt8
+
+@[inline] private def word (a b c d : UInt8) : UInt32 :=
   (a.toUInt32 <<< 24) ||| (b.toUInt32 <<< 16) ||| (c.toUInt32 <<< 8) ||| d.toUInt32
 
-/-- `Te0[x] = (2·S[x], S[x], S[x], 3·S[x])`; `Te1`…`Te3` are its byte rotations. -/
-def te0 : Array UInt32 := sbox.map fun s => word (xtime s) s s (xtime s ^^^ s)
-def te1 : Array UInt32 := sbox.map fun s => word (xtime s ^^^ s) (xtime s) s s
-def te2 : Array UInt32 := sbox.map fun s => word s (xtime s ^^^ s) (xtime s) s
-def te3 : Array UInt32 := sbox.map fun s => word s s (xtime s ^^^ s) (xtime s)
-
-@[inline] private def sb (w : UInt32) (shift : UInt32) : UInt32 := (sbox[((w >>> shift) &&& 0xff).toNat]!).toUInt32
+@[inline] private def sb (w : UInt32) (shift : UInt32) : UInt32 :=
+  (subByte ((w >>> shift) &&& 0xff).toUInt8).toUInt32
 
 private def subWord (w : UInt32) : UInt32 :=
   (sb w 24 <<< 24) ||| (sb w 16 <<< 16) ||| (sb w 8 <<< 8) ||| sb w 0
 
 private def rotWord (w : UInt32) : UInt32 := (w <<< 8) ||| (w >>> 24)
+
+/-- Branchless `MixColumns` on one 4-byte column word. -/
+@[inline] private def mixCol (c : UInt32) : UInt32 :=
+  let b0 := (c >>> 24).toUInt8
+  let b1 := (c >>> 16).toUInt8
+  let b2 := (c >>> 8).toUInt8
+  let b3 := c.toUInt8
+  let x0 := xtime b0
+  let x1 := xtime b1
+  let x2 := xtime b2
+  let x3 := xtime b3
+  let r0 := x0 ^^^ x1 ^^^ b1 ^^^ b2 ^^^ b3
+  let r1 := b0 ^^^ x1 ^^^ x2 ^^^ b2 ^^^ b3
+  let r2 := b0 ^^^ b1 ^^^ x2 ^^^ x3 ^^^ b3
+  let r3 := x0 ^^^ b0 ^^^ b1 ^^^ b2 ^^^ x3
+  word r0 r1 r2 r3
 
 /-- An expanded key: `4 (rounds + 1)` round-key words. -/
 structure Key where
@@ -104,10 +136,10 @@ def Block.ofBytes (b : ByteArray) (off : Nat := 0) : Block :=
 
 def Block.toBytes (x : Block) : ByteArray := u32BE x.s0 ++ u32BE x.s1 ++ u32BE x.s2 ++ u32BE x.s3
 
-@[inline] private def t (table : Array UInt32) (w : UInt32) (shift : UInt32) : UInt32 :=
-  table[((w >>> shift) &&& 0xff).toNat]!
+@[inline] private def subShift (a b c d : UInt32) : UInt32 :=
+  (sb a 24 <<< 24) ||| (sb b 16 <<< 16) ||| (sb c 8 <<< 8) ||| sb d 0
 
-/-- The forward cipher on one block. -/
+/-- The forward cipher on one block (table-free `SubBytes` + `ShiftRows` + `MixColumns`). -/
 def encryptBlock (k : Key) (x : Block) : Block := Id.run do
   let rk := k.words
   let mut s0 := x.s0 ^^^ rk[0]!
@@ -116,15 +148,18 @@ def encryptBlock (k : Key) (x : Block) : Block := Id.run do
   let mut s3 := x.s3 ^^^ rk[3]!
   for r in [1:k.rounds] do
     let o := 4 * r
-    let n0 := t te0 s0 24 ^^^ t te1 s1 16 ^^^ t te2 s2 8 ^^^ t te3 s3 0 ^^^ rk[o]!
-    let n1 := t te0 s1 24 ^^^ t te1 s2 16 ^^^ t te2 s3 8 ^^^ t te3 s0 0 ^^^ rk[o + 1]!
-    let n2 := t te0 s2 24 ^^^ t te1 s3 16 ^^^ t te2 s0 8 ^^^ t te3 s1 0 ^^^ rk[o + 2]!
-    let n3 := t te0 s3 24 ^^^ t te1 s0 16 ^^^ t te2 s1 8 ^^^ t te3 s2 0 ^^^ rk[o + 3]!
+    let n0 := mixCol (subShift s0 s1 s2 s3) ^^^ rk[o]!
+    let n1 := mixCol (subShift s1 s2 s3 s0) ^^^ rk[o + 1]!
+    let n2 := mixCol (subShift s2 s3 s0 s1) ^^^ rk[o + 2]!
+    let n3 := mixCol (subShift s3 s0 s1 s2) ^^^ rk[o + 3]!
     s0 := n0; s1 := n1; s2 := n2; s3 := n3
   let o := 4 * k.rounds
-  let last (a b c d : UInt32) (i : Nat) : UInt32 :=
-    ((sb a 24 <<< 24) ||| (sb b 16 <<< 16) ||| (sb c 8 <<< 8) ||| sb d 0) ^^^ rk[o + i]!
-  return { s0 := last s0 s1 s2 s3 0, s1 := last s1 s2 s3 s0 1, s2 := last s2 s3 s0 s1 2, s3 := last s3 s0 s1 s2 3 }
+  return {
+    s0 := subShift s0 s1 s2 s3 ^^^ rk[o]!
+    s1 := subShift s1 s2 s3 s0 ^^^ rk[o + 1]!
+    s2 := subShift s2 s3 s0 s1 ^^^ rk[o + 2]!
+    s3 := subShift s3 s0 s1 s2 ^^^ rk[o + 3]!
+  }
 
 /-- The forward cipher on a 16-byte block (none for a bad key or block size). -/
 def encrypt (key block : ByteArray) : Option ByteArray := do

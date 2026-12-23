@@ -20,7 +20,7 @@ ROOT = "WinnowCore"
 ALLOWED = """
 WinnowCore
 Secp.Bytes Secp.Sha256
-SecpCt.Field SecpCt.Keys SecpCt.Point SecpCt.Scalar SecpCt.Schnorr SecpCt.SecretLadder SecpCt.SecretLadderSteps
+SecpCt.Ecdsa SecpCt.Field SecpCt.Keys SecpCt.Point SecpCt.Scalar SecpCt.Schnorr SecpCt.SecretLadder SecpCt.SecretLadderSteps
 SecpCt.SecretNonce SecpCt.SecretOps SecpCt.SecretSha SecpCt.SecretShaSteps SecpCt.Sha256Words SecpCt.Word
 Winnow.Bytes Winnow.Text.UTF8
 Winnow.Crypto Winnow.Crypto.AES Winnow.Crypto.AESGCM Winnow.Crypto.Base58 Winnow.Crypto.Bech32

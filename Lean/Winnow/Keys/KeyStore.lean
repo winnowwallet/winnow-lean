@@ -45,7 +45,7 @@ def KeyStoreError.errorDescription : KeyStoreError → String
       "The wallet key can only be unlocked while Winnow is on screen and the device is unlocked."
     else s!"The device could not reach the protected wallet key (keychain status {s})."
 
-/-- The signing secret of a wallet, as held by a `KeyStore`. -/
+/-- The signing secret of a wallet, as held by a `KeyStore`. Never formatted by `Repr`. -/
 inductive WalletSecret where
   /-- BIP39 mnemonic sentence (single spaces, checksummed). -/
   | mnemonic (words : String)
@@ -54,42 +54,87 @@ inductive WalletSecret where
   /-- An account extended private key at the descriptor's origin, with the master fingerprint supplied
   separately (a child key records its parent's fingerprint, not the master's). -/
   | accountKey (xprv : String) (masterFingerprint : UInt32)
-  deriving Repr, DecidableEq, Inhabited
+  deriving DecidableEq, Inhabited
+
+instance : Repr WalletSecret := ⟨fun _ _ => "<WalletSecret>"⟩
 
 namespace WalletSecret
 
 def accountPrefix : String := "account/"
 def accountHeader : String := "account/1"
 
+private def mnemonicHeaderBytes : ByteArray := "mnemonic".toUTF8
+private def xprvHeaderBytes : ByteArray := "xprv".toUTF8
+private def accountPrefixBytes : ByteArray := accountPrefix.toUTF8
+private def accountHeaderBytes : ByteArray := accountHeader.toUTF8
+
 def hex8 (n : UInt32) : String :=
   let h := String.ofList (Nat.toDigits 16 n.toNat)
   String.ofList (List.replicate (8 - h.length) '0') ++ h
 
-/-- Tagged text: the legacy `mnemonic` / `xprv` header and payload, or `account/1`, an eight-digit
-lowercase master fingerprint, and an xprv. -/
+/-- Tagged bytes: the legacy `mnemonic` / `xprv` header and payload, or `account/1`, an eight-digit
+lowercase master fingerprint, and an xprv. Concatenated directly as `ByteArray` without creating
+intermediate secret `String` copies. -/
 def serialized : WalletSecret → ByteArray
-  | .mnemonic w => ("mnemonic\n" ++ w).toUTF8
-  | .masterKey x => ("xprv\n" ++ x).toUTF8
-  | .accountKey x fp => (accountHeader ++ "\n" ++ hex8 fp ++ "\n" ++ x).toUTF8
+  | .mnemonic w => "mnemonic\n".toUTF8 ++ w.toUTF8
+  | .masterKey x => "xprv\n".toUTF8 ++ x.toUTF8
+  | .accountKey x fp => (accountHeader ++ "\n" ++ hex8 fp ++ "\n").toUTF8 ++ x.toUTF8
 
-def decodeAccount (lines : List String) : Except KeyStoreError WalletSecret := do
+/-- Split raw UTF-8 bytes on standalone LF (`0x0A`) not preceded by CR (`0x0D`), matching UAX #29 /
+Swift `split(separator: "\n")` without allocating a whole-buffer `String` copy of the secret payload. -/
+private def splitLinesBytes (b : ByteArray) : List ByteArray := Id.run do
+  let mut pieces : Array ByteArray := #[]
+  let mut start := 0
+  for i in [0:b.size] do
+    if b[i]! == 0x0A && !(i > 0 && b[i - 1]! == 0x0D) then
+      pieces := pieces.push (b.extract start i)
+      start := i + 1
+  return (pieces.push (b.extract start b.size)).toList
+
+private def bytesStartsWith (b pref : ByteArray) : Bool :=
+  b.size ≥ pref.size && b.extract 0 pref.size == pref
+
+private def decodeAccountBytes (lines : List ByteArray) : Except KeyStoreError WalletSecret := do
   let [_, fp, xprv] := lines | throw .malformedSecret
-  let bytes := fp.toUTF8.toList
-  unless bytes.length == 8 && bytes.all (fun b => (48 ≤ b && b ≤ 57) || (97 ≤ b && b ≤ 102)) do throw .malformedSecret
-  let value := bytes.foldl (fun acc b => acc * 16 + (if b ≤ 57 then b.toNat - 48 else b.toNat - 87)) 0
-  return .accountKey xprv value.toUInt32
+  unless fp.size == 8 do throw .malformedSecret
+  let mut value : Nat := 0
+  for i in [0:8] do
+    let c := fp[i]!
+    if 48 ≤ c && c ≤ 57 then
+      value := value * 16 + (c.toNat - 48)
+    else if 97 ≤ c && c ≤ 102 then
+      value := value * 16 + (c.toNat - 87)
+    else
+      throw .malformedSecret
+  return .accountKey (Text.decodeUTF8Lossy xprv) value.toUInt32
 
-/-- `WalletSecret(serialized:)`: lossy UTF-8, lines split as Swift `Character`s (so `"\r\n"` does not
-end a line). A header `account/<digits>` other than this build's `account/1` is an unsupported version,
-reported by its bounded label (at most eight digits) alone; any other `account/…` header is damage. -/
+def decodeAccount (lines : List String) : Except KeyStoreError WalletSecret :=
+  decodeAccountBytes (lines.map String.toUTF8)
+
+/-- `WalletSecret(serialized:)`: splits on standalone LF directly on raw bytes (matching Swift's
+`Character` splitting where `"\r\n"` does not end a line) and validates headers/fingerprints on raw bytes
+so only the payload slice is decoded to `String`. A header `account/<digits>` other than this build's
+`account/1` is an unsupported version, reported by its bounded label (at most eight digits) alone; any other
+`account/…` header is damage. -/
 def parse (b : ByteArray) : Except KeyStoreError WalletSecret := do
-  let lines := Unicode.splitCharacters (Text.decodeUTF8Lossy b) '\n'
+  let lines := splitLinesBytes b
   let some first := lines.head? | throw .malformedSecret
-  if first == "mnemonic" && lines.length == 2 then return .mnemonic lines[1]!
-  if first == "xprv" && lines.length == 2 then return .masterKey lines[1]!
-  if first == accountHeader then return ← decodeAccount lines
-  if first.startsWith accountPrefix then
-    let version := String.ofList (((first.toList.drop accountPrefix.length).takeWhile fun c => '0' ≤ c && c ≤ '9').take 8)
+  if first == mnemonicHeaderBytes && lines.length == 2 then
+    return .mnemonic (Text.decodeUTF8Lossy lines[1]!)
+  if first == xprvHeaderBytes && lines.length == 2 then
+    return .masterKey (Text.decodeUTF8Lossy lines[1]!)
+  if first == accountHeaderBytes then return ← decodeAccountBytes lines
+  if bytesStartsWith first accountPrefixBytes then
+    let mut digits : Array Char := #[]
+    let mut i := accountPrefixBytes.size
+    while i < first.size && digits.size < 8 do
+      let c := first[i]!
+      if 48 ≤ c && c ≤ 57 then
+        digits := digits.push (Char.ofNat c.toNat)
+        i := i + 1
+      else
+        break
+    let version := String.ofList digits.toList
     if version.isEmpty || accountPrefix ++ version == accountHeader then throw .malformedSecret
     throw (.unsupportedSecretVersion (accountPrefix ++ version))
   throw .malformedSecret

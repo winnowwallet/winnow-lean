@@ -27,28 +27,41 @@ APP="$ROOT/LeanApp"
 OUT="${2:-${OUT:-$APP/ios/build}}"
 NATIVE="$APP/.lake/packages/leannative/framework/native/scripts"
 case "$PLATFORM" in
-  iossim) plat=7 ;;
-  ios) plat=2 ;;
+  iossim) plat=7; SDK=iphonesimulator; TARGET="arm64-apple-ios17.0-simulator" ;;
+  ios) plat=2; SDK=iphoneos; TARGET="arm64-apple-ios17.0" ;;
   *) echo "ios-toolchain-libs: iossim or ios" >&2; exit 2 ;;
 esac
 TOOLCHAIN="$(cd "$APP" && dirname "$(dirname "$(elan which lean)")")"
 RT="$TOOLCHAIN/lib/lean/libleanrt.a"
 CADICAL="$TOOLCHAIN/lib/lean/libcadical.a"
-NEED_UV=1; NEED_CADICAL=0; NEED_CRYPTO=0
+NEED_UV=1; NEED_CADICAL=0; NEED_CRYPTO=0; NEED_SILICON_INLINES=0
 if [ -f "$TOOLCHAIN/lib/libuv.a" ] && [ -f "$TOOLCHAIN/lib/libgmp.a" ]; then NEED_UV=0; fi
 # (not `nm | grep -q` under pipefail: grep leaves at the first match, nm is killed writing the rest, and the
 # pipeline then counts as failed whenever nm had not finished)
 has() { [ -n "$(nm $1 "$2" 2>/dev/null | grep -m1 -- "$3" || true)" ]; }
 if [ -f "$CADICAL" ] && has -u "$RT" CaDiCaL; then NEED_CADICAL=1; fi
 if [ ! -f "$TOOLCHAIN/lib/libcrypto.a" ] && has -u "$RT" _OpenSSL_version_num; then NEED_CRYPTO=1; fi
-if [ "$NEED_UV" = 0 ] && [ "$NEED_CADICAL" = 0 ] && [ "$NEED_CRYPTO" = 0 ]; then exit 0; fi
+# Lean 4.38 added static-inline helpers in lean/lean.h (lean_byte_array_dec_lt, lean_float_{minimum,maximum}*)
+# that LeanNative 462917a's Lean 4.35 silicon stdlib builder does not emit standalone wrappers for.
+if [ -n "${LEAN_SILICON:-}" ] && [ "${LEAN_SILICON_RT:-1}" != 1 ] && grep -q 'lean_float_minimum(' "$TOOLCHAIN/include/lean/lean.h"; then
+  NEED_SILICON_INLINES=1
+fi
+if [ "$NEED_UV" = 0 ] && [ "$NEED_CADICAL" = 0 ] && [ "$NEED_CRYPTO" = 0 ] && [ "$NEED_SILICON_INLINES" = 0 ]; then exit 0; fi
 
 mkdir -p "$OUT/lib"
 # the stamp ios_lean_sources.sh writes and compares; libraries under another stamp are made again. Since
-# LeanNative 462917a it also says whether lean-silicon's own standard library and runtime are in use (they
-# are not here: this is the build that compiles Lean's C with clang).
+# LeanNative 462917a it also records whether lean-silicon's stdlib (`std=`) and runtime (`rt=`) are in use.
+# When LEAN_SILICON is set with LEAN_SILICON_RT=0 (Winnow's release mode: lean-silicon app + stdlib over
+# Lean's libuv/GMP/CaDiCaL runtime), match `std=1|rt=0|` so ios_lean_sources.sh keeps the folded libleanrt.a.
 SILICON=""
-grep -q 'std=${USE_STDLIB_SILICON}' "$NATIVE/ios_lean_sources.sh" && SILICON="std=0|rt=0|"
+if grep -q 'std=${USE_STDLIB_SILICON}' "$NATIVE/ios_lean_sources.sh"; then
+  SILICON_STD=0; SILICON_RT=0
+  if [ -n "${LEAN_SILICON:-}" ]; then
+    SILICON_STD=1
+    [ "${LEAN_SILICON_RT:-1}" = 1 ] && SILICON_RT=1
+  fi
+  SILICON="std=${SILICON_STD}|rt=${SILICON_RT}|"
+fi
 STAMP="$PLATFORM|$TOOLCHAIN||$SILICON$(/usr/bin/shasum -a 256 "$NATIVE/retarget_ar.py" | /usr/bin/awk '{print $1}')"
 [ "$(cat "$OUT/lib/.platform" 2>/dev/null)" = "$STAMP" ] || rm -f "$OUT/lib/"*.a
 retarget() { /usr/bin/python3 "$NATIVE/retarget_ar.py" "$plat" 17.0 "$1" "$2" >/dev/null; }
@@ -79,7 +92,7 @@ if [ "$NEED_UV" = 1 ]; then
   SAID="libuv.a from $UV, libgmp.a from $GMP"
 fi
 
-if [ "$NEED_CADICAL" = 1 ] || [ "$NEED_CRYPTO" = 1 ]; then
+if [ "$NEED_CADICAL" = 1 ] || [ "$NEED_CRYPTO" = 1 ] || [ "$NEED_SILICON_INLINES" = 1 ]; then
   out="$OUT/lib/libleanrt.a"
   FOLD=(); CRYPTO=""
   [ "$NEED_CADICAL" = 1 ] && FOLD+=("$CADICAL")
@@ -89,14 +102,36 @@ if [ "$NEED_CADICAL" = 1 ] || [ "$NEED_CRYPTO" = 1 ]; then
   for f in "${FOLD[@]}"; do [ "$out" -nt "$f" ] || fresh=0; done
   if [ "$NEED_CADICAL" = 1 ] && ! has "" "$out" 'T __ZN7CaDiCaL6SolverD1Ev'; then fresh=0; fi
   if [ "$NEED_CRYPTO" = 1 ] && ! has "" "$out" 'T _OpenSSL_version_num'; then fresh=0; fi
+  if [ "$NEED_SILICON_INLINES" = 1 ] && ! has "" "$out" 'T _lean_float_maximum'; then fresh=0; fi
   if [ "$fresh" = 0 ]; then
     WORK="$(mktemp -d)"; trap 'rm -rf "$WORK"' EXIT
     retarget "$RT" "$WORK/libleanrt.a"
     PARTS=("$WORK/libleanrt.a")
     for f in "${FOLD[@]}"; do retarget "$f" "$WORK/$(basename "$f")"; PARTS+=("$WORK/$(basename "$f")"); done
+    if [ "$NEED_SILICON_INLINES" = 1 ]; then
+      cat > "$WORK/lean438_inlines.c" <<'C'
+#include <lean/lean.h>
+uint8_t lean_byte_array_dec_lt_shim(b_lean_obj_arg s1, b_lean_obj_arg s2) __asm__("_lean_byte_array_dec_lt");
+uint8_t lean_byte_array_dec_lt_shim(b_lean_obj_arg s1, b_lean_obj_arg s2) { return lean_byte_array_dec_lt(s1, s2); }
+double lean_float_minimum_shim(double a, double b) __asm__("_lean_float_minimum");
+double lean_float_minimum_shim(double a, double b) { return lean_float_minimum(a, b); }
+double lean_float_maximum_shim(double a, double b) __asm__("_lean_float_maximum");
+double lean_float_maximum_shim(double a, double b) { return lean_float_maximum(a, b); }
+double lean_float_minimum_number_shim(double a, double b) __asm__("_lean_float_minimum_number");
+double lean_float_minimum_number_shim(double a, double b) { return lean_float_minimum_number(a, b); }
+double lean_float_maximum_number_shim(double a, double b) __asm__("_lean_float_maximum_number");
+double lean_float_maximum_number_shim(double a, double b) { return lean_float_maximum_number(a, b); }
+C
+      SDK_PATH="$(xcrun --sdk "$SDK" --show-sdk-path)"
+      xcrun --sdk "$SDK" clang -c -O2 -DNDEBUG -target "$TARGET" -isysroot "$SDK_PATH" \
+        -I "$TOOLCHAIN/include" -o "$WORK/lean438_inlines.o" "$WORK/lean438_inlines.c"
+      PARTS+=("$WORK/lean438_inlines.o")
+    fi
     /usr/bin/libtool -static -o "$out" "${PARTS[@]}" 2>/dev/null
   fi
-  SAID="${SAID:+$SAID; }libleanrt.a with ${FOLD[*]} folded in"
+  SHIM_NOTE=""
+  if [ "$NEED_SILICON_INLINES" = 1 ]; then SHIM_NOTE=" + lean438 inline shims"; fi
+  SAID="${SAID:+$SAID; }libleanrt.a with ${FOLD[*]}$SHIM_NOTE"
 fi
 echo "$STAMP" > "$OUT/lib/.platform"
 echo "ios-toolchain-libs: $OUT/lib ($PLATFORM): $SAID"

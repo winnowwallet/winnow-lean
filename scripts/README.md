@@ -7,7 +7,10 @@ CI is LeanNative's reusable `ios-app` workflow (`.github/workflows/ci.yml` calls
 `LeanApp/.lake/packages/leannative/framework/native/ci`. These are Winnow's own:
 
 - [build-ios](build-ios) builds the Lean app from a clean checkout with LeanNative's `build-ios`, after the census
-  list (`build-ios <Debug|Release> [iossim|ios]`; `PREPARE_ONLY=1` stops before xcodebuild).
+  list (`build-ios <Debug|Release> [iossim|ios]`; `PREPARE_ONLY=1` stops before xcodebuild; `LEAN_SILICON=1`
+  compiles natively with the pinned `lean-silicon v0.2.2` release via [install-lean-silicon](install-lean-silicon)).
+- [install-lean-silicon](install-lean-silicon) downloads and SHA-256-verifies (both archive and binary) the pinned
+  `leanplusplus/lean-silicon v0.2.2` release for `darwin-arm64` / `linux-x86_64` and prints its binary path.
 - [check-core](check-core) holds the core library's import closure (`WinnowCore`, `Lean/WinnowCore.lean`:
   transaction review without seed phrases, Unicode tables, coin selection, wallet naming or I/O) to the list of
   modules it allows, so the core does not grow back; CI runs it. `--measure MOD...` prints a closure's module
@@ -26,10 +29,12 @@ CI is LeanNative's reusable `ios-app` workflow (`.github/workflows/ci.yml` calls
 - [ci-regtest](ci-regtest) runs io-test, backend-test, multisig-differential, card-regtest and
   segwit-regtest against a disposable regtest bitcoind (CI's `lean` job).
 - [audit-secret-keys](audit-secret-keys) puts the compiled code a secret key passes through, when its public key
-  is derived and when it signs (BIP 340), to the Lean fork's binary audit (`lean-bincheck`): arm64, strict, on `secpct-test` or any binary given with
-  `--binary` (the app's); `--x86-64` for the fork's x86-64 ELF audit of the secret modules; `--leak` to see the
-  compiler and the audit each refuse the leak in `Lean/SecretLeak/`. `docs/secpct-secret-v1-migration.md`,
-  sections 8 and 9, has the results.
+  is derived and when it signs (BIP 340 and ECDSA), to the Lean fork's binary audit (`lean-bincheck`): arm64,
+  strict (`sail-audit` on Mach-O), on `secpct-test` or any binary given with `--binary` (the app's); `--silicon`
+  to compile all 5 `SecpCt.Secret*` modules purely through the pinned `lean-silicon v0.2.2` compiler and audit the
+  resulting ARM64 Mach-O dylib; `--x86-64` for the fork's x86-64 ELF audit of the secret modules; `--leak` to see
+  the compiler and the audit each refuse the leak in `Lean/SecretLeak/`. `docs/secpct-secret-v1-migration.md`,
+  sections 8 to 10, has the results.
 - [beta-feedback](beta-feedback) reads TestFlight's screenshot and crash feedback from App Store Connect: the photos
   and crash logs testers send, what they wrote, the build and the device. `pull` runs the workflow that holds
   the key (`.github/workflows/beta-feedback.yml`), downloads the one sealed file it uploads and opens it under

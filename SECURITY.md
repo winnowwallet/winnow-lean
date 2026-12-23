@@ -31,28 +31,25 @@ checked) is handled plainly. The rest of the wallet reaches it through
 `Nat` and cannot be printed or compared.
 
 Each operation is proved against the curve as specified
-(`Lean/SecpCt/Gate.lean`: 605 theorems, no axiom beyond Lean's three, assuming
-only that P is prime). The proofs are about the source. The compiled code is
-held to answers computed without it (`Lean/Vectors/secp-known-answers.json`, by
-`scripts/secp-vectors`; the vectors of BIP340, BIP32, BIP341 and BIP352;
-signatures OpenSSL made) and to Bitcoin Core on regtest. Nothing that ships is a
-second implementation to compare with. A signature is still verified before it
-leaves, by code that shares the field and point arithmetic with the signing it
-checks; what that check accepting means is itself proved (`verify_sound`,
-`Ecdsa.verify_sound`).
+(`Lean/SecpCt/Gate.lean`: over 1,100 theorems, no axiom beyond Lean's three; primality of both `P` and `N`,
+the curve's abelian group law, and generator order `N` are proved unconditionally in
+`Lean/Secp/Proofs/Primes.lean` and `Lean/Secp/Proofs/Group.lean`). The proofs are about the source. The
+compiled code is held to answers computed without it (`Lean/Vectors/secp-known-answers.json`, by
+`scripts/secp-vectors`; the vectors of BIP340, BIP32, BIP341 and BIP352; signatures OpenSSL made) and to
+Bitcoin Core on regtest. Nothing that ships is a second implementation to compare with. A signature is still
+verified before it leaves, by code that shares the field and point arithmetic with the signing it checks;
+what that check accepting means is itself proved (`verify_sound`, `Ecdsa.verify_sound`).
 
-What the proofs and tests say is that the answers are right. That the timing
-does not depend on a key is a property of compiled code, and it has been checked
-only for another build of this source (Linux on x86-64, under Valgrind with the
-key marked as unknown), not for the builds this app ships (arm64, with Lean's
-own runtime, whose byte arrays and reference counts the code uses). So the app
-does not rely on it, and the list below is what it relies on for every
-signature.
+What the proofs and tests say is that the answers are right. Secret keys, nonces, signing (BIP 340 and
+ECDSA), Taproot tweaks, and scalar arithmetic run in `@[secret]` linear cells checked by the Lean++ compiler
+and audited on compiled ARM64 binaries by `lean-bincheck` (`scripts/audit-secret-keys`,
+`docs/secpct-secret-v1-migration.md`). Even so, the app does not rely on constant-time execution alone, and
+the list below is what it relies on for every signature.
 
-The AES code behind backup encryption (`Lean/Winnow/Crypto/AES.lean`,
-`AESGCM.lean`) is not constant-time: it looks up tables by secret bytes. It is
-checked by published test vectors and against CryptoKit, so its answers are
-right; only its timing can leak.
+The AES code behind backup encryption (`Lean/Winnow/Crypto/AES.lean`, `AESGCM.lean`) computes `SubBytes` and
+`MixColumns` algebraically and branchlessly without secret-indexed S-box or T-table lookups, and is checked
+against FIPS 197, Wycheproof, and CryptoKit test vectors. It is not a hardware-accelerated AES implementation
+and is not audited by `lean-bincheck`.
 
 That is an acceptable risk for this app because of how it is used:
 

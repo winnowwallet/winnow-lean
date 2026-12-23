@@ -9,6 +9,10 @@
 # build/census/peers.json is missing; IMPORT_CENSUS=1 forces it and IMPORT_CENSUS=0 skips it. LeanNative's
 # variables apply (PREPARE_ONLY=1, BUILD_LOG, DERIVED_DATA). A device build without xcodebuild arguments is
 # unsigned.
+#
+# Set `LEAN_SILICON=1` (or a verified binary path) to compile Lean modules and the stdlib natively with the
+# pinned `lean-silicon v0.2.2` release (`scripts/install-lean-silicon`), defaulting to strict mode
+# (`LEAN_SILICON_STRICT=1`) and keeping Lean's libuv/GMP/CaDiCaL runtime (`LEAN_SILICON_RT=0`).
 set -euo pipefail
 CONFIG="${1:?Debug or Release}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -20,6 +24,14 @@ case "${IMPORT_CENSUS-}" in
 esac
 [ -f "$ROOT/build/census/peers.json" ] || IMPORT=1
 if [ "$IMPORT" = 1 ]; then "$ROOT/scripts/import-census"; fi
+if [ "${LEAN_SILICON:-}" = 1 ]; then
+  LEAN_SILICON="$("$ROOT/scripts/install-lean-silicon")"
+fi
+if [ -n "${LEAN_SILICON:-}" ]; then
+  export LEAN_SILICON
+  export LEAN_SILICON_STRICT="${LEAN_SILICON_STRICT:-1}"
+  export LEAN_SILICON_RT="${LEAN_SILICON_RT:-0}"
+fi
 (cd "$ROOT/LeanApp" && lake env true)
 # a toolchain that is a Lean build directory has no libuv.a and libgmp.a of its own (scripts/ios-toolchain-libs)
 case "${2:-iossim}" in iossim|ios) "$ROOT/scripts/ios-toolchain-libs" "${2:-iossim}" ;; esac

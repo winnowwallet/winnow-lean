@@ -25,19 +25,28 @@ def absorb (p : @& ByteArray) (off n : Nat) (s : @* SecretSha256) : @* SecretSha
 
 end SecretSha256
 
-/-- The number a BIP 340 signature is made with, before its sign is settled: the tagged hash
-`BIP0340/nonce` of (the key's bytes exclusive-or `auxHash`) ‖ `px` ‖ `message`, as a scalar. `auxHash` is the
-tagged hash of the fresh randomness and `px` the public key's x, 32 bytes each.
+/-- Tagged nonce derivation on a secret SHA-256 cell: `Sha256.tagged tag (xor32 d.bytes auxHash ‖ second32 ‖ message)`
+as a scalar. `auxHash` and `second32` are 32 bytes each (e.g. `px` for BIP 340 or `digest` for ECDSA).
 
 The first block of that hash is the tag's hash twice and has no secret in it, so it is compressed in the
-open. The second holds the key: it is put together and compressed in the cell. The rest is the message and
+open. The second holds the key: it is put together and compressed in the cell. The rest is `message` and
 the padding, which are not secret, taken into a chaining value that is. -/
-def SecretSc.nonce (d : @& SecretSc) (auxHash px message : @& ByteArray) : @* SecretSc :=
-  let tag := Secp.Sha256.hash "BIP0340/nonce".toUTF8
-  let s := SecretSha256.ofState (Secp.Sha256.compress Secp.Sha256.H0 (tag ++ tag) 0)
-  let s := SecretSha256.compress (SecretSha256.keyBlock d (Sha256.blockAt (auxHash ++ px) 0) s)
+def SecretSc.taggedNonce (tag : String) (d : @& SecretSc) (auxHash second32 message : @& ByteArray) : @* SecretSc :=
+  let tagHash := Secp.Sha256.hash tag.toUTF8
+  let s := SecretSha256.ofState (Secp.Sha256.compress Secp.Sha256.H0 (tagHash ++ tagHash) 0)
+  let s := SecretSha256.compress (SecretSha256.keyBlock d (Sha256.blockAt (auxHash ++ second32) 0) s)
   let rest := message ++ Sha256.padTail (128 + message.size)
   let s := SecretSha256.absorb rest 0 (rest.size / 64) s
   SecretSha256.digestInPlace s (SecretSc.ofSc Sc.zero)
+
+/-- The number a BIP 340 signature is made with, before its sign is settled: the tagged hash
+`BIP0340/nonce` of (the key's bytes exclusive-or `auxHash`) ‖ `px` ‖ `message`, as a scalar. -/
+def SecretSc.nonce (d : @& SecretSc) (auxHash px message : @& ByteArray) : @* SecretSc :=
+  SecretSc.taggedNonce "BIP0340/nonce" d auxHash px message
+
+/-- The secret nonce an ECDSA signature is made with: the tagged hash `winnow/ecdsa/nonce` of
+(the key's bytes exclusive-or `auxHash`) ‖ `digest`, as a scalar. -/
+def SecretSc.ecdsaNonce (d : @& SecretSc) (auxHash digest : @& ByteArray) : @* SecretSc :=
+  SecretSc.taggedNonce "winnow/ecdsa/nonce" d auxHash digest ByteArray.empty
 
 end SecpCt

@@ -85,8 +85,9 @@ def shellKeyStore (ask : Ask) (service : String := walletService) (userPresence 
     | .ok a => pure a
     | .error e => throw (keychainError e)
   { store := fun secret id => do
-      let some _ := String.fromUTF8? secret.serialized | throw .malformedSecret
-      match ← call (Client.Keychain.add (guarded id) secret.serialized) with
+      let payload := secret.serialized
+      unless ByteArray.validateUTF8 payload do throw .malformedSecret
+      match ← call (Client.Keychain.add (guarded id) payload) with
       | .added => pure ()
       | .alreadyExists => throw (.alreadyExists id)
     load := fun id => do

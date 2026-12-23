@@ -40,7 +40,7 @@ def KeyPathSpendable (secret scriptPubKey : ByteArray) : Prop :=
     scriptPubKey = p2trScript (xonlyBytes p) ∧
     (∀ msg aux sig, schnorrSign d msg aux = .ok sig → schnorrVerify (xonlyBytes p) msg sig = .ok true) ∧
     (∀ msg aux, aux.size = 32 →
-      bip340Nonce (SecpCt.evenKey d.scalar).bytes (xonlyBytes p) msg aux ≠ 0 →
+      bip340Nonce (SecpCt.evenKey d.toSc).bytes (xonlyBytes p) msg aux ≠ 0 →
       ∃ sig, schnorrSign d msg aux = .ok sig ∧ schnorrVerify (xonlyBytes p) msg sig = .ok true)
 
 /-- BIP 341 verifier reconstruction of the Taproot Merkle root from a leaf script and control-block path. -/

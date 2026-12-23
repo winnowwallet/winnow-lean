@@ -310,6 +310,11 @@ theorem pointAdd_spec {p q : Affine} {t : Sc} (good : p.Good) (h : pointAdd p t 
     (rep_add (Spec.smul_onCurve _ Spec.G_onCurve) good.2.2 (mulPublic_rep t Spec.G_onCurve rep_generator)
       (Affine.rep good)) h
 
+/-- **`k·P` under secret types is `pointMul`.** -/
+theorem pointMulSecret_eq (k : SecretSc) (p : Affine) : pointMulSecret k p = pointMul k.toSc p := by
+  rw [pointMulSecret, SecretSc.mulAffine_eq]
+  rfl
+
 /-- **`k·P`**, for any point of the curve this library has read. -/
 theorem pointMul_spec {p q : Affine} {k : Sc} (good : p.Good) (h : pointMul k p = some q) :
     Spec.smul k.toNat p.spec = q.spec ∧ q.Good :=
@@ -333,6 +338,14 @@ theorem combine_spec {points : List Affine} {q : Affine} (good : ∀ p ∈ point
     points.foldl (fun sum p => Spec.add sum p.spec) .inf = q.spec ∧ q.Good :=
   have ⟨curve, rep⟩ := sum_rep points good Point.infinity .inf trivial rep_infinity
   toAffine?_spec curve rep h
+
+/-- **`evenKeySecret` under secret types is `evenKey`.** -/
+theorem evenKeySecret_toSc (d : SecretSc) : (evenKeySecret d).toSc = evenKey d.toSc := by
+  unfold evenKeySecret evenKey
+  rw [SecretSc.mulAffine_eq]
+  rw [SecretSc.negIfInPlace_toSc (Fe.isOdd_bit _)]
+  rw [SecretSc.chooseInPlace_toSc (Or.inr rfl), Sc.choose_one]
+  rfl
 
 /-- **The key with the even y.** For a secret `d` below N whose public point is `(x, y)`, `evenKey d` is `d`
 if `y` is even and `N − d` if it is odd. -/
@@ -593,6 +606,7 @@ theorem Ecdsa.signVerified_verifies {secret digest aux signature : ByteArray}
     Ecdsa.sign secret digest aux = some signature ∧
     ∃ key, publicPoint (Sc.ofBytes secret) = some key ∧ Ecdsa.verify signature digest key.compressed = true := by
   unfold Ecdsa.signVerified at h
+  rw [publicPointSecret_eq, SecretSc.load_reduce] at h
   obtain ⟨made, checked⟩ := Option.filter_eq_some_iff.mp h
   exact ⟨made, (Option.any_eq_true _ _).mp checked⟩
 

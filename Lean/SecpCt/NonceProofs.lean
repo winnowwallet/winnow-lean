@@ -443,19 +443,34 @@ theorem hash_size32 (m : ByteArray) : (Secp.Sha256.hash m).size = 32 := by
 
 theorem tagged_size32 (tag : String) (m : ByteArray) : (Secp.Sha256.tagged tag m).size = 32 := hash_size32 _
 
+/-- **Tagged nonce derivation on a secret cell is the reference's tagged hash.** -/
+theorem SecretSc.taggedNonce_toSc (tag : String) (d : SecretSc) (A second32 m : ByteArray)
+    (hA : A.size = 32) (h2 : second32.size = 32) :
+    (SecretSc.taggedNonce tag d A second32 m).toSc =
+      Sc.ofBytes (Secp.Sha256.tagged tag (xor32 d.toSc.bytes A ++ second32 ++ m)) := by
+  have tsize := hash_size32 tag.toUTF8
+  simp only [SecretSc.taggedNonce, Secp.Sha256.tagged]
+  generalize Secp.Sha256.hash tag.toUTF8 = t at tsize ⊢
+  have hX := xor32_size d.toSc.bytes A (Sc.bytes_size32 _) hA
+  rw [SecretSha256.digestInPlace_toSc, SecretSha256.absorb_chain _ _ _ _ (by omega),
+    SecretSha256.compress_keyBlock d A second32 hA h2, SecretSha256.ofState_chain,
+    show t ++ t ++ (xor32 d.toSc.bytes A ++ second32 ++ m) = (t ++ t) ++ (xor32 d.toSc.bytes A ++ second32) ++ m by
+      simp only [ByteArray.append_assoc],
+    Sha256.hash_two_blocks (t ++ t) (xor32 d.toSc.bytes A ++ second32) m (by rw [ByteArray.size_append]; omega)
+      (by rw [ByteArray.size_append]; omega)]
+
 /-- **The secret number of a signature, hashed on the cell, is BIP 340's.** -/
 theorem SecretSc.nonce_toSc (d : SecretSc) (A px m : ByteArray) (hA : A.size = 32) (hpx : px.size = 32) :
     (SecretSc.nonce d A px m).toSc =
-      Sc.ofBytes (Secp.Sha256.tagged "BIP0340/nonce" (xor32 d.toSc.bytes A ++ px ++ m)) := by
-  have tsize := hash_size32 "BIP0340/nonce".toUTF8
-  simp only [SecretSc.nonce, Secp.Sha256.tagged]
-  generalize Secp.Sha256.hash "BIP0340/nonce".toUTF8 = t at tsize ⊢
-  have hX := xor32_size d.toSc.bytes A (Sc.bytes_size32 _) hA
-  rw [SecretSha256.digestInPlace_toSc, SecretSha256.absorb_chain _ _ _ _ (by omega),
-    SecretSha256.compress_keyBlock d A px hA hpx, SecretSha256.ofState_chain,
-    show t ++ t ++ (xor32 d.toSc.bytes A ++ px ++ m) = (t ++ t) ++ (xor32 d.toSc.bytes A ++ px) ++ m by
-      simp only [ByteArray.append_assoc],
-    Sha256.hash_two_blocks (t ++ t) (xor32 d.toSc.bytes A ++ px) m (by rw [ByteArray.size_append]; omega)
-      (by rw [ByteArray.size_append]; omega)]
+      Sc.ofBytes (Secp.Sha256.tagged "BIP0340/nonce" (xor32 d.toSc.bytes A ++ px ++ m)) :=
+  SecretSc.taggedNonce_toSc "BIP0340/nonce" d A px m hA hpx
+
+/-- **The secret nonce of an ECDSA signature, hashed on the cell, is the reference's.** -/
+theorem SecretSc.ecdsaNonce_toSc (d : SecretSc) (A digest : ByteArray) (hA : A.size = 32) (hdig : digest.size = 32) :
+    (SecretSc.ecdsaNonce d A digest).toSc =
+      Sc.ofBytes (Secp.Sha256.tagged "winnow/ecdsa/nonce" (xor32 d.toSc.bytes A ++ digest)) := by
+  have h := SecretSc.taggedNonce_toSc "winnow/ecdsa/nonce" d A digest ByteArray.empty hA hdig
+  rw [ByteArray.append_empty] at h
+  exact h
 
 end SecpCt

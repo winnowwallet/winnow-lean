@@ -35,21 +35,46 @@ namespace SecpCt.Ecdsa
 
 open Secp (Sha256.tagged)
 
-/-- `r` and `s`, 32 bytes each, for a 32-byte `secret`, a 32-byte `digest` and 32 bytes `aux`, and whether
-they are a signature: the bytes were a key and none of `k`, `r` and `s` was zero. Does all of its arithmetic
-whatever it is given; the inputs must already have the right sizes. This is what is run with the key marked
-as unknown to check compiled code under Valgrind. -/
-def signRaw (secret digest aux : ByteArray) : ByteArray × UInt64 :=
-  let d := Sc.ofBytes secret
-  let z := Sc.ofBytes digest
-  let t := xor32 d.bytes (Sha256.tagged "winnow/ecdsa/aux" aux)
-  let k := Sc.ofBytes (Sha256.tagged "winnow/ecdsa/nonce" (t ++ digest))
-  let (rx, _, _) := (Point.mulGenerator k).affine
+/-- `r` and `s`, 32 bytes each, for a key lent from its secret cell `raw`, a 32-byte `digest`, and 32 bytes
+`aux`, and whether they are a signature: the words were a key and none of `k`, `r`, and `s` was zero.
+
+The key, nonce `k`, inverse `k⁻¹`, product `r·d`, sum `z + r·d`, and low-S normalization all stay in
+`@[secret]` cells that are zeroed when dropped. What leaves: `R`'s coordinates, `r`, `s`, and the validity
+verdict bits. -/
+def signCell (raw : @& SecretSc) (digest aux : ByteArray) : ByteArray × UInt64 :=
+  let ok := SecretSc.isKey raw
+  let d := SecretSc.reduceInPlace (SecretSc.chooseInPlace 1 raw (SecretSc.ofSc Sc.zero))
+  let z := SecretSc.ofSc (Sc.ofBytes digest)
+  let k := SecretSc.ecdsaNonce d (Sha256.tagged "winnow/ecdsa/aux" aux) digest
+  let kZero := SecretSc.isZero k
+  let (rx, _, _) := SecretSc.mulAffine k Point.generator
   -- R's x is below P, which is below 2N: one subtraction of N brings it below N
   let r := Sc.reduceOnce rx.a0 rx.a1 rx.a2 rx.a3 0
-  let s0 := Sc.mul (Sc.inv k) (Sc.add z (Sc.mul r d))
-  let s := Sc.negIf (Sc.isHigh s0) s0
-  (r.bytes ++ s.bytes, Sc.isKey secret &&& (k.isZero ^^^ 1) &&& (r.isZero ^^^ 1) &&& (s.isZero ^^^ 1))
+  let rCell := SecretSc.ofSc r
+  let wide1 := SecretWide.mulInPlace rCell (SecretWide.setLowInPlace d (SecretWide.filled 0))
+  let rd := SecretSc.reduceWideInPlace wide1 (SecretSc.ofSc Sc.zero)
+  let num := SecretSc.addInPlace z rd
+  let kInv := SecretSc.inv k
+  let wide2 := SecretWide.mulInPlace kInv (SecretWide.setLowInPlace num (SecretWide.filled 0))
+  let s0 := SecretSc.reduceWideInPlace wide2 (SecretSc.ofSc Sc.zero)
+  let sCell := SecretSc.lowSInPlace s0
+  let sZero := SecretSc.isZero sCell
+  let s := SecretSc.reveal sCell
+  (r.bytes ++ s.bytes, ok &&& (kZero ^^^ 1) &&& (r.isZero ^^^ 1) &&& (sZero ^^^ 1))
+
+/-- `r` and `s`, 32 bytes each, for a 32-byte `secret`, a 32-byte `digest` and 32 bytes `aux`, and whether
+they are a signature: the bytes were a key and none of `k`, `r` and `s` was zero. The bytes are read into a
+secret cell and signed there (`signCell`). -/
+def signRaw (secret digest aux : ByteArray) : ByteArray × UInt64 :=
+  signCell (SecretSc.load secret) digest aux
+
+/-- The ECDSA signature of `digest` under a key already in a secret cell `d`, as `r` then `s`, 64 bytes,
+with `s` in the lower half and `aux` as 32 bytes of fresh randomness. `none` if `d` is not a key, or `digest`
+or `aux` is not 32 bytes. -/
+def signSecret (d : @& SecretSc) (digest aux : ByteArray) : Option ByteArray :=
+  if digest.size != 32 || aux.size != 32 then none else
+  let (signature, ok) := signCell d digest aux
+  if ok == 1 then some signature else none
 
 /-- The ECDSA signature of `digest` under `secret`, as `r` then `s`, 64 bytes, with `s` in the lower half
 and `aux` as the 32 bytes of fresh randomness. `none` if `secret` is not a key, or the digest or `aux` is
@@ -93,6 +118,12 @@ def verify (signature digest key : ByteArray) : Bool :=
 /-- The signature `sign` makes, checked under the signer's own public key before it is returned. -/
 def signVerified (secret digest aux : ByteArray) : Option ByteArray :=
   (sign secret digest aux).filter fun signature =>
-    (publicPoint (Sc.ofBytes secret)).any fun key => verify signature digest key.compressed
+    (publicPointSecret (SecretSc.reduceInPlace (SecretSc.load secret))).any fun key =>
+      verify signature digest key.compressed
+
+/-- `signVerified` for a key already in a secret cell: lent from the cell and never written out as bytes. -/
+def signVerifiedSecret (d : @& SecretSc) (digest aux : ByteArray) : Option ByteArray :=
+  (signSecret d digest aux).filter fun signature =>
+    (publicPointSecret d).any fun key => verify signature digest key.compressed
 
 end SecpCt.Ecdsa

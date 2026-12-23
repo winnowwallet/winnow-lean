@@ -203,7 +203,7 @@ theorem Taproot.branchHash_comm (a b : ByteArray) :
 private to `Winnow/Keys/Secp256k1.lean`, whose functions check it); the theorems take it as a hypothesis, and
 `secretOf_valid`, `privateAdd_valid` and `keypairXonlyAdd_valid` discharge it for the keys those return. -/
 def _root_.Winnow.Keys.Secret.Valid (d : Secret) : Prop :=
-  0 < d.scalar.toNat ∧ d.scalar.toNat < SecpCt.N
+  0 < d.toSc.toNat ∧ d.toSc.toNat < SecpCt.N
 
 /-! ### A key under secret types is the scalar it was
 
@@ -212,9 +212,11 @@ written for the fork compiler's ownership rules: explicit matches, an error made
 on. What each computes has not changed. These say so, each in the words its definition had before, and the
 theorems below are proved from them. -/
 
-theorem Secret.scalar_withScalar (s : SecpCt.Sc) : (Secret.withScalar s).scalar = s := rfl
+theorem Secret.toSc_withScalar (s : SecpCt.Sc) : (Secret.withScalar s).toSc = s := rfl
 
-theorem Secret.withScalar_scalar (d : Secret) : Secret.withScalar d.scalar = d := by
+theorem Secret.bytes_eq (d : Secret) : d.bytes = d.toSc.bytes := SecpCt.SecretSc.toBytes_eq d.key
+
+theorem Secret.withScalar_toSc (d : Secret) : Secret.withScalar d.toSc = d := by
   cases d
   rename_i key
   cases key
@@ -243,7 +245,7 @@ theorem secretOf_def (b : ByteArray) :
       rfl
     · rfl
 
-theorem pointOfSecret_def (d : Secret) : pointOfSecret d = found (SecpCt.publicPoint d.scalar) := by
+theorem pointOfSecret_def (d : Secret) : pointOfSecret d = found (SecpCt.publicPoint d.toSc) := by
   unfold pointOfSecret
   rw [SecpCt.publicPointSecret_eq]
   rfl
@@ -253,38 +255,64 @@ Lending the key from its cell changes nothing in what is signed. -/
 theorem schnorrSign_def (d : Secret) (msg aux : ByteArray) :
     schnorrSign d msg aux =
       (if aux.size != 32 then throw .incorrectParameterSize else found (SecpCt.signVerified d.bytes msg aux)) := by
-  unfold schnorrSign
-  rw [SecpCt.signVerifiedSecret_eq]
-  rfl
+  unfold schnorrSign Secret.bytes
+  rw [SecpCt.signVerifiedSecret_eq, SecpCt.SecretSc.toBytes_eq]
 
-theorem Secret.sumOf_def (base : SecpCt.Sc) (tweak : PK SecpCt.Sc) :
+theorem Secret.sumOf_def (base : SecpCt.SecretSc) (tweak : PK SecpCt.Sc) :
     Secret.sumOf base tweak = (do
       let t ← tweak
-      let s := SecpCt.Sc.add base t
+      let s := SecpCt.Sc.add base.toSc t
       if s.isZero == 1 then throw .underlyingCryptoError else pure (Secret.withScalar s)) := by
   cases tweak with
   | error e =>
     rw [error_bind]
     show Except.error e.again = Except.error e
     rw [P256KError.again_eq]
-  | ok t => rfl
+  | ok t =>
+    rw [ok_bind]
+    have hs : (SecpCt.SecretSc.addInPlace base (SecpCt.SecretSc.ofSc t)).toSc = SecpCt.Sc.add base.toSc t :=
+      SecpCt.SecretSc.addInPlace_toSc base (SecpCt.SecretSc.ofSc t)
+    have hz : SecpCt.SecretSc.isZero (SecpCt.SecretSc.addInPlace base (SecpCt.SecretSc.ofSc t)) =
+        (SecpCt.Sc.add base.toSc t).isZero := by
+      rw [SecpCt.SecretSc.isZero_eq, hs]
+    have hcell : SecpCt.SecretSc.addInPlace base (SecpCt.SecretSc.ofSc t) =
+        SecpCt.SecretSc.ofSc (SecpCt.Sc.add base.toSc t) := by
+      generalize SecpCt.SecretSc.addInPlace base (SecpCt.SecretSc.ofSc t) = c at hs ⊢
+      cases c
+      rw [← hs]
+      rfl
+    change (if (SecpCt.SecretSc.isZero (SecpCt.SecretSc.addInPlace base (SecpCt.SecretSc.ofSc t)) == 1) = true
+            then (throw P256KError.underlyingCryptoError : PK Secret)
+            else pure (Secret.ofCell (SecpCt.SecretSc.addInPlace base (SecpCt.SecretSc.ofSc t)))) = _
+    rw [hz, hcell]
+    rfl
 
 theorem privateAdd_def (d : Secret) (tw : ByteArray) :
     privateAdd d tw = (do
-      let s := SecpCt.Sc.add d.scalar (← tweak32 tw)
+      let s := SecpCt.Sc.add d.toSc (← tweak32 tw)
       if s.isZero == 1 then throw .underlyingCryptoError else pure (Secret.withScalar s)) :=
-  Secret.sumOf_def d.scalar (tweak32 tw)
+  Secret.sumOf_def d.key (tweak32 tw)
 
-theorem privateNegate_def (d : Secret) : privateNegate d = Secret.withScalar (SecpCt.Sc.neg d.scalar) := by
-  unfold privateNegate Secret.withScalar
+theorem privateNegate_def (d : Secret) : privateNegate d = Secret.withScalar (SecpCt.Sc.neg d.toSc) := by
+  unfold privateNegate Secret.withScalar Secret.toSc
+  have hcopy := SecpCt.SecretSc.chooseInPlace_toSc (Or.inr rfl) d.key (SecpCt.SecretSc.ofSc SecpCt.Sc.zero)
+  rw [SecpCt.Sc.choose_one] at hcopy
+  have hneg := SecpCt.SecretSc.negIfInPlace_toSc (Or.inr rfl)
+    (SecpCt.SecretSc.chooseInPlace 1 d.key (SecpCt.SecretSc.ofSc SecpCt.Sc.zero))
+  rw [SecpCt.Sc.negIf_one, hcopy] at hneg
+  generalize SecpCt.SecretSc.negIfInPlace 1 (SecpCt.SecretSc.chooseInPlace 1 d.key (SecpCt.SecretSc.ofSc SecpCt.Sc.zero)) = c at hneg ⊢
+  cases c
+  rw [← hneg]
   rfl
 
 theorem keypairXonlyAdd_def (d : Secret) (tw : ByteArray) :
     keypairXonlyAdd d tw = (do
       let t ← tweak32 tw
-      let s := SecpCt.Sc.add (SecpCt.evenKey d.scalar) t
-      if s.isZero == 1 then throw .underlyingCryptoError else pure (Secret.withScalar s)) :=
-  Secret.sumOf_def (SecpCt.evenKey d.scalar) (tweak32 tw)
+      let s := SecpCt.Sc.add (SecpCt.evenKey d.toSc) t
+      if s.isZero == 1 then throw .underlyingCryptoError else pure (Secret.withScalar s)) := by
+  have h := Secret.sumOf_def (SecpCt.evenKeySecret d.key) (tweak32 tw)
+  rw [SecpCt.evenKeySecret_toSc] at h
+  exact h
 
 private theorem found_some {α : Type} (a : α) : found (some a) = .ok a := rfl
 private theorem found_none {α : Type} : found (none : Option α) = .error .underlyingCryptoError := rfl
@@ -304,12 +332,12 @@ private theorem Sc.neg_neg {x : SecpCt.Sc} (hx : x.toNat < SecpCt.N) :
   · have hsub1 : (SecpCt.N - x.toNat) % SecpCt.N = SecpCt.N - x.toNat := Nat.mod_eq_of_lt (by omega)
     rw [hsub1, show SecpCt.N - (SecpCt.N - x.toNat) = x.toNat by omega, Nat.mod_eq_of_lt hx]
 
-private theorem privateNegate_involutive {d : Secret} (hd : d.scalar.toNat < SecpCt.N) :
+private theorem privateNegate_involutive {d : Secret} (hd : d.toSc.toNat < SecpCt.N) :
     privateNegate (privateNegate d) = d := by
-  rw [privateNegate_def, privateNegate_def, Secret.scalar_withScalar, Sc.neg_neg hd, Secret.withScalar_scalar]
+  rw [privateNegate_def, privateNegate_def, Secret.toSc_withScalar, Sc.neg_neg hd, Secret.withScalar_toSc]
 
 theorem Secret.ext_below {a b : Secret}
-    (ha : a.scalar.toNat < SecpCt.N) (hb : b.scalar.toNat < SecpCt.N) (h : a.scalar = b.scalar) :
+    (ha : a.toSc.toNat < SecpCt.N) (hb : b.toSc.toNat < SecpCt.N) (h : a.toSc = b.toSc) :
     a = b := by
   have hneg : privateNegate a = privateNegate b := by rw [privateNegate_def, privateNegate_def, h]
   rw [← privateNegate_involutive ha, ← privateNegate_involutive hb, hneg]
@@ -324,24 +352,26 @@ theorem isValidSecret_iff (b : ByteArray) :
   · simp [hsz]
 
 theorem secretOf_valid {b : ByteArray} {d : Secret} (h : secretOf b = .ok d) :
-    d.Valid ∧ d.bytes = b ∧ b.size = 32 ∧ d.scalar.toNat = Secp.fromBE b := by
+    d.Valid ∧ d.bytes = b ∧ b.size = 32 ∧ d.toSc.toNat = Secp.fromBE b := by
   rw [secretOf_def] at h
   by_cases hsz : b.size = 32
   · simp only [hsz, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte] at h
     by_cases hk : SecpCt.Sc.isKey b == 1
     · simp only [hk, ↓reduceIte] at h
       injection h with hd
-      have hsc : d.scalar = SecpCt.Sc.ofBytes b := congrArg Secret.scalar hd.symm
+      have hsc : d.toSc = SecpCt.Sc.ofBytes b := congrArg Secret.toSc hd.symm
       simp only [beq_iff_eq] at hk
       rw [SecpCt.Sc.isKey_spec b hsz] at hk
       have hrange : 0 < Secp.fromBE b ∧ Secp.fromBE b < SecpCt.N := by
         split at hk
         · assumption
         · exact absurd hk (by decide)
-      have hnat : d.scalar.toNat = Secp.fromBE b := by
+      have hnat : d.toSc.toNat = Secp.fromBE b := by
         rw [hsc, SecpCt.Sc.ofBytes_spec b hsz, Nat.mod_eq_of_lt hrange.2]
       have hbytes : d.bytes = b := by
         unfold Secret.bytes
+        rw [SecpCt.SecretSc.toBytes_eq]
+        change d.toSc.bytes = b
         rw [SecpCt.Sc.bytes_spec, hnat, toBE32_fromBE hsz]
       exact ⟨⟨hnat ▸ hrange.1, hnat ▸ hrange.2⟩, hbytes, hsz, hnat⟩
     · simp [hk, throw_eq] at h
@@ -361,8 +391,8 @@ theorem secretOf_of_isValidSecret {b : ByteArray} (h : isValidSecret b = true) :
   exact ⟨d, hd, hval, hbytes⟩
 
 theorem secretOf_bytes {d : Secret} (hd : d.Valid) : secretOf d.bytes = .ok d := by
-  have hsz : d.bytes.size = 32 := SecpCt.Sc.bytes_size d.scalar
-  have hfb : Secp.fromBE d.bytes = d.scalar.toNat := SecpCt.Sc.fromBE_bytes d.scalar
+  have hsz : d.bytes.size = 32 := by rw [Secret.bytes_eq]; exact SecpCt.Sc.bytes_size d.toSc
+  have hfb : Secp.fromBE d.bytes = d.toSc.toNat := by rw [Secret.bytes_eq]; exact SecpCt.Sc.fromBE_bytes d.toSc
   have hvis : isValidSecret d.bytes = true := (isValidSecret_iff d.bytes).mpr
     ⟨hsz, by rw [hfb]; exact hd.1, by rw [hfb]; exact hd.2⟩
   obtain ⟨d', hd', hval', _⟩ := secretOf_of_isValidSecret hvis
@@ -372,13 +402,13 @@ theorem secretOf_bytes {d : Secret} (hd : d.Valid) : secretOf d.bytes = .ok d :=
   exact hd'
 
 theorem pointOfSecret_complete {d : Secret} (hd : d.Valid) :
-    ∃ p : Point, pointOfSecret d = .ok p ∧ p.Good ∧ p.spec = Spec.smul d.scalar.toNat Spec.G := by
+    ∃ p : Point, pointOfSecret d = .ok p ∧ p.Good ∧ p.spec = Spec.smul d.toSc.toNat Spec.G := by
   obtain ⟨p, hp, hspec, hgood⟩ := SecpCt.publicPoint_complete hd.1 hd.2
   refine ⟨p, ?_, hgood, hspec⟩
   rw [pointOfSecret_def, hp]; rfl
 
 theorem pointOfSecret_spec {d : Secret} {p : Point} (hp : pointOfSecret d = .ok p) :
-    p.Good ∧ p.spec = Spec.smul d.scalar.toNat Spec.G := by
+    p.Good ∧ p.spec = Spec.smul d.toSc.toNat Spec.G := by
   rw [pointOfSecret_def] at hp
   obtain ⟨hspec, hgood⟩ := SecpCt.publicPoint_spec (found_ok hp)
   exact ⟨hgood, hspec.symm⟩
@@ -423,7 +453,7 @@ private theorem isZero_iff (s : SecpCt.Sc) : (s.isZero == 1) = true ↔ s.toNat 
 theorem privateAdd_valid {d d' : Secret} {tw : ByteArray}
     (hd : d.Valid) (h : privateAdd d tw = .ok d') :
     d'.Valid ∧ ∃ t : SecpCt.Sc, tweak32 tw = .ok t ∧ t.toNat < SecpCt.N ∧
-      d'.scalar = SecpCt.Sc.add d.scalar t := by
+      d'.toSc = SecpCt.Sc.add d.toSc t := by
   rw [privateAdd_def] at h
   cases htw : tweak32 tw with
   | error e => rw [htw, error_bind] at h; cases h
@@ -435,8 +465,8 @@ theorem privateAdd_valid {d d' : Secret} {tw : ByteArray}
     · rw [throw_eq] at h; cases h
     · rename_i hz
       rw [pure_eq] at h; injection h with h; subst h
-      have hs_lt := SecpCt.Sc.add_lt d.scalar t hd.2 ht_lt
-      have hs_pos : 0 < (SecpCt.Sc.add d.scalar t).toNat :=
+      have hs_lt := SecpCt.Sc.add_lt d.toSc t hd.2 ht_lt
+      have hs_pos : 0 < (SecpCt.Sc.add d.toSc t).toNat :=
         Nat.pos_of_ne_zero fun h0 => hz ((isZero_iff _).mpr h0)
       exact ⟨⟨hs_pos, hs_lt⟩, t, rfl, ht_lt, rfl⟩
 
@@ -457,17 +487,17 @@ theorem publicAdd_eq_privateAdd {d : Secret} {p : Point}
     obtain ⟨_, _, ht_lt⟩ := tweak32_ok htw
     have hlt256 : SecpCt.N < 2 ^ 256 := by decide
     have hsum_spec : Spec.add (Spec.smul t.toNat Spec.G) p.spec =
-        Spec.nsmul (d.scalar.toNat + t.toNat) Spec.G := by
+        Spec.nsmul (d.toSc.toNat + t.toNat) Spec.G := by
       rw [hpspec,
           Spec.smul_eq_nsmul t.toNat (Nat.lt_trans ht_lt hlt256) Spec.G_onCurve,
-          Spec.smul_eq_nsmul d.scalar.toNat (Nat.lt_trans hd.2 hlt256) Spec.G_onCurve,
-          Spec.add_comm, ← Spec.nsmul_add d.scalar.toNat t.toNat Spec.G_onCurve]
-    have hs_nat : (SecpCt.Sc.add d.scalar t).toNat = (d.scalar.toNat + t.toNat) % SecpCt.N :=
-      SecpCt.Sc.add_spec d.scalar t hd.2 ht_lt
+          Spec.smul_eq_nsmul d.toSc.toNat (Nat.lt_trans hd.2 hlt256) Spec.G_onCurve,
+          Spec.add_comm, ← Spec.nsmul_add d.toSc.toNat t.toNat Spec.G_onCurve]
+    have hs_nat : (SecpCt.Sc.add d.toSc t).toNat = (d.toSc.toNat + t.toNat) % SecpCt.N :=
+      SecpCt.Sc.add_spec d.toSc t hd.2 ht_lt
     simp +zetaHave only []
-    generalize SecpCt.Sc.add d.scalar t = s at hs_nat ⊢
+    generalize SecpCt.Sc.add d.toSc t = s at hs_nat ⊢
     have hs_lt : s.toNat < SecpCt.N := by rw [hs_nat]; exact Nat.mod_lt _ (by decide)
-    have hmod : Spec.nsmul (d.scalar.toNat + t.toNat) Spec.G = Spec.nsmul s.toNat Spec.G := by
+    have hmod : Spec.nsmul (d.toSc.toNat + t.toNat) Spec.G = Spec.nsmul s.toNat Spec.G := by
       rw [SecpCt.nsmul_mod_N, ← SecpCt.N_eq, ← hs_nat]
     rw [hmod] at hsum_spec
     by_cases hz : (s.isZero == 1) = true
@@ -497,15 +527,15 @@ theorem publicAdd_eq_privateAdd {d : Secret} {p : Point}
       have hqp' : q = p' := SecpCt.Affine.ext_spec hq_good hp'_good hq_spec
       have hpa : SecpCt.pointAdd p t = some p' := by
         unfold SecpCt.pointAdd; rw [hto, hqp']
-      rw [pointOfSecret_def, Secret.scalar_withScalar]
+      rw [pointOfSecret_def, Secret.toSc_withScalar]
       show found (SecpCt.pointAdd p t) = found (SecpCt.publicPoint s)
       rw [hpa, hp']
 
 /-- The even-y partner of a key is a key. -/
 theorem evenKey_valid {d : Secret} (hd : d.Valid) :
-    0 < (SecpCt.evenKey d.scalar).toNat ∧ (SecpCt.evenKey d.scalar).toNat < SecpCt.N := by
+    0 < (SecpCt.evenKey d.toSc).toNat ∧ (SecpCt.evenKey d.toSc).toNat < SecpCt.N := by
   obtain ⟨p, hp, hpgood, hpspec⟩ := pointOfSecret_complete hd
-  rw [SecpCt.evenKey_spec d.scalar hd.2 (x := p.x.toF) (y := p.y.toF) hpspec.symm]
+  rw [SecpCt.evenKey_spec d.toSc hd.2 (x := p.x.toF) (y := p.y.toF) hpspec.symm]
   have h1 := hd.1
   have h2 := hd.2
   split
@@ -554,11 +584,11 @@ def evenPoint (p : Point) : Point := if p.isOdd then p.neg else p
 /-- **The even-y partner's public point.** For a key `d` with public point `p`, the public point of
 `evenKey d` is `p` if its y is even and `−p` if it is odd. -/
 theorem evenKey_point {d : Secret} {p : Point} (hd : d.Valid) (hp : pointOfSecret d = .ok p) :
-    SecpCt.publicPoint (SecpCt.evenKey d.scalar) = some (evenPoint p) := by
+    SecpCt.publicPoint (SecpCt.evenKey d.toSc) = some (evenPoint p) := by
   obtain ⟨hpgood, hpspec⟩ := pointOfSecret_spec hp
   obtain ⟨hev_pos, hev_lt⟩ := evenKey_valid hd
   obtain ⟨hev_good, _, _, _⟩ := SecpCt.Affine.evenPartner_good hpgood
-  have hev_nat := SecpCt.evenKey_spec d.scalar hd.2 (x := p.x.toF) (y := p.y.toF) hpspec.symm
+  have hev_nat := SecpCt.evenKey_spec d.toSc hd.2 (x := p.x.toF) (y := p.y.toF) hpspec.symm
   have hy_val : p.y.toF.val = p.y.toNat := Nat.mod_eq_of_lt hpgood.2.1
   rw [hy_val] at hev_nat
   have h1 := hd.1
@@ -582,9 +612,9 @@ theorem evenKey_point {d : Secret} {p : Point} (hd : d.Valid) (hp : pointOfSecre
 
 /-- The even-y partner of a key, as a key: the key `keypairXonlyAdd` adds its tweak to. -/
 theorem evenSecret_exists {d : Secret} (hd : d.Valid) :
-    ∃ de : Secret, de.Valid ∧ de.scalar = SecpCt.evenKey d.scalar := by
+    ∃ de : Secret, de.Valid ∧ de.toSc = SecpCt.evenKey d.toSc := by
   obtain ⟨hev_pos, hev_lt⟩ := evenKey_valid hd
-  have hvis : isValidSecret (SecpCt.evenKey d.scalar).bytes = true := by
+  have hvis : isValidSecret (SecpCt.evenKey d.toSc).bytes = true := by
     rw [isValidSecret_iff]
     exact ⟨SecpCt.Sc.bytes_size _, by rw [SecpCt.Sc.fromBE_bytes]; exact hev_pos,
            by rw [SecpCt.Sc.fromBE_bytes]; exact hev_lt⟩
@@ -656,8 +686,8 @@ theorem schnorrVerify_eq {x msg sig : ByteArray} (hs : sig.size = 64) (hx : x.si
 theorem publicKey_bytes {d : Secret} {p : Point} (hd : d.Valid) (hp : pointOfSecret d = .ok p) :
     SecpCt.publicKey d.bytes = some (xonlyBytes p, if p.y.toNat % 2 = 1 then 1 else 0) := by
   obtain ⟨hpgood, hpspec⟩ := pointOfSecret_spec hp
-  have hd_sz : d.bytes.size = 32 := SecpCt.Sc.bytes_size d.scalar
-  have hd_fb : Secp.fromBE d.bytes = d.scalar.toNat := SecpCt.Sc.fromBE_bytes d.scalar
+  have hd_sz : d.bytes.size = 32 := by rw [Secret.bytes_eq]; exact SecpCt.Sc.bytes_size d.toSc
+  have hd_fb : Secp.fromBE d.bytes = d.toSc.toNat := by rw [Secret.bytes_eq]; exact SecpCt.Sc.fromBE_bytes d.toSc
   have hpt : Spec.smul (Secp.fromBE d.bytes) Spec.G = .pt p.x.toF p.y.toF := by
     rw [hd_fb]; exact hpspec.symm
   rw [SecpCt.publicKey_spec d.bytes hd_sz (by rw [hd_fb]; exact hd.1) (by rw [hd_fb]; exact hd.2) hpt]
@@ -713,7 +743,7 @@ private theorem toF_val_y {p : Point} (hp : p.Good) : p.y.toF.val = p.y.toNat :=
   rw [SecpCt.Fe.toF_val]; exact Nat.mod_eq_of_lt hp.2.1
 
 private theorem smul_of_point {d : Secret} {p : Point} (hp : pointOfSecret d = .ok p) :
-    Spec.smul d.scalar.toNat Spec.G = .pt p.x.toF p.y.toF :=
+    Spec.smul d.toSc.toNat Spec.G = .pt p.x.toF p.y.toF :=
   (pointOfSecret_spec hp).2.symm
 
 private theorem mulG_of_smul {k : Nat} {x y : Spec.F} (hs : Spec.smul k Spec.G = .pt x y) :
@@ -722,15 +752,15 @@ private theorem mulG_of_smul {k : Nat} {x y : Spec.F} (hs : Spec.smul k Spec.G =
   rw [hs]
 
 private theorem mulG_of_point {d : Secret} {p : Point} (hp : pointOfSecret d = .ok p) :
-    Spec.mulG d.scalar.toNat = some (p.x.toNat, p.y.toNat) := by
+    Spec.mulG d.toSc.toNat = some (p.x.toNat, p.y.toNat) := by
   obtain ⟨hpgood, _⟩ := pointOfSecret_spec hp
   rw [mulG_of_smul (smul_of_point hp), toF_val_x hpgood, toF_val_y hpgood]
 
 private theorem evenKey_bytes {d : Secret} {p : Point} (hd : d.Valid) (hp : pointOfSecret d = .ok p) :
-    Secp.toBE32 (if p.y.toNat % 2 = 1 then Secp.negN d.scalar.toNat else d.scalar.toNat) =
-      (SecpCt.evenKey d.scalar).bytes := by
+    Secp.toBE32 (if p.y.toNat % 2 = 1 then Secp.negN d.toSc.toNat else d.toSc.toNat) =
+      (SecpCt.evenKey d.toSc).bytes := by
   obtain ⟨hpgood, _⟩ := pointOfSecret_spec hp
-  have hnat := SecpCt.evenKey_spec d.scalar hd.2 (smul_of_point hp)
+  have hnat := SecpCt.evenKey_spec d.toSc hd.2 (smul_of_point hp)
   rw [toF_val_y hpgood] at hnat
   rw [SecpCt.Sc.bytes_spec, hnat]
   unfold Secp.negN
@@ -738,9 +768,9 @@ private theorem evenKey_bytes {d : Secret} {p : Point} (hd : d.Valid) (hp : poin
 
 private theorem nonce_ne {d : Secret} {p : Point} (hd : d.Valid) (hp : pointOfSecret d = .ok p)
     {msg aux : ByteArray}
-    (hnonce : bip340Nonce (SecpCt.evenKey d.scalar).bytes (xonlyBytes p) msg aux ≠ 0) :
+    (hnonce : bip340Nonce (SecpCt.evenKey d.toSc).bytes (xonlyBytes p) msg aux ≠ 0) :
     Secp.hashMod (Secp.Sha256.tagged "BIP0340/nonce"
-      (Secp.xorBytes (Secp.toBE32 (if p.y.toNat % 2 = 1 then Secp.negN d.scalar.toNat else d.scalar.toNat))
+      (Secp.xorBytes (Secp.toBE32 (if p.y.toNat % 2 = 1 then Secp.negN d.toSc.toNat else d.toSc.toNat))
         (Secp.Sha256.tagged "BIP0340/aux" aux) ++ Secp.toBE32 p.x.toNat ++ msg)) ≠ 0 := by
   have hpx : Secp.toBE32 p.x.toNat = xonlyBytes p := (SecpCt.Fe.bytes_spec p.x).symm
   rw [evenKey_bytes hd hp, hpx]
@@ -751,10 +781,10 @@ private theorem nonce_ne {d : Secret} {p : Point} (hd : d.Valid) (hp : pointOfSe
 number for the signature comes out zero (one hash value in 2²⁵⁶, where BIP 340 itself says to fail). -/
 theorem schnorrSign_complete {d : Secret} {p : Point} (hd : d.Valid) (hp : pointOfSecret d = .ok p)
     {msg aux : ByteArray} (haux : aux.size = 32)
-    (hnonce : bip340Nonce (SecpCt.evenKey d.scalar).bytes (xonlyBytes p) msg aux ≠ 0) :
+    (hnonce : bip340Nonce (SecpCt.evenKey d.toSc).bytes (xonlyBytes p) msg aux ≠ 0) :
     ∃ sig, schnorrSign d msg aux = .ok sig := by
-  have hd_sz : d.bytes.size = 32 := SecpCt.Sc.bytes_size d.scalar
-  have hd_fb : Secp.fromBE d.bytes = d.scalar.toNat := SecpCt.Sc.fromBE_bytes d.scalar
+  have hd_sz : d.bytes.size = 32 := by rw [Secret.bytes_eq]; exact SecpCt.Sc.bytes_size d.toSc
+  have hd_fb : Secp.fromBE d.bytes = d.toSc.toNat := by rw [Secret.bytes_eq]; exact SecpCt.Sc.fromBE_bytes d.toSc
   obtain ⟨sig, href⟩ := signWith_some (m := msg) haux (mulG_of_point hp) (nonce_ne hd hp hnonce)
   rw [← hd_fb] at href
   have hsign : SecpCt.sign d.bytes msg aux = some sig :=
@@ -1233,11 +1263,12 @@ theorem Taproot.controlBlocks_valid {internalKey : ByteArray} {tree : Taproot.Tr
 /-! ## 6. A card for one person: the key that signs for each payment to it -/
 
 /-- A key's bytes read back as a tweak are the key's number. -/
-theorem tweak32_bytes {t : Secret} (ht : t.Valid) : tweak32 t.bytes = .ok t.scalar := by
+theorem tweak32_bytes {t : Secret} (ht : t.Valid) : tweak32 t.bytes = .ok t.toSc := by
   unfold tweak32
-  simp only [show t.bytes.size = 32 from SecpCt.Sc.bytes_size t.scalar, bne_self_eq_false,
+  rw [Secret.bytes_eq]
+  simp only [show t.toSc.bytes.size = 32 from SecpCt.Sc.bytes_size t.toSc, bne_self_eq_false,
     Bool.false_eq_true, ↓reduceIte]
-  show found (SecpCt.scalar? t.scalar.bytes) = _
+  show found (SecpCt.scalar? t.toSc.bytes) = _
   rw [SecpCt.scalar?_bytes ht.2]
   rfl
 
@@ -1257,25 +1288,25 @@ theorem combine_two_eq_publicAdd {B T : Point} {t : Secret}
     · exact hB
     · exact hTgood
   have hsum : ([B, T].foldl (fun sum p => Spec.add sum p.spec) .inf) =
-      Spec.add (Spec.smul t.scalar.toNat Spec.G) B.spec := by
+      Spec.add (Spec.smul t.toSc.toNat Spec.G) B.spec := by
     rw [List.foldl_cons, List.foldl_cons, List.foldl_nil, Spec.inf_add, hTspec, Spec.add_comm]
   obtain ⟨hcurve, hrep_c⟩ :=
     SecpCt.sum_rep [B, T] hall SecpCt.Point.infinity .inf trivial SecpCt.rep_infinity
   rw [hsum] at hcurve hrep_c
   have hrep_pa : SecpCt.Rep
-      (SecpCt.Point.add (SecpCt.Point.mulPublic t.scalar SecpCt.Point.generator) B.point)
-      (Spec.add (Spec.smul t.scalar.toNat Spec.G) B.spec) :=
-    SecpCt.rep_add (Spec.smul_onCurve t.scalar.toNat Spec.G_onCurve) hB.2.2
-      (SecpCt.mulPublic_rep t.scalar Spec.G_onCurve SecpCt.rep_generator) (SecpCt.Affine.rep hB)
+      (SecpCt.Point.add (SecpCt.Point.mulPublic t.toSc SecpCt.Point.generator) B.point)
+      (Spec.add (Spec.smul t.toSc.toNat Spec.G) B.spec) :=
+    SecpCt.rep_add (Spec.smul_onCurve t.toSc.toNat Spec.G_onCurve) hB.2.2
+      (SecpCt.mulPublic_rep t.toSc Spec.G_onCurve SecpCt.rep_generator) (SecpCt.Affine.rep hB)
   have hc_def : SecpCt.combine [B, T] =
       ([B, T].foldl (fun sum p => SecpCt.Point.add sum p.point) SecpCt.Point.infinity).toAffine? := by
     unfold SecpCt.combine; rfl
-  have hpa_def : SecpCt.pointAdd B t.scalar =
-      (SecpCt.Point.add (SecpCt.Point.mulPublic t.scalar SecpCt.Point.generator) B.point).toAffine? := by
+  have hpa_def : SecpCt.pointAdd B t.toSc =
+      (SecpCt.Point.add (SecpCt.Point.mulPublic t.toSc SecpCt.Point.generator) B.point).toAffine? := by
     unfold SecpCt.pointAdd; rfl
   cases hc : SecpCt.combine [B, T] with
   | none =>
-    cases hpa : SecpCt.pointAdd B t.scalar with
+    cases hpa : SecpCt.pointAdd B t.toSc with
     | none => rfl
     | some q =>
       rw [hc_def] at hc
@@ -1286,7 +1317,7 @@ theorem combine_two_eq_publicAdd {B T : Point} {t : Secret}
   | some q =>
     obtain ⟨hq_spec, hq_good⟩ := SecpCt.combine_spec hall hc
     rw [hsum] at hq_spec
-    cases hpa : SecpCt.pointAdd B t.scalar with
+    cases hpa : SecpCt.pointAdd B t.toSc with
     | none =>
       rw [hpa_def] at hpa
       have hinf := SecpCt.toAffine?_none hrep_pa hpa

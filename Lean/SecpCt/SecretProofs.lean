@@ -114,11 +114,6 @@ theorem tempStackEq_eq (a b : SecretFe) (m : UInt64) :
   unfold tempStackEq
   exact ctEq_eq _ _
 
-theorem consumeWipe_eq (x : SecretFe) :
-    consumeWipe x = x.a0 + x.a1 + x.a2 + x.a3 := by
-  unfold consumeWipe
-  exact lcDeclassify_eq _ _
-
 end SecretFe
 
 namespace SecretSc
@@ -185,11 +180,6 @@ theorem isKey_eq (s : SecretSc) :
       subst hn
       exact Or.inr (UInt64.toNat_inj.mp hval)
   rcases h01 with h | h <;> simp [h]
-
-theorem consumeWipe_eq (x : SecretSc) :
-    consumeWipe x = x.a0 + x.a1 + x.a2 + x.a3 := by
-  unfold consumeWipe
-  exact lcDeclassify_eq _ _
 
 end SecretSc
 
@@ -275,11 +265,28 @@ theorem negIfInPlace_toSc {bit : UInt64} (hb : bit = 0 ∨ bit = 1) (a : SecretS
   rw [Sc.negIf, Sc.neg_eq_words]
   simp only [negIfInPlace, SecretSc.toSc, Sc.choose, sSelect_eq_select _ _ _ hb]
 
+theorem lowSInPlace_toSc (a : SecretSc) :
+    (lowSInPlace a).toSc = Sc.negIf (Sc.isHigh a.toSc) a.toSc := by
+  have hb := sBorrowOf_le_one Sc.half3 a.a3
+    (Sc.half3 - a.a3 - sBorrowOf Sc.half2 a.a2
+      (Sc.half2 - a.a2 - sBorrowOf Sc.half1 a.a1
+        (Sc.half1 - a.a1 - sBorrowOf Sc.half0 a.a0 (Sc.half0 - a.a0))))
+  have hHigh : Sc.isHigh a.toSc = sBorrowOf Sc.half3 a.a3
+      (Sc.half3 - a.a3 - sBorrowOf Sc.half2 a.a2
+        (Sc.half2 - a.a2 - sBorrowOf Sc.half1 a.a1
+          (Sc.half1 - a.a1 - sBorrowOf Sc.half0 a.a0 (Sc.half0 - a.a0)))) := by
+    unfold Sc.isHigh SecretSc.toSc sbb
+    simp only [UInt64.sub_zero, sBorrowOf_eq]
+  rw [Sc.negIf, Sc.neg_eq_words, hHigh]
+  simp only [lowSInPlace, SecretSc.toSc, Sc.choose, sSelect_eq_select _ _ _ hb]
+
 theorem isZero_eq (a : SecretSc) : isZero a = Sc.isZero a.toSc := rfl
 
 theorem ofSc_toSc (a : Sc) : (ofSc a).toSc = a := rfl
 
 theorem reveal_eq (a : SecretSc) : reveal a = a.toSc := rfl
+
+theorem toBytes_eq (a : SecretSc) : a.toBytes = a.toSc.bytes := rfl
 
 end SecretSc
 
@@ -307,6 +314,75 @@ theorem SecretSc.mul_steps (a b out : SecretSc) (t : SecretWide) :
   generalize SecretWide.mulInPlace a (SecretWide.setLowInPlace b t) = p at words
   unfold Sc.mul
   rw [← words]
+  rfl
+
+theorem SecretScPow.square_mk (r : SecretSc) (wide : SecretWide) :
+    SecretScPow.square ⟨r, wide⟩ =
+      let w := SecretWide.mulInPlace r (SecretWide.setLowInPlace r wide)
+      ⟨SecretSc.reduceWideInPlace w r, w⟩ := rfl
+
+theorem SecretScPow.mul_mk (a r : SecretSc) (wide : SecretWide) :
+    SecretScPow.mul a ⟨r, wide⟩ =
+      let w := SecretWide.mulInPlace r (SecretWide.setLowInPlace a wide)
+      ⟨SecretSc.reduceWideInPlace w r, w⟩ := rfl
+
+theorem SecretScPow.result_mk (r : SecretSc) (wide : SecretWide) :
+    SecretScPow.result ⟨r, wide⟩ = r := rfl
+
+theorem SecretScPow.square_r_toSc (st : SecretScPow) :
+    (SecretScPow.square st).r.toSc = Sc.mul st.r.toSc st.r.toSc := by
+  cases st with | mk r wide =>
+  rw [SecretScPow.square_mk]
+  exact SecretSc.mul_steps r r r wide
+
+theorem SecretScPow.mul_r_toSc (a : SecretSc) (st : SecretScPow) :
+    (SecretScPow.mul a st).r.toSc = Sc.mul st.r.toSc a.toSc := by
+  cases st with | mk r wide =>
+  rw [SecretScPow.mul_mk]
+  exact SecretSc.mul_steps r a r wide
+
+theorem SecretScPow.result_toSc (st : SecretScPow) :
+    (SecretScPow.result st).toSc = st.r.toSc := by
+  cases st; rfl
+
+theorem SecretSc.powerFrom_toSc (a : SecretSc) (word : UInt64) (n : Nat) :
+    ∀ (i : UInt64), i.toNat = n → ∀ (st : SecretScPow),
+      (SecretSc.powerFrom a word i st).r.toSc = Sc.powerFrom a.toSc word i st.r.toSc := by
+  induction n with
+  | zero =>
+    intro i hi st
+    have hnot : ¬ (0 < i) := by
+      intro hlt
+      have h1 : (0 : UInt64).toNat < i.toNat := UInt64.lt_iff_toNat_lt.mp hlt
+      have h0 : (0 : UInt64).toNat = 0 := rfl
+      omega
+    rw [SecretSc.powerFrom, Sc.powerFrom]
+    simp only [hnot, ↓reduceDIte]
+  | succ n ih =>
+    intro i hi st
+    have h0 : (0 : UInt64).toNat = 0 := rfl
+    have h1 : (1 : UInt64).toNat = 1 := rfl
+    have hpos : 0 < i := UInt64.lt_iff_toNat_lt.mpr (by omega)
+    have hdec : (i - 1).toNat = n := by
+      have one : (1 : UInt64) ≤ i := UInt64.le_iff_toNat_le.mpr (by omega)
+      rw [UInt64.toNat_sub_of_le _ _ one]
+      omega
+    rw [SecretSc.powerFrom, Sc.powerFrom]
+    simp only [hpos, ↓reduceDIte]
+    by_cases hbit : ((word >>> (i - 1)) &&& 1 == 1) = true
+    · simp only [hbit, ↓reduceIte]
+      rw [ih (i - 1) hdec, SecretScPow.mul_r_toSc, SecretScPow.square_r_toSc]
+    · simp only [hbit, Bool.false_eq_true, ↓reduceIte]
+      rw [ih (i - 1) hdec, SecretScPow.square_r_toSc]
+
+/-- **Scalar inversion in secret cells is `Sc.inv`.** -/
+theorem SecretSc.inv_toSc (a : SecretSc) : (SecretSc.inv a).toSc = Sc.inv a.toSc := by
+  unfold SecretSc.inv Sc.inv Sc.power
+  rw [SecretScPow.result_toSc,
+      SecretSc.powerFrom_toSc a _ 64 64 rfl,
+      SecretSc.powerFrom_toSc a _ 64 64 rfl,
+      SecretSc.powerFrom_toSc a _ 64 64 rfl,
+      SecretSc.powerFrom_toSc a _ 64 64 rfl]
   rfl
 
 end SecpCt

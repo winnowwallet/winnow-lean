@@ -2,12 +2,11 @@ import Winnow.Keys.Secp256k1
 
 /-! # BIP32 hierarchical deterministic keys (port of `Keys/BIP32.swift`)
 
-**Not constant-time.** Private child derivation adds scalars as `Nat`s (GMP-backed, value-dependent timing)
-and computes public keys through `Secp`'s bit-by-bit scalar multiplication, so its timing depends on the
-private key. Correct by lockstep against the Swift original (`oracle-keys`). That is acceptable for what
-Winnow does with it: low-volume signing the user approves, on the user's own device, where no one can
-trigger operations on demand or time them. Do not reuse it in servers, signing services, shared hosts, or
-anything that signs on someone else's request (SECURITY.md, "Timing side channels"). -/
+Private key derivation and curve arithmetic run through `Winnow.Keys.Secp256k1` (`Lean/SecpCt`), where keys,
+tweaks (`privateAdd`), and public-key derivation (`pointOfSecret`) execute on `@[secret]` cells (proved
+unconditionally against `Secp`, with primality of both `P` and `N` proved in `Secp/Proofs/Primes.lean`).
+The surrounding BIP 32 HMAC-SHA512 chaining and `HDKey` byte-array plumbing are plain `Winnow` code
+(not audited by `lean-bincheck`); see SECURITY.md, "Timing side channels". -/
 
 -- This module holds keys (`Winnow.Keys.Secret`): the fork compiler's ownership check, off for the package
 -- (Lean/lakefile.toml), is on here.
@@ -158,19 +157,24 @@ def derived (k : HDKey) (path : String) : Except BIP32Error HDKey := do
 def derivedPath (k : HDKey) (path : Array UInt32) : Except BIP32Error HDKey :=
   path.foldlM (fun key i => key.child i) k
 
-/-- Base58Check serialization (78-byte payload: version/depth/fingerprint/index/chain/key). -/
-def serialized (k : HDKey) (network : Network := .mainnet) : String :=
+/-- Base58Check serialization directly to ASCII bytes (78-byte payload: version/depth/fingerprint/index/chain/key),
+avoiding intermediate `String` copies of extended private keys. -/
+def serializedBytes (k : HDKey) (network : Network := .mainnet) : ByteArray :=
   let version := if k.isPrivate then network.privateVersion else network.publicVersion
   let keyPart := match k.privateKey with
     | some sk => ByteArray.mk #[0] ++ sk
     | none => k.publicKey
-  Base58Check.encode (u32BE version ++ ByteArray.mk #[k.depth] ++ u32BE k.parentFingerprint ++
+  Base58Check.encodeBytes (u32BE version ++ ByteArray.mk #[k.depth] ++ u32BE k.parentFingerprint ++
     u32BE k.childIndex ++ k.chainCode ++ keyPart)
 
-/-- Parses a Base58Check-serialized extended key, validating version, key material, and the master-key
-invariants (zero depth implies zero fingerprint/index). -/
-def deserialize (s : String) : Except HDKeyParseError HDKey := do
-  let payload ← (Base58Check.decode s).mapError .base58
+/-- Base58Check serialization as text (prefer `serializedBytes` for private keys). -/
+def serialized (k : HDKey) (network : Network := .mainnet) : String :=
+  String.fromUTF8! (k.serializedBytes network)
+
+/-- Parses a Base58Check-serialized extended key directly from ASCII bytes without allocating `List Char`
+or intermediate `String` copies, validating version, key material, and master-key invariants. -/
+def deserializeBytes (b : ByteArray) : Except HDKeyParseError HDKey := do
+  let payload ← (Base58Check.decodeBytes b).mapError .base58
   if hsz : payload.size = 78 then
     let version := (readBE payload 0 4).toUInt32
     let depth := payload[4]'(by omega)
@@ -195,6 +199,9 @@ def deserialize (s : String) : Except HDKeyParseError HDKey := do
       | .ok _ => return { depth, parentFingerprint, childIndex, chainCode, privateKey := none,
                           publicKey := keyData }
   else throw (.bip32 .invalidSerializedKey)
+
+/-- Parses a Base58Check-serialized extended key from text. -/
+def deserialize (s : String) : Except HDKeyParseError HDKey := deserializeBytes s.toUTF8
 
 end HDKey
 end Winnow.Keys
