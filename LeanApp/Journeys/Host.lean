@@ -7,6 +7,7 @@ import Winnow.Keys.BIP32
 import Winnow.Keys.BIP39
 import Winnow.Keys.Secp256k1
 import Winnow.Wallet.People
+import Std.Time
 
 /-! # The journeys' host side: the fixture's regtest node, Bitcoin Core as a co-signer, backend-test's receiver
 
@@ -119,6 +120,28 @@ def onionPeer (h : Host) : String :=
 def gatewayGave (h : Host) (peer : String) : IO Bool := do
   let text ← try IO.FS.readFile h.socksLog catch _ => pure ""
   return (text.splitOn "\n").contains s!"{peer} ok"
+
+/-- One line of the app's test-mode journal: the event, the wall-clock second the app wrote it, its fields. -/
+structure Event where
+  name : String
+  second : Int
+  fields : Json
+
+/-- The app's test-mode journal of run `run` (`story-events.jsonl`), oldest first, read out of the simulator. Its
+times are the app's own, so a slow driver does not move them. -/
+def journal (h : Host) (run : String) : IO (List Event) := do
+  let some udid := h.simulatorUdid | failure "the fixture names no simulator (scripts/ui-fixture start)"
+  let data ← h.run "/usr/bin/xcrun" #["simctl", "get_app_container", udid, "com.btcswift.app", "data"]
+  let text ← IO.FS.readFile s!"{data}/Library/Application Support/BTCSwiftE2E-{run}/story-events.jsonl"
+  -- the app may be writing the last line: only whole ones
+  (text.splitOn "\n").dropLast.mapM fun line => do
+    let j ← match Json.parse line with
+      | .ok j => pure j
+      | .error e => failure s!"the journal of {run}: {e} in {line.take 200}"
+    let time ← match Std.Time.DateTime.fromISO8601String (← field j "timestamp") with
+      | .ok t => pure t.toTimestamp.toSecondsSinceUnixEpoch.val
+      | .error e => failure s!"the journal of {run}: {e} in {line.take 200}"
+    return { name := ← field j "name", second := time, fields := j.getObjValD "fields" }
 
 def silentPaymentExpectedScript (h : Host) (txid : String) : IO String :=
   h.run h.backendTest #["--sp-expected", h.datadir, toString h.rpc, txid]

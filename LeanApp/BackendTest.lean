@@ -1902,6 +1902,9 @@ def walletsFlow (dir : String) (n : Node) : IO Unit := do
   pay addressA 2_000_000
   check "wallets: the second wallet sees its own payment and not the first's" (← balance 1_000_000)
     s!"{(← b.snapshot).1.balance}"
+  -- the second's balance is right one block before the first's payment: wait for the scan to pass that one too
+  let paid ← n.height
+  discard <| waitUntil 60_000 (do b.syncNow; return (← b.snapshot).1.nextScanHeight == paid + 1)
   -- the first again: the pass that scanned for the second scanned for it too, so it has its payment as it opens
   let passes := (← journaled "wallet.switched").size
   check "wallets: the first wallet opens" ((← b.openWallet .regtest first) matches .opened _)
