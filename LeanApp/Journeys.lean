@@ -178,8 +178,10 @@ def walletPaymentsAndPrivacy : Journey :=
         waitFor retryPeersButton 10
         click (btn "Retry")
         let elapsed := (← IO.monoMsNow) - start
+        -- The pool redials by itself after 30 s, so "Up to date" by 25 s can only come from Retry. A hosted
+        -- runner takes up to 18 s to get here.
         let within := 25 - Float.ofNat elapsed / 1000
-        expect (within ≥ 10) s!"Retry came {elapsed} ms after foreground, too late to distinguish from pool redial"
+        expect (within ≥ 5) s!"Retry came {elapsed} ms after foreground, too late to distinguish from pool redial"
         see (lbl "Status") is "Up to date" (within := within)
         seeNo (Find.id retryPeersButton) (within := 1)
         backToWalletList
