@@ -98,7 +98,7 @@ def walletPaymentsAndPrivacy : Journey :=
       waitFor (historyPayment txid) 30
       scrolled (historyPayment txid)
       see (Find.id (historyStatus txid)) is "Pending"
-      click (Find.id (historyPayment txid))
+      openPayment txid
       Bump.start
       let newFee ← Bump.review (toString (low + 4))
       expect (newFee > fee) s!"replacement fee {newFee} is not above original {fee}"
@@ -121,13 +121,13 @@ def walletPaymentsAndPrivacy : Journey :=
       see (Find.id (historyStatus replacement)) is "Confirmed" (within := 60)
       see (Find.id (historyStatus txid)) is "Replaced"
       checkpoint "07-fee-bump-confirmed" "Activity displays the replacement as 'Confirmed' and the original as 'Replaced'"
-      click (Find.id (historyPayment replacement))
+      openPayment replacement
       scrolled paymentBlock
       see (lbl "Block") is s!"{height}"
       expectEq "replacement fee" (← amount paymentFee) (some newFee)
       backToWalletList
       scrolled (historyPayment txid)
-      click (Find.id (historyPayment txid))
+      openPayment txid
       scrolled paymentReplacedBy
       see (lbl "Replaced by") is s!"{String.ofList (replacement.toList.take 8)}…"
       expectEq "original fee" (← amount paymentFee) (some fee)
