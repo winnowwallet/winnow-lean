@@ -952,11 +952,6 @@ def testPairVerifyAndSpendWithBothSigners : IO Unit := do
   check "the Ledger's signature verifies" (screen.signatures == [(false, 1, 2)] && !screen.progress.ledgerUnsigned && !screen.progress.complete)
   check "then the footer asks for the phone" (screen.progress.nextStep ==
     "Check the payment, then add this phone's signature. Signers can sign in any order.")
-  -- A device whose signatures name a leaf they were not made for is refused (SEC-036), nothing added.
-  phone.useLedger device (relabelsLeaves := true)
-  failsWith "a relabelled Ledger signature is refused" (Real.signMultisigSpendWithLedger phone.env phone.multisig id byLedger.psbt)
-    (LedgerError.mismatch "a Ledger signature does not verify").description
-  phone.useLedger device
   let both ← Real.signMultisigSpend phone.env phone.multisig id byLedger.psbt
   let screen ← screenOf both
   check "both signed: complete" (screen.signatures == [(false, 2, 2)] && screen.progress.complete &&
@@ -964,11 +959,21 @@ def testPairVerifyAndSpendWithBothSigners : IO Unit := do
   let full ← needE "psbt" unnamed (PSBT.ofBase64 both.psbt)
   let (_, tx) ← need "finalize" (account.finalizeSpend full record.utxos (Real.ownedCoordinates record) height)
   check "finalized with one input" (tx.inputs.size == 1)
-  -- A refusal on the Ledger reaches the user as that, and signs nothing.
+  -- A refusal on the Ledger reaches the user as that, and signs nothing (not a tamper fault).
   device.modify (·.setDecision .reject)
   let unsigned ← Real.createMultisigSpend phone.env phone.multisig id destination 40_000 2.0 false
   failsWith "a refusal on the Ledger" (Real.signMultisigSpendWithLedger phone.env phone.multisig id unsigned.psbt)
     LedgerError.rejectedOnDevice.description
+  device.modify (·.setDecision .approve)
+  -- A device whose signatures name a leaf they were not made for is refused (SEC-036), quarantined, and nothing added.
+  phone.useLedger device (relabelsLeaves := true)
+  failsWith "a relabelled Ledger signature is refused and stops immediately"
+    (Real.signMultisigSpendWithLedger phone.env phone.multisig id byLedger.psbt)
+    (Real.ledgerIntegrityStopText "a Ledger signature does not verify" true)
+  phone.useLedger device
+  failsWith "a quarantined Ledger is blocked on subsequent signing"
+    (Real.signMultisigSpendWithLedger phone.env phone.multisig id unsigned.psbt)
+    (Real.ledgerQuarantinedText "Nano X, renamed" "a Ledger signature does not verify")
 
 def testBuilderMakesTwoOfThreeWithAnotherWinnowALedgerAndRecovery : IO Unit := do
   let phone ← phoneWith 0xA1
@@ -3450,6 +3455,96 @@ def testFirmwareIsReadBeforeTheKey : IO Unit := do
   check "the guide moves the coins out before the Ledger is reset" (ledgerMoveSteps.length == 6 &&
     (ledgerMoveSteps.findIdx? (hasText · "whole balance")).any fun send => (ledgerMoveSteps.findIdx? (hasText · "reset it")).any (send < ·))
 
+/-- Hardware-integrity fault detection, wrong-device separation, persistent tamper quarantine, unreadable
+firmware fail-closed pairing, and generalized `ledgerAlone` warnings (clean-firmware & nested accounts). -/
+def testLedgerIntegrityAndTamperQuarantine : IO Unit := do
+  let nanoX : UInt32 := 0x3300_0004
+  let message (act : IO String) : IO String := do
+    try discard act; pure "" catch e => pure (toString e)
+  -- 1. Unreadable / >32-char OS version fails closed at pairing without filing a signer
+  let p0 ← phoneWith 0xD1
+  let badOS := "2.8.3-" ++ String.ofList (List.replicate 27 'a')
+  p0.useLedger (← IO.mkRef (((Ledger.Simulator.new (← master 0xE1)).atHome (opens := false)).withFirmware { targetID := nanoX, os := badOS }))
+  let badRefusal ← message (p0.backend.pairLedger "Nano X")
+  check "over-32-char OS version is refused at pairing" (hasText badRefusal "could not read that version" && (← p0.signers).isEmpty) badRefusal
+  -- 2. Wrong connected Ledger fails cleanly without quarantining the paired Ledger
+  let phone ← phoneWith 0xD2
+  let realMaster ← master 0xE2
+  let otherMaster ← master 0xE3
+  let realDev ← IO.mkRef (Ledger.Simulator.new realMaster).atHome
+  let otherDev ← IO.mkRef (Ledger.Simulator.new otherMaster)
+  phone.useLedger realDev
+  let (acctID, _, _) ← phone.buildWithLedger "Vault"
+  let rec ← phone.record acctID
+  let acct ← need "account" (MultisigAccount.make (← needE "desc" unnamed (Descriptor.parse rec.descriptor)) signet)
+  let h := rec.createdAtHeight + 1
+  discard <| phone.multisig.applyMatch (fakeMatch h #[coinbaseAt h, fundingTx 0x55 (← spk acct 0)]) signet
+  let dest ← do
+    let d ← needE "dest desc" unnamed (Descriptor.parse s!"tr({← keyExpression (← masters)[2]!})")
+    pure ((← needE "derived" unnamed (d.derived 0 signet))[0]!.address)
+  let created ← Real.createMultisigSpend phone.env phone.multisig acctID dest 40_000 2.0 false
+  phone.useLedger otherDev
+  let wrongVerify ← message (Real.verifyLedgerAddress phone.env phone.multisig acctID 0)
+  check "wrong Ledger on verifyLedgerAddress reports fingerprint mismatch"
+    (hasText wrongVerify "is not the Ledger registered for this account") wrongVerify
+  let wrongSign ← message (do discard <| Real.signMultisigSpendWithLedger phone.env phone.multisig acctID created.psbt; pure "")
+  check "wrong Ledger on signMultisigSpendWithLedger reports fingerprint mismatch"
+    (hasText wrongSign "is not the Ledger registered for this account") wrongSign
+  let some stillClean := (← phone.signers).find? (·.isLedger) | throw (IO.userError "no Ledger")
+  check "wrong connected Ledger does not quarantine the paired Ledger" (stillClean.standing == .checked && !stillClean.standing.isTampered)
+  -- 3. Clean-firmware 1-of-2 and nested 1-key-branch accounts both surface `ledgerAlone`
+  let thirdKey ← keyExpression (← masters)[2]!
+  let fourthKey ← keyExpression (← master 0xE4)
+  phone.useLedger realDev
+  let (cleanOne, _, _) ← phone.backend.createMultisigAccount "Clean One" 1 ([[← phone.keyExpression], stillClean.keys].map (·, none)) none
+  let some cleanOneInfo := (← phone.accounts).find? (·.id == cleanOne) | throw (IO.userError "no Clean One")
+  check "clean-firmware 1-of-2 warns via ledgerAlone even with no ledgerCaution"
+    (cleanOneInfo.ledgerCaution.isNone && cleanOneInfo.ledgerAlone.any (hasText · "without this phone"))
+  let cleanOneView := (LeanNative.Html.toWire (.col (multisigAccountSections { (default : Model) with multisig := ← phone.backend.multisigOverview } cleanOne))).toJson.compress
+  check "clean-firmware 1-of-2 renders multisigLedgerAlone on account screen"
+    (hasText cleanOneView Ids.multisigLedgerAlone && hasText cleanOneView "without this phone")
+  let (nestedUnsafe, _, _) ← phone.backend.createMultisigAccount "Nested Unsafe" 2
+    [([← phone.keyExpression, thirdKey], some 2), (stillClean.keys, none), ([fourthKey], none)]
+    (some (.fewerSigners 1 144))
+  let (nestedSafe, _, _) ← phone.backend.createMultisigAccount "Nested Safe" 1
+    [([← phone.keyExpression] ++ stillClean.keys, some 2), ([thirdKey, fourthKey], some 2)] none
+  check "nested account where Ledger spends alone on recovery leaf sets ledgerAlone"
+    (((← phone.accounts).find? (·.id == nestedUnsafe)).bind (·.ledgerAlone) |>.any (hasText · "144 blocks"))
+  check "nested account where Ledger requires phone co-signature clears ledgerAlone"
+    (((← phone.accounts).find? (·.id == nestedSafe)).bind (·.ledgerAlone) |>.isNone)
+  -- 4. Active hostile device quarantines persistently across reload, blocks ops, and renders stop guidance
+  phone.useLedger realDev (relabelsLeaves := true)
+  let tamperErr ← message (do discard <| Real.signMultisigSpendWithLedger phone.env phone.multisig acctID created.psbt; pure "")
+  check "hostile signature triggers immediate integrity stop"
+    (hasText tamperErr "failed an integrity check" && hasText tamperErr "blocked from further signing") tamperErr
+  let some quarantined := (← phone.signers).find? (·.isLedger) | throw (IO.userError "no Ledger")
+  check "signer standing is now .tampered" (quarantined.standing.isTampered && quarantined.standing.needsAttention)
+  -- Reload SignerStore from disk to confirm quarantine persists across app restarts
+  let reloaded ← RecordsReal.SignerHost.new phone.multisig.signers.keys
+  reloaded.configure signet ((← phone.multisig.signers.read).path.bind (·.parent))
+  let some diskRec := (← reloaded.all).find? (·.isLedger) | throw (IO.userError "no reloaded Ledger")
+  check "tamper quarantine persists through sealed signers.json reload"
+    (diskRec.tampered == some "a Ledger signature does not verify")
+  -- Subsequent verify, sign, and re-pair are all blocked immediately
+  phone.useLedger realDev
+  let blkVerify ← message (Real.verifyLedgerAddress phone.env phone.multisig acctID 0)
+  let blkSign ← message (do discard <| Real.signMultisigSpendWithLedger phone.env phone.multisig acctID created.psbt; pure "")
+  realDev.modify (·.atHome)
+  let blkPair ← message (phone.backend.pairLedger "Nano X")
+  check "quarantined Ledger is blocked from verify, sign, and re-pairing"
+    (hasText blkVerify "stopped using" && hasText blkSign "stopped using" && hasText blkPair "stopped using")
+  -- UI renders Stop using this Ledger button and dedicated tamper screen
+  let ov ← phone.backend.multisigOverview
+  let acctHtml := (LeanNative.Html.toWire (.col (multisigAccountSections { (default : Model) with multisig := ov } acctID))).toJson.compress
+  let detailHtml := (LeanNative.Html.toWire (.col (signerDetailSections { (default : Model) with multisig := ov } quarantined.id))).toJson.compress
+  let guideHtml := (LeanNative.Html.toWire (.col ledgerTamperedSections)).toJson.compress
+  check "UI surfaces Stop using this Ledger button and guidance instead of Move guide"
+    (hasText acctHtml Ids.ledgerTamperedButton && !hasText acctHtml Ids.ledgerMoveButton
+      && hasText detailHtml Ids.ledgerTamperedButton && hasText guideHtml "24 recovery words")
+  let (m, _) := stepSigner .openLedgerTampered { (default : Model) with routes := [.signers] }
+  check "tamper guidance screen pushes and pops cleanly"
+    (m.routes == [.signers, .ledgerTampered] && (stepSigner .pop m).1.routes == [.signers])
+
 def main : IO UInt32 := runMain "multisig-app-test" do
   let root ← IO.FS.createTempDir
   tempRoot.set root
@@ -3461,6 +3556,7 @@ def main : IO UInt32 := runMain "multisig-app-test" do
   IO.println "LedgerPairingTests, LedgerBluetoothTests"
   for (name, t) in ledgerTests do runTest name t
   runTest "testFirmwareIsReadBeforeTheKey" testFirmwareIsReadBeforeTheKey
+  runTest "testLedgerIntegrityAndTamperQuarantine" testLedgerIntegrityAndTamperQuarantine
   IO.println "SignerRosterTests"
   for (name, t) in signerTests do runTest name t
   IO.println "NestedMultisigFlowTests"

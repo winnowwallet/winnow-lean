@@ -32,6 +32,9 @@ open Keys
 
 namespace Firmware
 
+/-- Maximum length of a version string accepted from a Ledger (matches `SignerFirmware.ofJV`). -/
+def maximumVersionLength : Nat := 32
+
 /-- `major.minor.patch`; `pre` for a version with a suffix (`2.6.0-rc1`), which sorts before its release. -/
 structure Version where
   major : Nat
@@ -46,8 +49,10 @@ namespace Version
 def component? (s : String) : Option Nat :=
   if s.isEmpty || s.length > 6 || !s.all Char.isDigit then none else s.toNat?
 
-/-- "2.6.0", "2.6" (patch 0), "2.6.0-rc1". Anything else is not a version. -/
+/-- "2.6.0", "2.6" (patch 0), "2.6.0-rc1". Anything longer than `maximumVersionLength` or containing
+control/non-ASCII characters is not a version. -/
 def parse? (text : String) : Option Version := do
+  unless text.length ≤ maximumVersionLength && text.all (fun c => ' ' ≤ c && c.toNat < 0x7F) do failure
   let (numbers, pre) := match text.splitOn "-" with
     | [n] => (n, false)
     | n :: _ => (n, true)
@@ -151,11 +156,11 @@ def bitcoinAppVerdict (version : String) : Verdict :=
   | none => .unreadable
   | some v => if v.older bitcoinAppFloor then .outdated bitcoinAppFloor else .current
 
-/-- A new key may be read from this Ledger's OS: everything except firmware known to be too old. An
-`unlisted` future model is let through on OS (and said as such) while still checked by `allowsBitcoinApp`. -/
+/-- A new key may be read from this Ledger's OS: `current` and `unlisted` (a valid version on an unlisted
+future model, still gated by `allowsBitcoinApp`) pass; `outdated` and `unreadable` fail closed. -/
 def Verdict.allowsPairing : Verdict → Bool
-  | .outdated _ => false
-  | _ => true
+  | .current | .unlisted => true
+  | .outdated _ | .unreadable => false
 
 /-- Whether a Bitcoin app version may pair, register a policy, or sign Taproot spends: only `current`
 (>= 2.6.0). Unreadable or outdated versions fail closed. -/

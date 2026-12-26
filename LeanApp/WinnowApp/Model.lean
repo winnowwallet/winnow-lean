@@ -84,6 +84,8 @@ inductive Route where
   | signerKeysAdd
   /-- "Move to a new Ledger key": the steps, for a Ledger whose key the firmware check does not vouch for. -/
   | ledgerMove
+  /-- "Stop using this Ledger": incident guidance when Winnow quarantined a Ledger after an integrity fault. -/
+  | ledgerTampered
   | multisigAccount (id : String)
   | multisigPSBT (id : String)
   deriving Repr, BEq, Inhabited
@@ -918,6 +920,7 @@ inductive SignerMsg where
   | openSigner (id : String)
   | openKeysAdd
   | openLedgerMove
+  | openLedgerTampered
   | setKeysName (s : String)
   | pasteKeys
   | saveKeys

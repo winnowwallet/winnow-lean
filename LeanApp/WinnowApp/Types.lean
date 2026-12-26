@@ -563,8 +563,9 @@ structure MultisigInfo where
   needsLedgerRegistration : Bool := false
   /-- The registered Ledger's key needs attention (`LedgerStanding.needsAttention`): what to say of it. -/
   ledgerCaution : Option String := none
-  /-- With a caution: the Ledger's key can spend from this account by itself, at once or on its recovery
-  path, so multisig does not cover it and it is the one to move first. -/
+  /-- The registered Ledger was quarantined after an active protocol or cryptographic integrity fault. -/
+  ledgerTampered : Bool := false
+  /-- The Ledger's key can spend from this account by itself, at once or on its recovery path. -/
   ledgerAlone : Option String := none
   isNested : Bool := false
   /-- A nested account's members section: its header and one line per member (or per leaf). -/
@@ -610,6 +611,8 @@ def MultisigInfo.hasRecovery (a : MultisigInfo) : Bool := a.recovery.isSome
 
 /-- How a paired Ledger's key stands against the firmware and Bitcoin app checks (`Winnow.Ledger.Firmware`). -/
 inductive LedgerStanding where
+  /-- Winnow caught an active protocol or cryptographic fault from this Ledger and quarantined it. -/
+  | tampered (reason : String)
   /-- The firmware and Bitcoin app passed when the key was first read. -/
   | checked
   /-- The firmware passes now, but the key was filed before Winnow read any firmware. -/
@@ -627,12 +630,18 @@ inductive LedgerStanding where
 /-- The key should be replaced, or at least checked: what the account screen and the list say so for. -/
 def LedgerStanding.needsAttention : LedgerStanding → Bool
   | .checked | .unjudged => false
-  | .predates | .outdated _ | .appOutdated _ | .unchecked => true
+  | .tampered _ | .predates | .outdated _ | .appOutdated _ | .unchecked => true
+
+def LedgerStanding.isTampered : LedgerStanding → Bool
+  | .tampered _ => true
+  | _ => false
 
 /-- One line under the Ledger's name (`firmware`: "Nano X, OS 2.8.2, Bitcoin app 2.6.0", when read). -/
 def LedgerStanding.caption (s : LedgerStanding) (firmware : Option String) : String :=
   let fw := firmware.getD "Firmware"
   match s with
+  | .tampered reason =>
+    s!"{fw}: stopped after a hardware integrity fault ({reason}). Do not approve anything on this Ledger or enter its 24 words anywhere."
   | .checked => s!"{fw}: checked when this key was paired."
   | .predates => s!"{fw}: checked, but this key was paired before Winnow checked firmware. If the Ledger ever signed Taproot spends on an older OS or Bitcoin app, move to a new key."
   | .unjudged => s!"{fw}: no minimum OS version is listed for this model, so Winnow could not judge its OS. Keep it on Ledger's latest."

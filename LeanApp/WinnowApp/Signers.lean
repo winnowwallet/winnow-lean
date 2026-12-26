@@ -52,6 +52,7 @@ def Model.popSigner (m : Model) : Model × List Cmd :=
     ({ m with routes := m.routes.dropLast, signerDetail := {} }, cs)
   | some .signerKeysAdd => ({ m with routes := m.routes.dropLast, signerKeys := {} }, [])
   | some .ledgerMove => ({ m with routes := m.routes.dropLast }, [])
+  | some .ledgerTampered => ({ m with routes := m.routes.dropLast }, [])
   | some .ledgerPair => ({ m with routes := m.routes.dropLast, ledgerPair := {} }, [])
   | some .signers => ({ m with routes := m.routes.dropLast }, [])
   | _ => (m, [])
@@ -67,6 +68,7 @@ def stepSigner (msg : SignerMsg) (m : Model) : Model × List Cmd :=
     ({ m with routes := m.routes ++ [.signer id], signerDetail := { id, name } }, [])
   | .openKeysAdd => ({ m with routes := m.routes ++ [.signerKeysAdd], signerKeys := {} }, [])
   | .openLedgerMove => ({ m with routes := m.routes ++ [.ledgerMove] }, [])
+  | .openLedgerTampered => ({ m with routes := m.routes ++ [.ledgerTampered] }, [])
   | .setKeysName s => ({ m with signerKeys := { keys with name := s } }, [])
   | .pasteKeys => (m, [.paste .signerKeys])
   | .saveKeys =>
@@ -151,7 +153,9 @@ def signerDetailSections (m : Model) (id : String) : List H :=
       [.section "Firmware" "Winnow reads the OS version from the Ledger's home screen when it pairs, checks that the Bitcoin app is 2.6.0 or later when pairing, registering and signing, and cannot know what the Ledger ran before."
         ([.identified (Ids.signerFirmware s.id)
             (if s.standing.needsAttention then warningRow (s.standing.caption s.firmware) else caption (s.standing.caption s.firmware))] ++
-         (if s.standing.needsAttention then
+         (if s.standing.isTampered then
+           [.identified Ids.ledgerTamperedButton (navLink "Stop using this Ledger: What to do" (some (.signer .openLedgerTampered)))]
+          else if s.standing.needsAttention then
            [.identified Ids.ledgerMoveButton (navLink "Don't panic: Move to a new Ledger key" (some (.signer .openLedgerMove)))]
           else []))]
      else []) ++
@@ -182,12 +186,29 @@ def ledgerMoveSections : List H :=
   , .section "" "Keeping the same recovery phrase and only updating does not make a key that older firmware handled a new key."
       [] ]
 
+/-- "Stop using this Ledger": incident guidance when Winnow quarantined a Ledger after catching an active
+protocol or cryptographic disagreement (wrong address, wrong policy ID, unverified signature, leaked key,
+or uncommitted callback probe). -/
+def ledgerTamperedSteps : List String :=
+  [ "1. Unplug or turn off this Ledger immediately and do not approve anything on its screen."
+  , "2. Never type its 24 recovery words into any app, phone, computer, website, or replacement prompt."
+  , "3. In accounts that require 2 or more keys (such as 2-of-2 or 2-of-3), a compromised Ledger cannot move coins without this phone or your other co-signers."
+  , "4. If an account has enough other co-signers (for example 2-of-3, or a separate recovery key after its delay), move its funds to a fresh account without connecting the suspect Ledger."
+  , "5. If a 2-of-2 account has no other recovery key, obtain a brand-new hardware wallet directly from the manufacturer, verify it, and sweep funds to a newly generated wallet — never reuse the old recovery phrase afterward." ]
+
+def ledgerTamperedSections : List H :=
+  [ .section "What Winnow caught" "Winnow blocked this Ledger from signing on this phone so you cannot approve a tampered transaction by accident."
+      [ body "During pairing, registration, address verification, or signing, this Ledger broke the protocol or returned a policy, address, or signature that disagreed with this phone's own cryptographic check." ]
+  , .section "What to do next" "Do not connect or trust this Ledger again."
+      [.identified Ids.ledgerTamperedSteps (.col (ledgerTamperedSteps.map body))] ]
+
 /-- LedgerPairView ("Pair a Ledger"): files the Ledger's key among the signers. -/
 def ledgerPairSections (m : Model) : List H :=
   let f := m.ledgerPair
   [ .section "" "What this phone calls the Ledger, such as Nano X."
       [.identified Ids.ledgerNameField (.input .plain "" "Name" f.name (fun s => .multisig (.setLedgerName s)) none)]
-  , .section "Steps" ""
+  , .section "Steps"
+      "Winnow checks firmware floors and verifies every address and signature on this phone. No app can detect a physical screen-reading implant inside a tampered device, so always keep Ledger funds in accounts requiring at least 2 keys (this phone and the Ledger)."
       [ body "1. Unlock the Ledger and leave it on its home screen, with no app open."
       , body "2. Tap Pair. The first time, confirm the same pairing code on the phone and the Ledger. Winnow reads the firmware version; a Ledger known to be too old is not paired."
       , body "3. When Winnow says so, open the Ledger's Bitcoin app, version 2.6.0 or later (Bitcoin Test on signet), and tap Pair again."

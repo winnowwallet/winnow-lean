@@ -57,6 +57,24 @@ def ofStatus (word : UInt16) : LedgerError :=
   | 0x6E00 | 0x6E01 | 0x6D00 | 0x6D02 | 0x6511 => .appNotOpen
   | w => .status w
 
+/-- Whether an error came from a device violating its cryptographic or wire contract — conflicting
+firmware answers, a leaked private key, uncommitted callback probes, malformed device replies, a
+substituted policy id or address, or an invalid signature — rather than an operational state (locked,
+wrong app, declined, Bluetooth drop, wrong Ledger connected, or local caller inputs). -/
+def integrityFault? : LedgerError → Option String
+  | .protocolViolation reason =>
+    -- exclude purely local caller serialization check before sending an APDU
+    if reason == "a command longer than one APDU" then none else some reason
+  | .mismatch reason =>
+    if reason == "the Ledger gave two different firmware versions"
+        || reason == "the registered policy is not the one this phone sent"
+        || reason == "the Ledger derives a different first address"
+        || reason == "the Ledger shows a different address"
+        || reason == "a Ledger signature does not verify" then
+      some reason
+    else none
+  | .transport _ | .deviceLocked | .appNotOpen | .rejectedOnDevice | .status _ => none
+
 end LedgerError
 
 namespace Ledger

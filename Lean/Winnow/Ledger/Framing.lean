@@ -66,10 +66,15 @@ def Reassembler.receive (r : Reassembler) (frame : ByteArray) : Except LedgerErr
     unless frame.size ≥ 5 do throw (.transport "a first frame without a length")
     expected := some ((frame[3]!.toNat <<< 8) ||| frame[4]!.toNat)
     payload := frame.extract 5 frame.size
+  else
+    unless !payload.isEmpty do throw (.transport "an empty continuation frame")
   let some want := expected | throw (.transport "a frame before the first")
+  if sequence == 0 then
+    unless want == 0 || !payload.isEmpty do throw (.transport "an empty first frame")
   let buffer := r.buffer ++ payload
-  let next : Reassembler := { expected, buffer, nextSequence := sequence + 1 }
-  if buffer.size < want then return (next, none)
+  if buffer.size < want then
+    unless sequence < 0xFFFF do throw (.transport "a reply too long to reassemble")
+    return ({ expected, buffer, nextSequence := sequence + 1 }, none)
   return ({}, some (buffer.extract 0 want))
 
 end BluetoothFraming

@@ -71,6 +71,9 @@ structure SignerRecord where
   /-- A Ledger's firmware as read when its key was (omitted when absent, so a record without one is the
   record older versions and the Swift app wrote and read). -/
   firmware : Option SignerFirmware := none
+  /-- Why Winnow stopped trusting this Ledger after an active protocol or cryptographic disagreement
+  (omitted when absent, so existing records and backups are unchanged). -/
+  tampered : Option String := none
   deriving Inhabited, BEq
 
 namespace SignerRecord
@@ -79,6 +82,8 @@ namespace SignerRecord
 def maximumSigners : Nat := 100
 /-- A whole account's keys as one signer, at most. -/
 def maximumKeysPerSigner : Nat := 10
+/-- Maximum length of a persisted hardware-integrity fault note. -/
+def maximumTamperedLength : Nat := 256
 
 /-- Seconds between 1970-01-01 and 2001-01-01, for `Date(timeIntervalSince1970:)`. -/
 def unixEpochOffset : Float := 978_307_200
@@ -96,7 +101,8 @@ def Kind.ofJV (v : JV) : D Kind := do
 def toJV (r : SignerRecord) : JV :=
   obj [("id", some (.str r.id)), ("kind", some (.str r.kind.rawValue)), ("name", some (.str r.name)),
     ("keys", some (.arr (r.keys.map .str))), ("masterFingerprint", r.masterFingerprint.map (ofInt ·.toNat)),
-    ("addedAt", some (ofDouble r.addedAt)), ("firmware", r.firmware.map (·.toJV))]
+    ("addedAt", some (ofDouble r.addedAt)), ("firmware", r.firmware.map (·.toJV)),
+    ("tampered", r.tampered.map .str)]
 
 /-- The synthesized decoder, in declaration order. -/
 def ofJV (v : JV) : D SignerRecord := do
@@ -108,7 +114,10 @@ def ofJV (v : JV) : D SignerRecord := do
   let masterFingerprint ← keyIfPresent kvs "masterFingerprint" asUInt32
   let addedAt ← key kvs "addedAt" asDouble
   let firmware ← keyIfPresent kvs "firmware" SignerFirmware.ofJV
-  return { id, kind, name, keys, masterFingerprint, addedAt, firmware }
+  let tampered ← keyIfPresent kvs "tampered" asString
+  unless tampered.all (fun s => !s.isEmpty && s.length ≤ maximumTamperedLength && (kind == .ledger)) do
+    dataCorrupted
+  return { id, kind, name, keys, masterFingerprint, addedAt, firmware, tampered }
 
 def networkRawValue : Tx.BitcoinNetwork → String
   | .mainnet => "mainnet" | .signet => "signet" | .regtest => "regtest"

@@ -79,8 +79,10 @@ def validateKind (r : SignerRecord) (network : BitcoinNetwork) : RM Unit := do
       | some fp, some o => o.fingerprint == fp && o.path == Ledger.Multisig.keyPath network
       | _, _ => false)
     unless ok do invalid "a Ledger's record does not carry its own key"
+    unless r.tampered.all (fun t => !t.isEmpty && t.length ≤ SignerRecord.maximumTamperedLength) do
+      invalid "a Ledger's tamper reason is invalid"
   | .keys =>
-    unless r.masterFingerprint.isNone do invalid "saved keys carry no device fingerprint"
+    unless r.masterFingerprint.isNone && r.tampered.isNone do invalid "saved keys carry no device fingerprint"
 
 /-- `validate(_:network:)`: unique ids and names in shape, every key a signer on this network and held
 by one record, each kind as it must be. -/
@@ -165,7 +167,7 @@ def addLedger (s : SignerStore) (keys : StoreKeyVault) (writeData : WriteData) (
       | some f, some old => some { f with keyPredates := old.keyPredates }
       | some f, none => some { f with keyPredates := true }
       | none, old => old
-    let next ← s.mutate keys writeData (s.records.modify i fun r => { r with name, firmware := refiled r })
+    let next ← s.mutate keys writeData (s.records.modify i fun r => { r with name, firmware := refiled r, tampered := r.tampered })
     return (next, next.records[i]!)
   let r : SignerRecord :=
     { id, kind := .ledger, name, keys := #[key], masterFingerprint := some fingerprint, addedAt, firmware }
@@ -203,6 +205,21 @@ def remove (s : SignerStore) (keys : StoreKeyVault) (writeData : WriteData) (id 
   s.requireReadable
   unless s.records.any (·.id == id) do fail .unknownSigner
   s.mutate keys writeData (s.records.filter (·.id != id))
+
+/-- Quarantines every paired Ledger record carrying `fingerprint` after an active integrity fault; keeps
+the first recorded fault reason if already marked. Returns whether a paired record matches `fingerprint`. -/
+def markTampered (s : SignerStore) (keys : StoreKeyVault) (writeData : WriteData) (fingerprint : UInt32)
+    (reason : String) : RM (SignerStore × Bool) := do
+  s.requireReadable
+  let clipped := String.ofList (reason.trimAscii.copy.toList.take SignerRecord.maximumTamperedLength)
+  let reason := if clipped.isEmpty then "protocol fault" else clipped
+  unless s.records.any (fun r => r.isLedger && r.masterFingerprint == some fingerprint && r.tampered.isNone) do
+    return (s, s.records.any (fun r => r.isLedger && r.masterFingerprint == some fingerprint))
+  let candidate := s.records.map fun r =>
+    if r.isLedger && r.masterFingerprint == some fingerprint && r.tampered.isNone then
+      { r with tampered := some reason }
+    else r
+  return (← s.mutate keys writeData candidate, true)
 
 /-- `backup()`: the records for a backup. -/
 def backup (s : SignerStore) : RM (Array SignerRecord) := do

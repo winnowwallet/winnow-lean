@@ -653,6 +653,38 @@ def recoveryPlan : MultisigRecovery → MultisigAccount.RecoveryPlan
 /-- `LedgerActionError.notPaired`. -/
 def notPairedText : String := "No Ledger is paired with this account."
 
+def wrongConnectedLedgerText (connected expected : UInt32) : String :=
+  s!"The connected Ledger ({Wallet.hex8 connected}) is not the Ledger registered for this account ({Wallet.hex8 expected}). Connect {Wallet.hex8 expected} and try again."
+
+def ledgerQuarantinedText (name : String) (reason : String) : String :=
+  s!"Winnow stopped using {name} after a hardware integrity fault ({reason}). Do not approve anything on that Ledger or enter its 24 words anywhere. Open Settings → Security → Hardware wallets and keys for recovery steps."
+
+def ledgerIntegrityStopText (reason : String) (quarantined : Bool) : String :=
+  s!"Winnow stopped immediately because the Ledger failed an integrity check ({reason}). " ++
+    (if quarantined then "This Ledger has been blocked from further signing on this phone. " else "") ++
+    "Do not approve anything on that Ledger or enter its 24 words anywhere."
+
+/-- Refuses to talk to a paired Ledger that Winnow previously quarantined after an integrity fault. -/
+def requireUntamperedLedger (a : MultisigApp) (fingerprint : UInt32) : IO Unit := do
+  if let some r := (← a.signers.all).find? (fun r => r.isLedger && r.masterFingerprint == some fingerprint) then
+    if let some reason := r.tampered then
+      failText (ledgerQuarantinedText r.name reason)
+
+/-- Handles a `LedgerError`: operational errors surface as `e.description`; active cryptographic or
+protocol faults quarantine the paired Ledger (when known), journal the incident, and stop immediately. -/
+def stopOnIntegrityFault {α} (env : Env) (a : MultisigApp) (fingerprint? : Option UInt32) (e : LedgerError) : IO α := do
+  match e.integrityFault? with
+  | none => failText e.description
+  | some reason =>
+    let quarantined ← match fingerprint? with
+      | some fp =>
+        try a.withSigners (fun s => s.markTampered a.signers.keys a.signers.writeData fp reason)
+        catch _ => pure false
+      | none => pure false
+    env.journal "ledger.integrityFault"
+      ([("reason", reason)] ++ (fingerprint?.toList.map fun fp => ("fingerprint", Wallet.hex8 fp)))
+    failText (ledgerIntegrityStopText reason quarantined)
+
 /-- One Ledger connection for `body` (`ledgerConnector.connect()` … `session.close()`). -/
 def MultisigApp.withSession {α} (a : MultisigApp) (body : LedgerSession → IO α) : IO α := do
   let session ← (← a.ledger.get)
@@ -663,6 +695,13 @@ def runOn {α} (session : LedgerSession) (p : Ledger.Program α) : IO α := do
   match ← (Ledger.Program.runIO session.exchange p).run with
   | .ok v => pure v
   | .error e => failText e.description
+
+/-- One step of a Ledger operation with active hardware-integrity fault detection and quarantine. -/
+def runChecked {α} (env : Env) (a : MultisigApp) (fingerprint? : Option UInt32) (session : LedgerSession)
+    (p : Ledger.Program α) : IO α := do
+  match ← (Ledger.Program.runIO session.exchange p).run with
+  | .ok v => pure v
+  | .error e => stopOnIntegrityFault env a fingerprint? e
 
 /-- The Ledger with this master fingerprint answered on this device. -/
 def MultisigApp.ledgerAnswered (a : MultisigApp) (fingerprint : UInt32) : IO Unit :=
@@ -692,9 +731,10 @@ def signerFingerprint (key : String) (network : Tx.BitcoinNetwork) : String :=
 def signerKeysText (r : SignerRecord) (network : Tx.BitcoinNetwork) : String :=
   " · ".intercalate (r.keys.toList.map (signerFingerprint · network))
 
-/-- How a Ledger's key stands, from the firmware and Bitcoin app on its record judged by today's floors
-(a floor raised since the key was read makes the record outdated). -/
-def ledgerStanding (firmware : Option SignerFirmware) : LedgerStanding :=
+/-- How a Ledger's key stands, from any active tamper quarantine and the firmware/Bitcoin app on its record
+judged by today's floors (a floor raised since the key was read makes the record outdated). -/
+def ledgerStanding (firmware : Option SignerFirmware) (tampered : Option String := none) : LedgerStanding :=
+  if let some reason := tampered then .tampered reason else
   match firmware with
   | none => .unchecked
   | some f =>
@@ -716,7 +756,7 @@ def firmwareText (f : SignerFirmware) : String :=
 def signerInfo (r : SignerRecord) (network : Tx.BitcoinNetwork) (elsewhere : Array UInt32 := #[]) : SignerInfo :=
   { id := r.id, isLedger := r.isLedger, name := r.name, keys := r.keys.toList, keysText := signerKeysText r network,
     elsewhere := r.isLedger && r.masterFingerprint.any elsewhere.contains
-    standing := ledgerStanding r.firmware, firmware := r.firmware.map firmwareText }
+    standing := ledgerStanding r.firmware r.tampered, firmware := r.firmware.map firmwareText }
 
 /-- `text.split(whereSeparator: \.isWhitespace)`: the keys of a pasted share. -/
 def splitKeys (text : String) : List String :=
@@ -746,8 +786,9 @@ private def checkBitcoinApp (env : Env) (app : Ledger.BitcoinApp) : IO Ledger.Bi
 
 /-- Reads and checks the Ledger's open Bitcoin app (`0xB0 0x01`) before registering a policy or signing
 a PSBT, refusing any Bitcoin app older than `Firmware.bitcoinAppFloor` (2.6.0) on every model. -/
-private def requireBitcoinApp (env : Env) (session : LedgerSession) : IO Ledger.BitcoinApp := do
-  let app ← runOn session Ledger.Client.readBitcoinApp
+private def requireBitcoinApp (env : Env) (a : MultisigApp) (fingerprint? : Option UInt32) (session : LedgerSession) :
+    IO Ledger.BitcoinApp := do
+  let app ← runChecked env a fingerprint? session Ledger.Client.readBitcoinApp
   checkBitcoinApp env app
 
 /-- `pairLedger(name:)`: reads the Ledger's signer key over Bluetooth and files it under `name` among this
@@ -765,7 +806,7 @@ def pairLedger (env : Env) (a : MultisigApp) (name : String) : IO SignerRecord :
   let now ← referenceDateNow
   let (firmware, bitcoinApp, expression, fingerprint) ← a.withSession fun session => do
     -- the firmware first: from the home screen now, or as the home screen gave it a little while ago
-    let (firmware, appFromRead) ← match ← runOn session Ledger.Client.readFirmware with
+    let (firmware, appFromRead) ← match ← runChecked env a none session Ledger.Client.readFirmware with
       | .home f =>
         let verdict := Ledger.Firmware.verdict f
         env.journal "ledger.firmwareRead" [("firmware", Ledger.Firmware.describe f), ("accepted", toString verdict.allowsPairing)]
@@ -785,13 +826,14 @@ def pairLedger (env : Env) (a : MultisigApp) (name : String) : IO SignerRecord :
     let (expression, fingerprint) ← match ← (Ledger.Program.runIO session.exchange (Ledger.Multisig.signerExpression network)).run with
       | .ok r => pure r
       | .error .appNotOpen => failText (firmwareCheckedOpenAppText firmware)
-      | .error e => failText e.description
+      | .error e => stopOnIntegrityFault env a none e
     -- when the home screen answered first and the simulator opened the Bitcoin app automatically,
     -- check the Bitcoin app version now before filing the key
     let app ← match appFromRead with
       | some app => pure app
-      | none => requireBitcoinApp env session
+      | none => requireBitcoinApp env a (some fingerprint) session
     pure (firmware, app, expression, fingerprint)
+  requireUntamperedLedger a fingerprint
   let id ← uuidString
   a.ledgerAnswered fingerprint
   let read : SignerFirmware :=
@@ -881,9 +923,10 @@ def registerLedger (env : Env) (a : MultisigApp) (id : String) : IO MultisigAcco
   unless Ledger.WalletPolicy.isValidName r.name do failText invalidNameText
   let account ← taprootAccount (← accountOf r (← currentNetwork env)) noLedgerForAccountText
   let registration ← a.withSession fun session => do
-    discard <| requireBitcoinApp env session
-    let fingerprint ← runOn session Ledger.Client.masterFingerprint
-    runOn session (Ledger.Multisig.register account r.name fingerprint)
+    discard <| requireBitcoinApp env a none session
+    let fingerprint ← runChecked env a none session Ledger.Client.masterFingerprint
+    requireUntamperedLedger a fingerprint
+    runChecked env a (some fingerprint) session (Ledger.Multisig.register account r.name fingerprint)
   a.ledgerAnswered registration.masterFingerprint
   setLedger a r.id registration
   env.journal "multisig.ledgerRegistered" [("id", r.id)]
@@ -914,8 +957,14 @@ one this phone derives. -/
 def verifyLedgerAddress (env : Env) (a : MultisigApp) (id : String) (index : Nat) : IO String := do
   let r ← record a id
   let some registration := r.ledger | failText notPairedText
+  requireUntamperedLedger a registration.masterFingerprint
   let account ← taprootAccount (← accountOf r (← currentNetwork env)) noLedgerForAccountText
-  let address ← a.withSession fun session => runOn session (Ledger.Multisig.displayAddress account registration 0 index.toUInt32)
+  let address ← a.withSession fun session => do
+    let fp ← runChecked env a (some registration.masterFingerprint) session Ledger.Client.masterFingerprint
+    unless fp == registration.masterFingerprint do
+      failText (wrongConnectedLedgerText fp registration.masterFingerprint)
+    runChecked env a (some registration.masterFingerprint) session
+      (Ledger.Multisig.displayAddress account registration 0 index.toUInt32)
   a.ledgerAnswered registration.masterFingerprint
   return address
 
@@ -929,14 +978,20 @@ on its own screen and adds a signature this phone keeps only once it verifies. -
 def signMultisigSpendWithLedger (env : Env) (a : MultisigApp) (id text : String) : IO MultisigPSBT := do
   let r ← record a id
   let some registration := r.ledger | failText notPairedText
+  requireUntamperedLedger a registration.masterFingerprint
   let account ← accountOf r (← currentNetwork env)
   let taproot ← taprootAccount account noLedgerForAccountText
   let psbt ← parsePSBT text
   discard <| reviewSpend env r account psbt
   let signed ← a.withSession fun session => do
-    discard <| requireBitcoinApp env session
-    match ← runOn session (Ledger.Multisig.sign psbt taproot registration) with
+    discard <| requireBitcoinApp env a (some registration.masterFingerprint) session
+    let fp ← runChecked env a (some registration.masterFingerprint) session Ledger.Client.masterFingerprint
+    unless fp == registration.masterFingerprint do
+      failText (wrongConnectedLedgerText fp registration.masterFingerprint)
+    match ← runChecked env a (some registration.masterFingerprint) session
+        (Ledger.Multisig.sign psbt taproot registration) with
     | .ok (signed, _) => pure signed
+    | .error (.ledger e) => stopOnIntegrityFault env a (some registration.masterFingerprint) e
     | .error e => failText (signErrorText e)
   a.ledgerAnswered registration.masterFingerprint
   discard <| reviewSpend env r account signed
@@ -1357,17 +1412,28 @@ def info (r : MultisigAccountRecord) (network : Tx.BitcoinNetwork) (signers : Ar
       needsLedgerRegistration := r.ledger.isNone && taproot.any Ledger.Multisig.namesALedgerKey
       ledgerCaution := r.ledger.bind fun l =>
         -- a Ledger this phone holds no record of was never checked here
-        let firmware := (signers.find? fun s => s.isLedger && s.masterFingerprint == some l.masterFingerprint).bind (·.firmware)
-        let standing := ledgerStanding firmware
+        let paired := signers.find? fun s => s.isLedger && s.masterFingerprint == some l.masterFingerprint
+        let firmware := paired.bind (·.firmware)
+        let standing := ledgerStanding firmware (paired.bind (·.tampered))
         if standing.needsAttention then some (standing.caption (firmware.map firmwareText)) else none
+      ledgerTampered := r.ledger.any fun l =>
+        (signers.find? fun s => s.isLedger && s.masterFingerprint == some l.masterFingerprint).any (·.tampered.isSome)
       ledgerAlone := r.ledger.bind fun l => taproot.bind fun taproot =>
-        -- only said of a flat account, whose leaves are read plainly
-        if taproot.isNested then none
-        else if taproot.threshold == 1 then some "One key spends from this account, so the Ledger's key can by itself. Move this account first."
-        else taproot.recovery.bind fun path =>
-          if path.threshold == 1 && (Ledger.Multisig.ledgerSigner path.keys l.masterFingerprint l.keyPath).isSome then
-            some s!"On the recovery path the Ledger's key alone can spend a coin that has not moved for {path.blocks} blocks. Move this account first."
-          else none
+        let paired := signers.find? fun s => s.isLedger && s.masterFingerprint == some l.masterFingerprint
+        let standing := ledgerStanding (paired.bind (·.firmware)) (paired.bind (·.tampered))
+        let urgent := standing.needsAttention
+        match Ledger.Multisig.singleDeviceSpend? taproot l.masterFingerprint with
+        | some none =>
+          some (if urgent then
+            "One key spends from this account, so the Ledger's key can by itself. Move this account first."
+          else
+            "The Ledger's key alone can spend from this account without this phone. Require at least 2 keys so a compromised Ledger or hardware implant cannot move funds alone.")
+        | some (some blocks) =>
+          some (if urgent then
+            s!"On the recovery path the Ledger's key alone can spend a coin that has not moved for {blocks} blocks. Move this account first."
+          else
+            s!"On the recovery path the Ledger's key alone can spend a coin that has not moved for {blocks} blocks, without this phone.")
+        | none => none
       isNested := account.isNested, membersHeader, memberLines
       signerExpressions := (taproot.map (·.signerExpressions.toList)).getD []
       threshold := account.threshold.toNat, signerCount := account.signers.size

@@ -184,6 +184,13 @@ def framingTests : IO Unit := do
   check "frame size 5 is refused" (isErr (BluetoothFraming.frames (bytes [1]) 5))
   check "a frame without the tag" (isErr (({} : BluetoothFraming.Reassembler).receive (bytes [0x06, 0, 0, 0, 1, 9])))
   check "a first frame without a length" (isErr (({} : BluetoothFraming.Reassembler).receive (bytes [0x05, 0, 0, 0])))
+  check "an empty first frame promising bytes is refused"
+    (isErr (({} : BluetoothFraming.Reassembler).receive (bytes [0x05, 0, 0, 0, 4])))
+  check "an empty continuation frame is refused" (isErr (r1.receive (bytes [0x05, 0, 1])))
+  let atMax : BluetoothFraming.Reassembler :=
+    { expected := some 10, buffer := bytes [0x41, 0x42, 0x43], nextSequence := 0xFFFF }
+  check "incomplete continuation at seq 0xFFFF is refused instead of wrapping"
+    (isErr (atMax.receive (bytes [0x05, 0xFF, 0xFF, 0x44])))
   check "write frame size is capped" (Bluetooth.writeFrameSize 153 (some 100) == 100 && Bluetooth.writeFrameSize 153 none == 153)
   check "notify characteristic" (Bluetooth.notifyCharacteristic Bluetooth.serviceIdentifiers[0]! == "13D63400-2C97-0004-0001-4C6564676572")
   check "write characteristic" (Bluetooth.writeCharacteristic Bluetooth.serviceIdentifiers[1]! == "13D63400-2C97-6004-0002-4C6564676572")
@@ -296,6 +303,50 @@ def unitTests : IO Unit := do
     p := p.feed reply
     sent := sent + 1
   check "step interface" (sent == 1 && (match p with | .done fp => fp == testMasters[1]!.fingerprint | _ => false))
+  -- Integrity-fault classifier: active device violations vs operational errors.
+  check "integrityFault? flags active cryptographic and protocol faults"
+    ((LedgerError.protocolViolation "an unknown client command").integrityFault?.isSome
+      && (LedgerError.protocolViolation "the Ledger sent a private key").integrityFault?.isSome
+      && (LedgerError.mismatch "the Ledger gave two different firmware versions").integrityFault?.isSome
+      && (LedgerError.mismatch "the registered policy is not the one this phone sent").integrityFault?.isSome
+      && (LedgerError.mismatch "the Ledger derives a different first address").integrityFault?.isSome
+      && (LedgerError.mismatch "the Ledger shows a different address").integrityFault?.isSome
+      && (LedgerError.mismatch "a Ledger signature does not verify").integrityFault?.isSome)
+  check "integrityFault? ignores operational, local, and wrong-device errors"
+    (LedgerError.deviceLocked.integrityFault?.isNone
+      && LedgerError.appNotOpen.integrityFault?.isNone
+      && LedgerError.rejectedOnDevice.integrityFault?.isNone
+      && (LedgerError.transport "dropped").integrityFault?.isNone
+      && (LedgerError.status 0x6A82).integrityFault?.isNone
+      && (LedgerError.protocolViolation "a command longer than one APDU").integrityFault?.isNone
+      && (LedgerError.mismatch "the Ledger's key is for another network or path; open the Bitcoin app for this network").integrityFault?.isNone
+      && (LedgerError.mismatch "this account has no signer for this Ledger").integrityFault?.isNone
+      && (LedgerError.mismatch "the Ledger added no signature").integrityFault?.isNone)
+  -- singleDeviceSpend? across flat, recovery, and nested Taproot accounts.
+  let mkExpr (m : HDKey) (path : Array UInt32) : String :=
+    let derived := path.foldl (fun k step => (k.child step).toOption.getD k) m
+    let origin := "/".intercalate (path.toList.map fun s => s!"{(s &&& ~~~HDKey.hardenedOffset).toNat}'")
+    s!"[{Descriptor.hex8 m.fingerprint}/{origin}]{derived.neutered.serialized .testnet}/<0;1>/*"
+  let bip86Path : Array UInt32 := #[86, 1, 0].map (· + HDKey.hardenedOffset)
+  let phoneExpr := mkExpr testMasters[0]! bip86Path
+  let ledgerExpr := mkExpr testMasters[1]! (Multisig.keyPath .signet)
+  let thirdExpr := mkExpr testMasters[2]! bip86Path
+  let ledgerFP := testMasters[1]!.fingerprint
+  let mkAcct (d : Except MultisigFailure Descriptor) : MultisigAccount :=
+    match d.bind (MultisigAccount.make · .signet) with | .ok a => a | .error _ => default
+  let flat2of2 := mkAcct (MultisigAccount.makeDescriptor 2 #[phoneExpr, ledgerExpr] none .signet)
+  let flat1of2 := mkAcct (MultisigAccount.makeDescriptor 1 #[phoneExpr, ledgerExpr] none .signet)
+  let flatRec1 := mkAcct (MultisigAccount.makeDescriptor 2 #[phoneExpr, ledgerExpr] (some (.fewerSigners 1 144)) .signet)
+  let nestedSafe := mkAcct (MultisigAccount.makeNestedDescriptor
+    #[{ keys := #[phoneExpr, ledgerExpr], threshold := 2 }, { keys := #[thirdExpr], threshold := 1 }] 1 none .signet)
+  let nestedUnsafe := mkAcct (MultisigAccount.makeNestedDescriptor
+    #[{ keys := #[ledgerExpr], threshold := 1 }, { keys := #[phoneExpr], threshold := 1 }] 1 none .signet)
+  check "singleDeviceSpend? across flat, timelocked recovery, and nested Taproot trees"
+    (Multisig.singleDeviceSpend? flat2of2 ledgerFP == none
+      && Multisig.singleDeviceSpend? flat1of2 ledgerFP == some none
+      && Multisig.singleDeviceSpend? flatRec1 ledgerFP == some (some 144)
+      && Multisig.singleDeviceSpend? nestedSafe ledgerFP == none
+      && Multisig.singleDeviceSpend? nestedUnsafe ledgerFP == some none)
 
 /-! ## The firmware check (not from upstream) -/
 
@@ -311,7 +362,9 @@ def firmwareTests : IO Unit := do
   let v (t : String) := Firmware.Version.parse? t
   check "versions parse" (v "2.6.0" == some { major := 2, minor := 6, patch := 0 } && v "2.6" == some { major := 2, minor := 6, patch := 0 }
     && v "2.6.0-rc1" == some { major := 2, minor := 6, patch := 0, pre := true })
-  check "what is not a version" (["", "2", "2.6.0.1", "2.x.0", "v2.6.0", "2..0", "2.6.", " 2.6.0", "2.6.0 ", "2.1234567.0", "-2.6.0"].all fun t => (v t).isNone)
+  let over32OS := "2.8.3-" ++ String.ofList (List.replicate 27 'a')
+  let over32App := "2.6.1-" ++ String.ofList (List.replicate 27 'a')
+  check "what is not a version" (["", "2", "2.6.0.1", "2.x.0", "v2.6.0", "2..0", "2.6.", " 2.6.0", "2.6.0 ", "2.1234567.0", "-2.6.0", over32OS, over32App].all fun t => (v t).isNone)
   let older (a b : String) := match v a, v b with | some a, some b => a.older b | _, _ => false
   check "older" (older "2.5.9" "2.6.0" && older "1.9.9" "2.0.0" && older "2.6.0" "2.6.1" && older "2.6.0-rc1" "2.6.0"
     && !older "2.6.0" "2.6.0" && !older "2.10.0" "2.6.0" && !older "3.0.0" "2.6.0" && !older "2.6.0" "2.6.0-rc1")
@@ -337,8 +390,11 @@ def firmwareTests : IO Unit := do
   check "an unlisted model (Nano S or unknown target) is unlisted, never current" ([0x3110_0004, 0x1234_5678].all fun t =>
     Firmware.verdictOf t "1.4.0" == .unlisted && Firmware.verdictOf t "9.9.9" == .unlisted)
   check "text that is not a version is unreadable, on any model" (Firmware.verdictOf nanoX "latest" == .unreadable && Firmware.verdictOf stax "" == .unreadable)
-  check "only outdated OS firmware refuses pairing" (Firmware.Verdict.allowsPairing .current && Firmware.Verdict.allowsPairing .unlisted
-    && Firmware.Verdict.allowsPairing .unreadable && !Firmware.Verdict.allowsPairing (.outdated { major := 2, minor := 8, patch := 2 }))
+  check "outdated and unreadable OS firmware refuse pairing" (Firmware.Verdict.allowsPairing .current && Firmware.Verdict.allowsPairing .unlisted
+    && !Firmware.Verdict.allowsPairing .unreadable && !Firmware.Verdict.allowsPairing (.outdated { major := 2, minor := 8, patch := 2 }))
+  check "over-32-char OS and Bitcoin app versions are unreadable and refused"
+    (Firmware.verdictOf nanoX over32OS == .unreadable && !(Firmware.verdictOf nanoX over32OS).allowsPairing
+      && Firmware.bitcoinAppVerdict over32App == .unreadable && !(Firmware.bitcoinAppVerdict over32App).allowsBitcoinApp)
   check "the outdated OS sentence names both versions"
     (((Firmware.verdict { targetID := nanoX, os := "2.8.0" }).sentence { targetID := nanoX, os := "2.8.0" }) ==
       "Nano X, OS 2.8.0: too old. Ledger OS older than 2.8.2 has a signing randomness flaw. Update it in Ledger's own app, then check again.")
