@@ -5,6 +5,7 @@ import Winnow.Proofs.DeviceSyncProofs
 import Winnow.Proofs.Custody
 import Winnow.Proofs.Spend
 import Winnow.Proofs.Selection
+import Winnow.Proofs.LedgerSeamProofs
 
 /-! # `Winnow/Proofs/Gate.lean`: Single Auditable Verification Gate
 
@@ -343,6 +344,106 @@ example : knownRemoved "a" none none
   decide
 
 end deviceSync
+
+/-! ## Ledger Seams (Findings #7 and #8): Firmware -> `SignerRecord` JSON & BLE Reassembly -/
+
+section ledgerSeam
+open Winnow Winnow.Ledger Winnow.SwiftJSON Winnow.Proofs.LedgerSeam
+
+-- Finding #7: version parsing and pairing / Bitcoin-app gates enforce the ≤ 32 length invariant
+example : ∀ {text : String} {v : Firmware.Version},
+    Firmware.Version.parse? text = some v → text.length ≤ 32 :=
+  @parse?_length_le_32
+
+example : ∀ {targetID : UInt32} {os : String},
+    (Firmware.verdictOf targetID os).allowsPairing = true → os.length ≤ 32 :=
+  @allowsPairing_length_le_32
+
+example : ∀ {ver : String},
+    (Firmware.bitcoinAppVerdict ver).allowsBitcoinApp = true → ver.length ≤ 32 :=
+  @allowsBitcoinApp_length_le_32
+
+example : ∀ (id : UInt32),
+    SwiftJSON.asUInt32 (SwiftJSON.ofInt id.toNat) = .ok id :=
+  asUInt32_ofInt_uint32
+
+example : ∀ (f : SignerFirmware),
+    (Firmware.verdictOf f.targetID f.os).allowsPairing = true →
+    f.bitcoinApp.all (fun a => (Firmware.bitcoinAppVerdict a).allowsBitcoinApp) = true →
+    SwiftJSON.asDouble (SwiftJSON.ofDouble f.checkedAt) = .ok f.checkedAt →
+    SignerFirmware.ofJV f.toJV = .ok f :=
+  paired_signerFirmware_roundtrip
+
+-- Non-vacuity witness for Finding #7: Nano X (0x3300_0004), OS "2.8.2", Bitcoin app "2.6.0"
+example :
+    (Firmware.verdictOf 0x3300_0004 "2.8.2").allowsPairing = true ∧
+    "2.8.2".length ≤ 32 ∧
+    (Firmware.bitcoinAppVerdict "2.6.0").allowsBitcoinApp = true ∧
+    "2.6.0".length ≤ 32 ∧
+    SwiftJSON.asUInt32 (SwiftJSON.ofInt (0x3300_0004 : UInt32).toNat) = .ok 0x3300_0004 :=
+  ⟨verdictOf_nanoX_2_8_2, allowsPairing_length_le_32 verdictOf_nanoX_2_8_2,
+    bitcoinAppVerdict_2_6_0, allowsBitcoinApp_length_le_32 bitcoinAppVerdict_2_6_0,
+    asUInt32_ofInt_uint32 0x3300_0004⟩
+
+example (t : Float) (ht : SwiftJSON.asDouble (SwiftJSON.ofDouble t) = .ok t) :
+    let f : SignerFirmware := {
+      targetID := 0x3300_0004, os := "2.8.2", bitcoinApp := some "2.6.0",
+      checkedAt := t, keyPredates := false
+    }
+    SignerFirmware.ofJV f.toJV = .ok f :=
+  paired_signerFirmware_roundtrip _ verdictOf_nanoX_2_8_2 (by simpa using bitcoinAppVerdict_2_6_0) ht
+
+-- Finding #8: BLE reassembler reachable-state invariant, strict progress, and exact completion
+example : ReassemblerInvariant {} :=
+  reassemblerInvariant_init
+
+example : ∀ {r next : BluetoothFraming.Reassembler} {frame : ByteArray} {out : Option ByteArray},
+    BluetoothFraming.Reassembler.receive r frame = .ok (next, out) →
+    ReassemblerInvariant next :=
+  @receive_preserves_invariant
+
+example : ∀ {r next : BluetoothFraming.Reassembler} {frame : ByteArray},
+    ReassemblerInvariant r →
+    BluetoothFraming.Reassembler.receive r frame = .ok (next, none) →
+    r.buffer.size < next.buffer.size ∧
+    r.nextSequence.toNat < 0xFFFF ∧
+    next.nextSequence.toNat = r.nextSequence.toNat + 1 ∧
+    (r.expected.isSome → next.expected = r.expected) :=
+  @receive_incomplete_strict_progress
+
+example : ∀ {r next : BluetoothFraming.Reassembler} {frame out : ByteArray},
+    ReassemblerInvariant r →
+    BluetoothFraming.Reassembler.receive r frame = .ok (next, some out) →
+    next = {} ∧
+    (∀ want, r.expected = some want → out.size = want) ∧
+    (r.nextSequence = 0 → frame.size ≥ 5 ∧ out.size = ((frame[3]!.toNat <<< 8) ||| frame[4]!.toNat)) :=
+  @receive_complete_resets_and_exact_size
+
+-- Non-vacuity witness for Finding #8: concrete 2-frame BLE APDU reply reassembles and resets cleanly
+example :
+    ∃ r1 out,
+      ReassemblerInvariant {} ∧
+      BluetoothFraming.Reassembler.receive {} (ByteArray.mk #[0x05, 0x00, 0x00, 0x00, 0x04, 0xAA, 0xBB]) = .ok (r1, none) ∧
+      ReassemblerInvariant r1 ∧
+      0 < r1.buffer.size ∧ r1.nextSequence = 1 ∧ r1.expected = some 4 ∧
+      BluetoothFraming.Reassembler.receive r1 (ByteArray.mk #[0x05, 0x00, 0x01, 0xCC, 0xDD]) = .ok ({}, some out) ∧
+      out.size = 4 := by
+  let f0 := ByteArray.mk #[0x05, 0x00, 0x00, 0x00, 0x04, 0xAA, 0xBB]
+  let f1 := ByteArray.mk #[0x05, 0x00, 0x01, 0xCC, 0xDD]
+  let r1 : BluetoothFraming.Reassembler := {
+    expected := some 4, buffer := ByteArray.mk #[0xAA, 0xBB], nextSequence := 1
+  }
+  let out := ByteArray.mk #[0xAA, 0xBB, 0xCC, 0xDD]
+  have h0 : BluetoothFraming.Reassembler.receive {} f0 = .ok (r1, none) := by
+    simp [f0, r1, BluetoothFraming.Reassembler.receive, BluetoothFraming.tag]
+    rfl
+  have h1 : BluetoothFraming.Reassembler.receive r1 f1 = .ok ({}, some out) := by
+    simp [f1, r1, out, BluetoothFraming.Reassembler.receive, BluetoothFraming.tag]
+    rfl
+  exact ⟨r1, out, reassemblerInvariant_init, h0, receive_preserves_invariant h0,
+    by decide, rfl, rfl, h1, by decide⟩
+
+end ledgerSeam
 
 end Winnow.Proofs.Gate
 
