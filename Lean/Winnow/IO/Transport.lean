@@ -273,18 +273,33 @@ private def register (c : PeerConnection) (commands : Array String) (purgeFirst 
   | some r => return r
   | none => throw (.peer .notConnected)
 
-/-- Sends a request and awaits the first response among `commands`. -/
-def request (c : PeerConnection) (m : PeerMessage) (commands : Array String) (timeoutMs : Nat := 30_000) :
-    NetM PeerMessage := do
+/-- Sends `m` again every `ms` until request `id` is answered or expires; `repeated` records that it was. -/
+private partial def askAgain (c : PeerConnection) (id : Nat) (m : PeerMessage) (ms : Nat) (repeated : IO.Ref Bool) : IO Unit :=
+  c.transport.clock.after ms do
+    if (← c.state.get).pending.any (·.id == id) then
+      repeated.set true
+      if (← (c.send m).attempt) matches .ok () then c.askAgain id m ms repeated
+
+/-- Sends a request and awaits the first response among `commands`. With `againMs`, asks again at that interval
+while there is no answer, for a request a healthy peer may drop without a word. A peer that was only slow then
+answers twice, so a ping is sent after the answer: what the peer sent before its pong is in the backlog by then,
+where the next request purges it instead of taking it for its own answer. -/
+partial def request (c : PeerConnection) (m : PeerMessage) (commands : Array String) (timeoutMs : Nat := 30_000)
+    (againMs : Option Nat := none) : NetM PeerMessage := do
   match ← c.register commands true with
   | .inl reply => c.send m; return reply
   | .inr (id, p) =>
     c.scheduleTimeout id timeoutMs
+    let repeated ← IO.mkRef false
     try c.send m
     catch e =>
       c.state.modify fun st => { st with pending := st.pending.filter (·.id != id) }
       throw e
-    awaitPromise p
+    if let some ms := againMs then c.askAgain id m ms repeated
+    let reply ← awaitPromise p
+    if ← repeated.get then
+      discard <| (c.request (.ping (← randomU64)) #["pong"] 10_000).attempt
+    return reply
 
 /-- The limit on what a peer can make us hold (io-test's `burstChecks`). -/
 private def burstTooLarge (command : String) (bytes limit : Nat) : NetError :=

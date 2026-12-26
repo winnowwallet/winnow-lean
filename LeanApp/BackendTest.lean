@@ -90,6 +90,17 @@ def syncUntil (b : Backend) (ms : Nat) (cond : Status → SyncPhase → Bool) : 
     IO.sleep 150
   b.snapshot
 
+/-- Opens a payment as a person does: a pass can still be finishing after the phase reads synced, and the payment then
+says to try again in a moment. -/
+def loadPayment (b : Backend) (txid : String) : IO Unit := do
+  let deadline := (← IO.monoMsNow) + 30_000
+  repeat
+    match ← attempt (b.loadPaymentDetails txid) with
+    | .ok () => return
+    | .error e =>
+      if e != (NetError.filters .busy).description || (← IO.monoMsNow) ≥ deadline then throw (IO.userError e)
+      IO.sleep 150
+
 def history? (s : Status) (txid : String) : Option HistoryItem := s.history.find? (·.txid == txid)
 
 def showPhase : SyncPhase → String
@@ -1242,7 +1253,7 @@ def oldPaymentFlow (dir : String) (n : Node) : IO Unit := do
   let (opened, _) ← b.snapshot
   check "old payments: opened without their transactions"
     ([pkhTxid, shTxid, queued, unrelayed].all (bare opened)) s!"{opened.history.map (·.txid)}"
-  b.loadPaymentDetails pkhTxid
+  loadPayment b pkhTxid
   check "old payments: without networking, opening a payment loads nothing" (bare (← b.snapshot).1 pkhTxid)
   b.startNetworking settings
   discard <| syncUntil b 60_000 fun _ p => p == .synced
@@ -1258,7 +1269,7 @@ def oldPaymentFlow (dir : String) (n : Node) : IO Unit := do
     (match missing with | .error e => e == Real.AppError.paymentDetailsUnavailable.text | .ok _ => false)
     (match missing with | .error e => e | .ok _ => "loaded")
   -- confirmed: from the block, through the filters
-  b.loadPaymentDetails pkhTxid
+  loadPayment b pkhTxid
   let (s2, _) ← b.snapshot
   check "old payments: a key-hash payment loads from its block, its sender's address with it"
     (history? s2 pkhTxid == history? before pkhTxid && ((history? s2 pkhTxid).map (·.fundingAddresses)) == some [pkhAddress])
@@ -1280,7 +1291,7 @@ def oldPaymentFlow (dir : String) (n : Node) : IO Unit := do
     (match wrong with | .error e => e | .ok _ => "stored")
   check "old payments: the refused transaction is not kept"
     (bare (← b.snapshot).1 shTxid && onDisk == (← IO.FS.readBinFile walletFile))
-  b.loadPaymentDetails shTxid
+  loadPayment b shTxid
   let (s3, _) ← b.snapshot
   check "old payments: a script-hash payment loads from its block, its sender's address with it"
     (history? s3 shTxid == history? before shTxid && ((history? s3 shTxid).map (·.fundingAddresses)) == some [shAddress])
@@ -1370,7 +1381,7 @@ def paymentRaceFlow (dir : String) (n : Node) : IO Unit := do
     arrived.set do
       change b home
       changed.set (some (← readIfThere file))
-    let loaded ← attempt (b.loadPaymentDetails sent)
+    let loaded ← attempt (loadPayment b sent)
     arrived.set (pure ())
     let after ← readIfThere file
     let (s, _) ← b.snapshot
@@ -1398,7 +1409,7 @@ def paymentRaceFlow (dir : String) (n : Node) : IO Unit := do
       pending.set (some t)
       -- two seconds for the change to land: to finish, or to write the wallet file
       landed.set (← waitUntil 2_000 (do return (← IO.hasFinished t) || (← readIfThere file) != before))
-    let loaded ← attempt (b.loadPaymentDetails sent)
+    let loaded ← attempt (loadPayment b sent)
     checked.set (pure ())
     let finished ← match ← pending.get with
       | some t => do let r ← IO.wait t; pure (r.toBool, match r with | .error e => toString e | .ok _ => "")
@@ -1414,7 +1425,7 @@ def paymentRaceFlow (dir : String) (n : Node) : IO Unit := do
   check "payment race, Background: the payment is still without its transaction" (bare s sent)
   b.startNetworking settings
   discard <| syncUntil b 60_000 fun _ p => p == .synced
-  b.loadPaymentDetails sent
+  loadPayment b sent
   let (back, _) ← b.snapshot
   check "payment race, Background: back from the background, opening the payment loads it"
     (history? back sent == history? paid sent) s!"{(history? back sent).map (·.outputs.isSome)}"

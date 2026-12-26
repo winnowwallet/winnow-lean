@@ -228,11 +228,19 @@ private def adoptReference (f : FilterSyncIO) (peers : Array PeerConnection) (ti
   f.reconcile reference receipt.spansDistinctSources tip onReorg
   return (reference, approvedEndpoints, receipt)
 
+/-- How long a peer has to answer `getcfheaders` for the chain tip before it is asked again. Bitcoin Core serves
+a block's header before its filter index holds the block, and drops a request past the index without a word:
+asked once, a healthy peer looked dead, and was rested for it. -/
+def tipHeadersAgainMs (overlay : Bool) : Nat := if overlay then 15_000 else 5_000
+
 private def collectedCFHeaders (f : FilterSyncIO) (batchStart : UInt32) (stopHash : ByteArray) (queryPeers : Array PeerConnection) :
     NetM (Array (PeerConnection × CFHeadersMessage)) := do
   let mut answers := #[]
+  let atTip := (← f.chain.tipHash) == stopHash
   for peer in queryPeers do
-    let response ← match ← (peer.request (.getcfheaders { startHeight := batchStart, stopHash }) #["cfheaders"]).attempt with
+    let againMs := if atTip then some (tipHeadersAgainMs peer.endpoint.isOverlay) else none
+    let response ← match ← (peer.request (.getcfheaders { startHeight := batchStart, stopHash }) #["cfheaders"]
+        (againMs := againMs)).attempt with
       | .ok r => pure r
       | .error e@(.peer pe) =>
         if pe.isTransport then f.pool.transportFailure peer e.description; continue else throw e
