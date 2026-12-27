@@ -194,12 +194,13 @@ def ledgerTamperedSteps : List String :=
   , "2. Never type its 24 recovery words into any app, phone, computer, website, or replacement prompt."
   , "3. In accounts that require 2 or more keys (such as 2-of-2 or 2-of-3), a compromised Ledger cannot move coins without this phone or your other co-signers."
   , "4. If an account has enough other co-signers (for example 2-of-3, or a separate recovery key after its delay), move its funds to a fresh account without connecting the suspect Ledger."
-  , "5. If a 2-of-2 account has no other recovery key, obtain a brand-new hardware wallet directly from the manufacturer, verify it, and sweep funds to a newly generated wallet — never reuse the old recovery phrase afterward." ]
+  , "5. If a 2-of-2 account has no other recovery key, prepare a fresh destination wallet first, obtain a brand-new hardware wallet from the manufacturer, restore the 24 recovery words onto that new device, remove the blocked signer entry on this phone, pair the new device, sweep all funds to the fresh wallet, and retire the old recovery phrase."
+  , "6. If this block was caused by a false positive or after replacing the device, open Settings → Security → Hardware wallets and keys, tap the Ledger, tap Remove signer, and pair again to lift the block." ]
 
 def ledgerTamperedSections : List H :=
   [ .section "What Winnow caught" "Winnow blocked this Ledger from signing on this phone so you cannot approve a tampered transaction by accident."
       [ body "During pairing, registration, address verification, or signing, this Ledger broke the protocol or returned a policy, address, or signature that disagreed with this phone's own cryptographic check." ]
-  , .section "What to do next" "Do not connect or trust this Ledger again."
+  , .section "What to do next" "Do not connect or trust this Ledger again unless you have verified the cause and removed the signer to lift the block."
       [.identified Ids.ledgerTamperedSteps (.col (ledgerTamperedSteps.map body))] ]
 
 /-- LedgerPairView ("Pair a Ledger"): files the Ledger's key among the signers. -/
@@ -255,7 +256,7 @@ def signerPickerSheet (m : Model) (inner : List H) : H :=
   let whole := f.pickInto.isNone
   let phone := m.multisig.keyExpression
   let signerButton (s : SignerInfo) : H :=
-    signerRow s (if s.keys.any used.contains then none else some (.multisig (.pickSigner s.id))) s!"signerPick-{s.id}"
+    signerRow s (if s.standing.isTampered || s.keys.any used.contains then none else some (.multisig (.pickSigner s.id))) s!"signerPick-{s.id}"
   formSheet "Add a member" (some .closeSheet) [closeBar "Cancel"]
     [ .section "Ledgers" ""
          ((if m.multisig.ledgers.isEmpty then [caption "None paired. Pair one under Settings → Security → Hardware wallets and keys."] else []) ++

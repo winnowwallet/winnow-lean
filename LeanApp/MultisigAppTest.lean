@@ -3466,7 +3466,8 @@ def testLedgerIntegrityAndTamperQuarantine : IO Unit := do
   let badOS := "2.8.3-" ++ String.ofList (List.replicate 27 'a')
   p0.useLedger (← IO.mkRef (((Ledger.Simulator.new (← master 0xE1)).atHome (opens := false)).withFirmware { targetID := nanoX, os := badOS }))
   let badRefusal ← message (p0.backend.pairLedger "Nano X")
-  check "over-32-char OS version is refused at pairing" (hasText badRefusal "could not read that version" && (← p0.signers).isEmpty) badRefusal
+  check "over-32-char OS version is refused at pairing without echoing untrusted string"
+    (hasText badRefusal "could not read that version" && !hasText badRefusal "aaaaaaaaaa" && (← p0.signers).isEmpty) badRefusal
   -- 2. Wrong connected Ledger fails cleanly without quarantining the paired Ledger
   let phone ← phoneWith 0xD2
   let realMaster ← master 0xE2
@@ -3501,9 +3502,56 @@ def testLedgerIntegrityAndTamperQuarantine : IO Unit := do
   let some stillCleanAfterRogue := (← phone.signers).find? (·.isLedger) | throw (IO.userError "no Ledger")
   check "malformed reply from unidentified device does not quarantine the paired Ledger"
     (stillCleanAfterRogue.standing == .checked && !stillCleanAfterRogue.standing.isTampered)
-  -- 2c. SignerStore.mutate enforces maximumFileBytes so oversized key text cannot brick signers.json
+  -- 2b2. Wrong-network Bitcoin app ("Bitcoin" mainnet app open while verifying a signet account) fails
+  --      with an ordinary app-switch message and does NOT quarantine the honest Ledger!
+  let wrongNetDev ← IO.mkRef (Ledger.Simulator.new realMaster .mainnet)
+  phone.useLedger wrongNetDev
+  let wrongNetVerify ← message (Real.verifyLedgerAddress phone.env phone.multisig acctID 0)
+  check "wrong-network Bitcoin app on verifyLedgerAddress asks for Bitcoin Test"
+    (hasText wrongNetVerify "Open the Bitcoin Test app") wrongNetVerify
+  let wrongNetSign ← message (do discard <| Real.signMultisigSpendWithLedger phone.env phone.multisig acctID created.psbt; pure "")
+  check "wrong-network Bitcoin app on signMultisigSpendWithLedger asks for Bitcoin Test"
+    (hasText wrongNetSign "Open the Bitcoin Test app") wrongNetSign
+  let some stillCleanAfterWrongNet := (← phone.signers).find? (·.isLedger) | throw (IO.userError "no Ledger")
+  check "wrong-network Bitcoin app does not quarantine the honest Ledger"
+    (stillCleanAfterWrongNet.standing == .checked && !stillCleanAfterWrongNet.standing.isTampered)
+  -- 2b3. Device that answers readBitcoinApp (0xB0 0x01) cleanly but sends a malformed reply on
+  --      masterFingerprint (reaches line 988) still does NOT quarantine the paired Ledger
+  phone.multisig.ledger.set (pure {
+    exchange := fun apdu => do
+      if apdu.size ≥ 2 && apdu[0]! == 0xB0 && apdu[1]! == 0x01 then
+        let app := "Bitcoin Test".toUTF8
+        let ver := "2.6.0".toUTF8
+        pure (ByteArray.mk #[0x01, app.size.toUInt8] ++ app ++ ByteArray.mk #[ver.size.toUInt8] ++ ver ++ ByteArray.mk #[0x90, 0x00])
+      else
+        pure (ByteArray.mk #[0xFF, 0x90, 0x00])
+    close := pure ()
+  })
+  let badFpSign ← message (do discard <| Real.signMultisigSpendWithLedger phone.env phone.multisig acctID created.psbt; pure "")
+  check "malformed masterFingerprint after valid readBitcoinApp fails closed" (!badFpSign.isEmpty) badFpSign
+  let some stillCleanAfterBadFp := (← phone.signers).find? (·.isLedger) | throw (IO.userError "no Ledger")
+  check "malformed masterFingerprint before identity check does not quarantine paired Ledger"
+    (stillCleanAfterBadFp.standing == .checked && !stillCleanAfterBadFp.standing.isTampered)
+  -- 2c. SignerStore.mutate enforces maximumFileBytes (including seal overhead): exact limit fits, +1 byte refuses
+  let exactStore : RecordsReal.SignerStore := { records := #[], path := none, network := signet }
+  let baseKey := (← keyExpression (← masters)[2]!)
+  let xpubOnly := baseKey.splitOn "]" |>.getLast!
+  let sampleRec (padLen : Nat) : SignerRecord := {
+    id := "exact-id", kind := .keys, name := "Exact",
+    keys := #[s!"[aabbccdd/{String.ofList (List.replicate padLen '0')}86h/1h/0h]{xpubOnly}"],
+    addedAt := 0.0
+  }
+  let baseEncodedSize := (RecordsReal.SignerStore.encode #[sampleRec 0]).size
+  let maxPayload := RecordsReal.SignerStore.maximumFileBytes - (RecordsReal.SealedStoreFile.«prefix».size + 65)
+  let exactPad := maxPayload - baseEncodedSize
+  let keysMem ← memoryKeys
+  let exactRes ← (exactStore.mutate keysMem (fun _ _ => pure ()) #[sampleRec exactPad]).run
+  check "SignerStore.mutate accepts payload at exact sealed maximumFileBytes boundary"
+    (match exactRes with | .ok _ => true | .error _ => false)
+  let overRes ← (exactStore.mutate keysMem (fun _ _ => pure ()) #[sampleRec (exactPad + 1)]).run
+  check "SignerStore.mutate refuses payload 1 byte past sealed maximumFileBytes"
+    (match overRes with | .error (.signers (.invalidState r)) => hasText r "signer file too large" | _ => false)
   let paddedZeros := String.ofList (List.replicate (RecordsReal.SignerStore.maximumFileBytes + 1024) '0')
-  let xpubOnly := (← keyExpression (← masters)[2]!).splitOn "]" |>.getLast!
   let hugeKey := s!"[aabbccdd/{paddedZeros}86h/1h/0h]{xpubOnly}"
   let hugeErr ← message (do discard <| Real.addSignerKeys phone.env phone.multisig "Oversized" hugeKey; pure "")
   check "oversized signer record is refused before writing signers.json"
@@ -3551,8 +3599,14 @@ def testLedgerIntegrityAndTamperQuarantine : IO Unit := do
   let blkSign ← message (do discard <| Real.signMultisigSpendWithLedger phone.env phone.multisig acctID created.psbt; pure "")
   realDev.modify (·.atHome)
   let blkPair ← message (phone.backend.pairLedger "Nano X")
-  check "quarantined Ledger is blocked from verify, sign, and re-pairing"
-    (hasText blkVerify "stopped using" && hasText blkSign "stopped using" && hasText blkPair "stopped using")
+  let blkCreate ← message (do discard <| phone.backend.createMultisigAccount "Blocked New" 2
+    ([[← phone.keyExpression], quarantined.keys].map (·, none)) none; pure "")
+  check "quarantined Ledger is blocked from verify, sign, re-pairing, and creating new accounts"
+    (hasText blkVerify "stopped using" && hasText blkSign "stopped using" &&
+      hasText blkPair "stopped using" && hasText blkCreate "stopped using")
+  let pickerHtml := (LeanNative.Html.toWire (signerPickerSheet { (default : Model) with multisig := ← phone.backend.multisigOverview } [])).toJson.compress
+  check "quarantined Ledger row is disabled in signerPickerSheet"
+    (!hasText pickerHtml s!"\"pickSigner\",\"{quarantined.id}\"")
   -- UI renders Stop using this Ledger button and dedicated tamper screen
   let ov ← phone.backend.multisigOverview
   let acctHtml := (LeanNative.Html.toWire (.col (multisigAccountSections { (default : Model) with multisig := ov } acctID))).toJson.compress
