@@ -1433,7 +1433,7 @@ def info (r : MultisigAccountRecord) (network : Tx.BitcoinNetwork) (signers : Ar
         | none => fp
       needsLedgerRegistration := r.ledger.isNone && taproot.any Ledger.Multisig.namesALedgerKey
       ledgerCaution :=
-        let paired := match r.ledger with
+        let paired : Option SignerRecord := match r.ledger with
           | some l => signers.find? fun s => s.isLedger && s.masterFingerprint == some l.masterFingerprint
           | none => taproot.bind fun t => (pairedLedgers signers t).find? (·.tampered.isSome)
         match r.ledger, paired with

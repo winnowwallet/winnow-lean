@@ -3605,16 +3605,18 @@ def testLedgerIntegrityAndTamperQuarantine : IO Unit := do
   let blkSign ← message (do discard <| Real.signMultisigSpendWithLedger phone.env phone.multisig acctID created.psbt; pure "")
   realDev.modify (·.atHome)
   let blkPair ← message (phone.backend.pairLedger "Nano X")
-  let blkCreate ← message (do discard <| phone.backend.createMultisigAccount "Blocked New" 2
-    ([[← phone.keyExpression], quarantined.keys].map (·, none)) none; pure "")
+  let myKey ← phone.keyExpression
+  let blkCreate ← message (do
+    discard <| phone.backend.createMultisigAccount "Blocked New" 2 ([[myKey], quarantined.keys].map (·, none)) none
+    pure "")
   check "quarantined Ledger is blocked from verify, sign, re-pairing, and creating new accounts"
     (hasText blkVerify "stopped using" && hasText blkSign "stopped using" &&
       hasText blkPair "stopped using" && hasText blkCreate "stopped using")
-  let pickerHtml := (LeanNative.Html.toWire (signerPickerSheet { (default : Model) with multisig := ← phone.backend.multisigOverview } [])).toJson.compress
+  let ov ← phone.backend.multisigOverview
+  let pickerHtml := (LeanNative.Html.toWire (signerPickerSheet { (default : Model) with multisig := ov } [])).toJson.compress
   check "quarantined Ledger row is disabled in signerPickerSheet"
     (!hasText pickerHtml s!"\"pickSigner\",\"{quarantined.id}\"")
   -- UI renders Stop using this Ledger button and dedicated tamper screen
-  let ov ← phone.backend.multisigOverview
   let acctHtml := (LeanNative.Html.toWire (.col (multisigAccountSections { (default : Model) with multisig := ov } acctID))).toJson.compress
   let detailHtml := (LeanNative.Html.toWire (.col (signerDetailSections { (default : Model) with multisig := ov } quarantined.id))).toJson.compress
   let guideHtml := (LeanNative.Html.toWire (.col ledgerTamperedSections)).toJson.compress
