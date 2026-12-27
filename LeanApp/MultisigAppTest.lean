@@ -2818,6 +2818,12 @@ def testAnotherWalletOnTheDeviceSignsWithItsOwnKey : IO Unit := do
   check "…and handing over reads nothing of the Keychain" ((← loads.get).isEmpty) s!"{← loads.get}"
   -- the other wallet open: the account is there, with the payment, and it adds its own signature
   opened second
+  -- a switch leaves no wallet open for a moment, and a refresh can review the payment just then
+  let wallet := (← env.get).wallet
+  env.modify (·.withWallet none)
+  check "with no wallet open the payment cannot be reviewed" ((← infoOf both).draft.bind (·.reviewError) == some "No wallet is open.")
+  env.modify (·.withWallet wallet)
+  check "…and once the wallet is open it is reviewed again" ((← screen both).progress.phoneUnsigned)
   check "in the other wallet, the account is there with the payment and its first signature"
     ((← screen both).signatures == [(false, 1, 2)] && (← screen both).progress.phoneUnsigned)
   backend.signDraft both

@@ -76,9 +76,17 @@ structure DraftDetails where
   entry : Option HistoryEntry := none
   deriving Inhabited
 
-/-- What the overview is a function of: the accounts, the signers, their notices, this phone's key and
-the chain tip (a review's maturity and recovery checks). -/
+/-- Which wallet is open and which others are kept here, as serials that move with either. A review reads
+both, and a switch leaves no wallet open for a moment: what is reviewed then must not be shown once one is. -/
+def openSerials (env : Env) : IO (Nat × Nat) := do
+  let c ← env.get
+  return (c.walletSerial, c.riderSerial)
+
+/-- What the overview is a function of: the wallet open, the accounts, the signers, their notices, this
+phone's key and the chain tip (a review's maturity and recovery checks). -/
 structure OverviewKey where
+  /-- `openSerials`. -/
+  serials : Nat × Nat
   records : Array MultisigAccountRecord
   signers : Array SignerRecord
   notice : Option String
@@ -1281,11 +1289,12 @@ def abandonSpend (env : Env) (a : MultisigApp) (id txid : String) : IO Unit := d
   env.journal "multisig.spendAbandoned" [("id", id), ("txid", txid)]
 
 /-- An account's draft reviewed (`draftRow(for:)` and the collection screen's review), cached until the
-draft, the tip or the coins change. -/
+draft, the tip, the coins or the wallets (`openSerials`) change. -/
 def draftDetails (env : Env) (a : MultisigApp) (r : MultisigAccountRecord) : IO (Option DraftDetails) := do
   let some d := r.draft | return none
+  let serials ← openSerials env
   let tip ← chainTip env
-  let key := s!"{r.id}|{d.psbtBase64}|{tip}|{r.nextChangeIndex}|" ++
+  let key := s!"{r.id}|{serials}|{d.psbtBase64}|{tip}|{r.nextChangeIndex}|" ++
     ",".intercalate (r.utxos.toList.map fun u => s!"{hex u.txid}:{u.vout}@{u.height}")
   if let some (_, cached) := (← a.draftCache.get).find? (·.1 == key) then return some cached
   let details ← compute d
@@ -1467,6 +1476,7 @@ def info (r : MultisigAccountRecord) (network : Tx.BitcoinNetwork) (signers : Ar
 /-- `multisigAccounts`, `multisigStorageNotice` and `multisigKeyExpression()`, recomputed only when they
 changed (every account's receive address is a derivation). -/
 def overview (env : Env) (a : MultisigApp) : IO MultisigOverview := do
+  let serials ← openSerials env
   let store ← a.host.read
   let signers ← a.signers.read
   let key ← match (← env.get).wallet with
@@ -1477,7 +1487,7 @@ def overview (env : Env) (a : MultisigApp) : IO MultisigOverview := do
   let held ← otherHeld env
   let answered ← a.answered.get
   let k : OverviewKey :=
-    { records := store.records, signers := signers.records, notice := ← a.host.notice.get,
+    { serials, records := store.records, signers := signers.records, notice := ← a.host.notice.get,
       signerNotice := ← a.signers.notice.get, key, tip := ← chainTip env, arriving := ← a.host.arrivingAccounts,
       elsewhere := (← a.elsewhere.get).filter (!answered.contains ·), held := held.map (·.id) }
   -- an account none of whose keys is a wallet's kept on this device: it came from another device, and is

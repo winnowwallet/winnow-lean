@@ -1728,6 +1728,50 @@ def restedScanPeerChecks : IO Unit := do
     ((← pool.isCoolingDown node) && (← pool.connectedPeers).isEmpty && (← filters.nextScanHeight) == 0)
   pool.stop
 
+/-- A node whose filter index is a block behind drops `getcfheaders` for the tip without a word. It is asked again
+and keeps its seat; and a node that was only slow, so answers twice, does not have its second answer taken for
+the next request's. -/
+def askedAgainChecks : IO Unit := do
+  let headers := minedHeaders 1
+  let hashes := #[(HeaderChain.genesisHeader regtest).hash] ++ headers.map (·.hash)
+  let filter := filled 40 9
+  let asked ← IO.mkRef 0
+  let behind ← fakeNode regtest (startHeight := 1) (answer := fun send m => do
+    match m with
+    | .getheaders _ => send (.headers #[])
+    | .getcfcheckpt r => send (.cfcheckpt { stopHash := r.stopHash, filterHeaders := #[] })
+    | .getcfheaders r =>
+      if (← asked.modifyGet fun n => (n, n + 1)) > 0 then
+        send (.cfheaders { stopHash := r.stopHash, previousFilterHeader := filled 32 0,
+                           filterHashes := Array.replicate 2 (GCSFilter.filterHash filter) })
+    | .getcfilters _ => for h in hashes do send (.cfilter { blockHash := h, filter })
+    | _ => pure ())
+  let pool ← PeerPool.new regtest (peerCount := 1) (manualPeers := #[behind]) (seedResolver := some noSeeds)
+  pool.start
+  let seated ← waitUntil 5_000 (do return (← pool.connectedPeers).size == 1)
+  let store ← runNet "again headers" (HeaderStore.open regtest none)
+  discard <| runNet "again chain" (store.connect headers)
+  let filters ← runNet "again filters" (FilterSyncIO.new pool store 0)
+  let r ← (filters.sync #[] (onMatch := fun _ => pure ())).attempt
+  check "ask again: a node whose filter index is behind is asked again, and the pass reaches the tip"
+    (seated && r matches .ok () && (← asked.get) == 2 && (← filters.nextScanHeight) == 2)
+    s!"{match r with | .ok () => "synced" | .error e => e.description}; asked {← asked.get}"
+  check "ask again: and it keeps its seat" (!(← pool.isCoolingDown behind) && (← pool.connectedPeers).size == 1)
+  pool.stop
+  let slow ← fakeNode regtest (answer := fun send m => do
+    if let .getcfheaders r := m then
+      if r.startHeight == 0 then IO.sleep 400
+      send (.cfheaders { stopHash := r.stopHash, previousFilterHeader := filled 32 0, filterHashes := #[] }))
+  let c ← connectedTo slow
+  let ask (start : UInt32) (tag : UInt8) : IO Bool := do
+    let r ← (c.request (.getcfheaders { startHeight := start, stopHash := filled 32 tag }) #["cfheaders"] 10_000
+      (againMs := some 150)).attempt
+    return match r with | .ok (.cfheaders m) => m.stopHash == filled 32 tag | _ => false
+  let first ← ask 0 1
+  let second ← ask 1 2
+  check "ask again: a slow node's second answer is not taken for the next request's" (first && second) s!"{first}, {second}"
+  c.disconnect
+
 /-- A batch's filters come from every approved seat: two peers share the chunks of one batch, and a chunk a
 peer fails goes to the other, so the pass finishes and only the peer that failed is rested. -/
 def sharedScanChecks : IO Unit := do
@@ -2406,6 +2450,7 @@ def fakeChecks (dir : String) : IO Unit := do
   broadcastGiveUpChecks
   burstChecks
   keepaliveChecks
+  askedAgainChecks
   replenishChecks
   voteChecks dir
   mempoolRefetchChecks
