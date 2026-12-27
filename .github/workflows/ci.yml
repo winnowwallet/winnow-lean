@@ -192,12 +192,19 @@ jobs:
           "$LEANNATIVE_CI/check-no-swift" "$CI_RESULTS/Debug-iossim.log" "$DERIVED_DATA/Build/Products/Debug-iphonesimulator/$SCHEME.app"
 
       - name: Simulator UI journeys (all 5 unified flows)
+        id: journeys
         env:
           UI_PREPARED: '1'
         run: |
           set -euo pipefail
           export UI_JOURNEY="$PWD/LeanApp/.lake/build/bin/journeys"
           DERIVED_DATA="$CI_RESULTS/DerivedData-Debug" UI_OUT="$CI_RESULTS/$UI_NAME" "$LEANNATIVE_CI/ui-tests"
+
+      # rerun.yml runs CI once more when this finds one
+      - name: Did the Simulator drop a tap?
+        if: failure() && steps.journeys.outcome == 'failure'
+        continue-on-error: true
+        run: scripts/dropped-taps "$CI_RESULTS/$UI_NAME/$UI_NAME.xcresult"
 
       - name: Journey media, Vision OCR QA, and SPEC.md check
         run: |

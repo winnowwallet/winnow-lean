@@ -19,6 +19,9 @@ a force-push, which starts no run, before tagging). Every run is the same full r
 While the repository variable `MACOS_RUNNER` is set, this repository's own
 branches run on that label (a self-hosted Mac) instead; a fork's pull request
 always runs on GitHub's.
+[`rerun.yml`](../.github/workflows/rerun.yml) runs CI again when GitHub never gave
+the job a Mac, or, once, when the Simulator dropped a tap (`scripts/dropped-taps`);
+any other failure stays failed.
 Everything runs in one unified `ci` job:
 
 | Phase | What it runs |

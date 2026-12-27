@@ -1,0 +1,21 @@
+#!/bin/bash
+# Says whether the Simulator dropped a tap during a UI test: `dropped-taps <journey.xcresult>`.
+# XCTest plugs in a virtual touchscreen for each touch. On a slow Mac the Simulator sometimes registers it twice,
+# sees the finger go down on one and up on the other, and cancels the touch as the screen goes away: the app is
+# told to forget the tap, and the journey fails at its next step. The simulator's log in the result bundle says so.
+# A dropped tap is printed as a GitHub error whose title .github/workflows/rerun.yml looks for.
+set -euo pipefail
+[ $# = 1 ] && [ -d "$1" ] || { echo "usage: $0 <xcresult>" >&2; exit 2; }
+out=$(mktemp -d)
+trap 'rm -rf "$out"' EXIT
+xcrun xcresulttool export diagnostics --path "$1" --output-path "$out" >/dev/null
+archive=$(find "$out" -name system.logarchive -print -quit)
+[ -n "$archive" ] || { echo "no simulator log in $1"; exit 0; }
+times=$(TZ=UTC /usr/bin/log show "$archive" --style compact --predicate 'process == "backboardd"
+  AND eventMessage BEGINSWITH "cancel -- digitizer did disappear" AND eventMessage CONTAINS "touching"' |
+  awk '/cancel -- digitizer/ { printf "%s%s", sep, $2; sep = ", " }')
+if [ -n "$times" ]; then
+  echo "::error title=Simulator dropped a tap::cancelled before the finger was lifted, at $times UTC"
+else
+  echo "the Simulator dropped no tap"
+fi

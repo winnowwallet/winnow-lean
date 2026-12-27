@@ -28,6 +28,8 @@ CI is LeanNative's reusable `ios-app` workflow (`.github/workflows/ci.yml` calls
   three Xcode jobs once; this says so in the `lean` job in about fifteen seconds. CI runs it.
 - [ci-regtest](ci-regtest) runs io-test, backend-test, multisig-differential, card-regtest and
   segwit-regtest against a disposable regtest bitcoind (CI's `lean` job).
+- [dropped-taps](dropped-taps) says whether the Simulator dropped a tap in a failed UI test, from the log in its
+  `.xcresult`; CI runs it when the journeys fail.
 - [audit-secret-keys](audit-secret-keys) puts the compiled code a secret key passes through, when its public key
   is derived and when it signs (BIP 340 and ECDSA), to the Lean fork's binary audit (`lean-bincheck`): arm64,
   strict (`sail-audit` on Mach-O), on `secpct-test` or any binary given with `--binary` (the app's); `--silicon`
