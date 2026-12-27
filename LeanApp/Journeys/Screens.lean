@@ -119,8 +119,9 @@ def backToWalletList : UI Unit := do
     pause 0.2
   waitFor receiveButton 10
 
-/-- Opens a payment from Home's Activity. A slow runner once dropped this tap and the journey went on on Home, so
-the payment screen (its back button; Home has none) must open: within 10 s, or after one more tap, recorded. -/
+/-- Opens a payment from Home's Activity. The Simulator once dropped this tap (scripts/dropped-taps) and the journey
+went on on Home, so the payment screen (its back button; Home has none) must open: within 10 s, or after one more
+tap, recorded. -/
 def openPayment (txid : String) : UI Unit := do
   click (Find.id (historyPayment txid))
   unless ← exists? .back 10 do

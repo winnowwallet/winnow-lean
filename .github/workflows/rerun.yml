@@ -1,0 +1,36 @@
+name: Rerun CI
+# Runs CI again when it failed for a reason that is not the code's: GitHub never gave the job a Mac (five tries in
+# all), or the Simulator dropped a tap (one more try; scripts/dropped-taps). Any other failure is left as it is, and
+# so is a run that a newer one on its branch has replaced.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+permissions:
+  actions: write
+  checks: read
+jobs:
+  rerun:
+    if: github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt < 5
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      RUN: ${{ github.event.workflow_run.id }}
+      ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+      BRANCH: ${{ github.event.workflow_run.head_branch }}
+    steps:
+      - run: |
+          set -euo pipefail
+          newest=$(gh api --method GET "repos/$REPO/actions/workflows/ci.yml/runs" -f branch="$BRANCH" -f per_page=1 \
+            --jq '.workflow_runs[0].id')
+          [ "$newest" = "$RUN" ] || { echo "run $newest has replaced this one"; exit 0; }
+          notes=$(gh api "repos/$REPO/actions/runs/$RUN/attempts/$ATTEMPT/jobs" --jq '.jobs[].id' | while read -r job; do
+            gh api "repos/$REPO/check-runs/$job/annotations" --jq '.[] | "\(.title // "") \(.message)"'
+          done)
+          if grep -q 'was not acquired by Runner' <<< "$notes"; then why="GitHub gave the job no Mac"
+          elif [ "$ATTEMPT" -lt 2 ] && grep -q '^Simulator dropped a tap' <<< "$notes"; then why="the Simulator dropped a tap"
+          else echo "left as it is"; exit 0; fi
+          echo "try $ATTEMPT: $why; running it again" | tee -a "$GITHUB_STEP_SUMMARY"
+          gh api --method POST "repos/$REPO/actions/runs/$RUN/rerun"
