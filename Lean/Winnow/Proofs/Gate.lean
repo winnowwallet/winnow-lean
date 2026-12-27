@@ -458,6 +458,22 @@ example :
   exact ⟨r1, out, reassemblerInvariant_init, h0, receive_preserves_invariant h0,
     by decide, rfl, rfl, h1, by decide⟩
 
+-- Non-vacuity witness for `frames_receive_roundtrip`: concrete 2-frame `frames` output reassembles
+example :
+    ∃ chunks,
+      BluetoothFraming.frames (ByteArray.mk #[0x01, 0x02, 0x03, 0x04]) 7 = .ok chunks ∧
+      chunks.size = 2 ∧
+      ReassembleTrace {} chunks.toList (ByteArray.mk #[0x01, 0x02, 0x03, 0x04]) := by
+  let apdu := ByteArray.mk #[0x01, 0x02, 0x03, 0x04]
+  let chunks := #[
+    ByteArray.mk #[0x05, 0x00, 0x00, 0x00, 0x04, 0x01, 0x02],
+    ByteArray.mk #[0x05, 0x00, 0x01, 0x03, 0x04]
+  ]
+  have h : BluetoothFraming.frames apdu 7 = .ok chunks := by
+    simp [apdu, chunks, BluetoothFraming.frames, BluetoothFraming.tag]
+    rfl
+  exact ⟨chunks, h, rfl, frames_receive_roundtrip h⟩
+
 end ledgerSeam
 
 end Winnow.Proofs.Gate

@@ -69,18 +69,19 @@ private partial def readFrameSize (ask : Ask) (id notify : String) (tries : Nat)
     if tries == 0 then throw (transportError "the Ledger did not answer in time")
     readFrameSize ask id notify (tries - 1)
 
-/-- Reassembles one notified reply under a single 600 s deadline for the entire exchange (matching
-the Swift transport's whole-reply timeout so a stream of tiny frames cannot stall indefinitely). -/
-private partial def collectReply (ask : Ask) (id notify : String) (router : Bluetooth.NotificationRouter)
-    (deadlineMs : Nat) : IO ByteArray := do
-  let now ← IO.monoMsNow
+/-- Reassembles one notified reply under a single shared reply deadline (600 s in `openLedger`,
+matching the Swift transport's whole-reply timeout so a stream of tiny frames cannot stall indefinitely).
+`nowMs` defaults to `IO.monoMsNow` and can be injected in tests for deterministic deadline checks. -/
+partial def collectReply (ask : Ask) (id notify : String) (router : Bluetooth.NotificationRouter)
+    (deadlineMs : Nat) (nowMs : IO Nat := IO.monoMsNow) : IO ByteArray := do
+  let now ← nowMs
   if now ≥ deadlineMs then throw (transportError "the Ledger did not answer in time")
   let remSecs := max 1 ((deadlineMs - now + 999) / 1000)
   let value ← readValue ask id notify remSecs
   match router.receive value (some .reply) with
   | (_, some (.ok reply)) => pure reply
   | (_, some (.error e)) => throw (IO.userError e.description)
-  | (r, none) => collectReply ask id notify r deadlineMs
+  | (r, none) => collectReply ask id notify r deadlineMs nowMs
 
 open LeanNative.Native in
 /-- The state's name, as `Bluetooth.readiness` reads it. -/

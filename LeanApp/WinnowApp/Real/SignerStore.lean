@@ -108,17 +108,22 @@ def decode (payload : ByteArray) : RM (Array SignerRecord) := do
   let some text := String.fromUTF8? payload | throw (.named "dataCorrupted" "The signer file is not valid JSON.")
   RM.lift (fun e => .named e "The signer file could not be decoded.") (decodeText text (asArray SignerRecord.ofJV))
 
-/-- `validateBackup(_:network:)`: a backup's list as the store would keep it, within the file's size. -/
+/-- Maximum unsealed UTF-8 JSON size that still fits inside `maximumFileBytes` once sealed
+(20-byte prefix + 64-byte hex HMAC + trailing newline = 85 bytes). -/
+def maximumEncodedBytes : Nat :=
+  maximumFileBytes - (SealedStoreFile.«prefix».size + 65)
+
+/-- `validateBackup(_:network:)`: a backup's list as the store would keep it, within the sealed file's size. -/
 def validateBackup (backup : Array SignerRecord) (network : BitcoinNetwork) : RM Unit := do
   validate backup network
-  unless (encode backup).size ≤ maximumFileBytes do invalid "invalid cloud signer list"
+  unless (encode backup).size ≤ maximumEncodedBytes do invalid "invalid cloud signer list"
 
 /-- `mutate`: persist the candidate records, then adopt them (the old store stays when the write fails).
 Refuses before writing if the sealed file would exceed `maximumFileBytes`, matching `configure`'s read bound. -/
 def mutate (s : SignerStore) (keys : StoreKeyVault) (writeData : WriteData) (candidate : Array SignerRecord) :
     RM SignerStore := do
   let encoded := encode candidate
-  unless encoded.size + SealedStoreFile.«prefix».size + 65 ≤ maximumFileBytes do
+  unless encoded.size ≤ maximumEncodedBytes do
     invalid "signer file too large"
   if let some p := s.path then (storeSeal keys).write encoded s.network p writeData
   return { s with records := candidate }

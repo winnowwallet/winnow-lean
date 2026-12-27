@@ -3557,6 +3557,47 @@ def testLedgerIntegrityAndTamperQuarantine : IO Unit := do
   let overRes ← (exactStore.mutate keysMem (fun _ _ => pure ()) #[sampleRec (exactPad + 1)]).run
   check "SignerStore.mutate refuses payload 1 byte past sealed maximumFileBytes"
     (match overRes with | .error (.signers (.invalidState r)) => hasText r "signer file too large" | _ => false)
+  let exactBackupRes ← (RecordsReal.SignerStore.validateBackup #[sampleRec exactPad] signet).run
+  check "SignerStore.validateBackup accepts backup at exact sealed maximumFileBytes boundary"
+    (match exactBackupRes with | .ok _ => true | .error _ => false)
+  let overBackupRes ← (RecordsReal.SignerStore.validateBackup #[sampleRec (exactPad + 1)] signet).run
+  check "SignerStore.validateBackup refuses backup 1 byte past sealed maximumFileBytes"
+    (match overBackupRes with | .error (.signers (.invalidState r)) => hasText r "invalid cloud signer list" | _ => false)
+  -- 2c2. End-to-end pair -> sealed signers.json -> SignerStore.configure reload preserves firmware record
+  let reloadedPair ← RecordsReal.SignerHost.new phone.multisig.signers.keys
+  reloadedPair.configure signet ((← phone.multisig.signers.read).path.bind (·.parent))
+  let some pairedOnDisk := (← reloadedPair.all).find? (·.isLedger) | throw (IO.userError "no paired Ledger on disk")
+  check "paired Ledger firmware survives sealed signers.json write and SignerStore.configure reload"
+    (pairedOnDisk.firmware.any fun f => f.os == "2.8.2" && f.bitcoinApp == some "2.6.0")
+  -- 2c3. requireUntamperedLedger fails closed on a damaged signer store, and stopOnIntegrityFault
+  --      surfaces an explicit persistence-failure warning if quarantine cannot be saved
+  let damagedPhone ← phoneWith 0xD3
+  let damagedDir ← IO.FS.createTempDir
+  IO.FS.writeFile (damagedDir / RecordsReal.SignerStore.fileName) "not-a-valid-sealed-file"
+  damagedPhone.multisig.signers.configure signet (some damagedDir)
+  let dmgCheck ← message (do Real.requireUntamperedLedger damagedPhone.multisig 0xAABBCCDD; pure "")
+  check "requireUntamperedLedger fails closed when signers.json is damaged"
+    (hasText dmgCheck "could not be read") dmgCheck
+  let persistFailMsg ← message (do
+    discard <| (Real.stopOnIntegrityFault damagedPhone.env damagedPhone.multisig (some 0xAABBCCDD)
+      (.mismatch "a Ledger signature does not verify") : IO Unit)
+    pure "")
+  check "stopOnIntegrityFault explicitly warns when quarantine persistence fails"
+    (hasText persistFailMsg "could not save the block") persistFailMsg
+  -- 2c4. Multiple Ledger records sharing masterFingerprint: second quarantined record still blocks
+  let dupApp ← Real.MultisigApp.new keysMem
+  let dupKey := (← keyExpression realMaster)
+  let dupStore : RecordsReal.SignerStore := {
+    records := #[
+      { id := "dup-1", kind := .ledger, name := "Clean", keys := #[dupKey], masterFingerprint := some 0x11223344, addedAt := 0.0 },
+      { id := "dup-2", kind := .ledger, name := "Blocked", keys := #[dupKey], masterFingerprint := some 0x11223344, addedAt := 1.0, tampered := some "bad sig" }
+    ],
+    path := none, network := signet
+  }
+  dupApp.signers.state.atomically (set dupStore)
+  let dupCheck ← message (do Real.requireUntamperedLedger dupApp 0x11223344; pure "")
+  check "requireUntamperedLedger catches a quarantined second record with the same masterFingerprint"
+    (hasText dupCheck "stopped using") dupCheck
   let paddedZeros := String.ofList (List.replicate (RecordsReal.SignerStore.maximumFileBytes + 1024) '0')
   let hugeKey := s!"[aabbccdd/{paddedZeros}86h/1h/0h]{xpubOnly}"
   let hugeErr ← message (do discard <| Real.addSignerKeys phone.env phone.multisig "Oversized" hugeKey; pure "")

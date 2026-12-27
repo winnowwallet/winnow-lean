@@ -667,14 +667,20 @@ def wrongConnectedLedgerText (connected expected : UInt32) : String :=
 def ledgerQuarantinedText (name : String) (reason : String) : String :=
   s!"Winnow stopped using {name} after a hardware integrity fault ({reason}). Do not approve anything on that Ledger or enter its 24 words anywhere. Open Settings → Security → Hardware wallets and keys for recovery steps."
 
-def ledgerIntegrityStopText (reason : String) (quarantined : Bool) : String :=
+def ledgerIntegrityStopText (reason : String) (quarantined : Bool) (persistFailed : Bool := false) : String :=
   s!"Winnow stopped immediately because the Ledger failed an integrity check ({reason}). " ++
-    (if quarantined then "This Ledger has been blocked from further signing on this phone. " else "") ++
+    (if quarantined then "This Ledger has been blocked from further signing on this phone. "
+     else if persistFailed then "Winnow could not save the block on this phone, so do not reconnect this Ledger until the signer store issue is resolved. "
+     else "") ++
     "Do not approve anything on that Ledger or enter its 24 words anywhere."
 
-/-- Refuses to talk to a paired Ledger that Winnow previously quarantined after an integrity fault. -/
+/-- Refuses to talk to a paired Ledger that Winnow previously quarantined after an integrity fault,
+or when `signers.json` is damaged so quarantine status cannot be verified. -/
 def requireUntamperedLedger (a : MultisigApp) (fingerprint : UInt32) : IO Unit := do
-  if let some r := (← a.signers.all).find? (fun r => r.isLedger && r.masterFingerprint == some fingerprint) then
+  let store ← a.signers.read
+  if store.isDamaged then
+    failText "Your saved signer list could not be read, so Winnow cannot verify whether this Ledger is blocked. Check Settings → Security → Hardware wallets and keys before using a Ledger."
+  if let some r := store.records.find? (fun r => r.isLedger && r.masterFingerprint == some fingerprint && r.tampered.isSome) then
     if let some reason := r.tampered then
       failText (ledgerQuarantinedText r.name reason)
 
@@ -684,14 +690,17 @@ def stopOnIntegrityFault {α} (env : Env) (a : MultisigApp) (fingerprint? : Opti
   match e.integrityFault? with
   | none => failText e.description
   | some reason =>
-    let quarantined ← match fingerprint? with
+    let (quarantined, persistFailed) ← match fingerprint? with
       | some fp =>
-        try a.withSigners (fun s => s.markTampered a.signers.keys a.signers.writeData fp reason)
-        catch _ => pure false
-      | none => pure false
+        try
+          let ok ← a.withSigners (fun s => s.markTampered a.signers.keys a.signers.writeData fp reason)
+          pure (ok, false)
+        catch _ => pure (false, true)
+      | none => pure (false, false)
     env.journal "ledger.integrityFault"
-      ([("reason", reason)] ++ (fingerprint?.toList.map fun fp => ("fingerprint", Wallet.hex8 fp)))
-    failText (ledgerIntegrityStopText reason quarantined)
+      ([("reason", reason), ("quarantined", toString quarantined), ("persistFailed", toString persistFailed)] ++
+        (fingerprint?.toList.map fun fp => ("fingerprint", Wallet.hex8 fp)))
+    failText (ledgerIntegrityStopText reason quarantined persistFailed)
 
 /-- One Ledger connection for `body` (`ledgerConnector.connect()` … `session.close()`). -/
 def MultisigApp.withSession {α} (a : MultisigApp) (body : LedgerSession → IO α) : IO α := do
@@ -1449,22 +1458,26 @@ def info (r : MultisigAccountRecord) (network : Tx.BitcoinNetwork) (signers : Ar
         r.ledger.any (fun l =>
           (signers.find? fun s => s.isLedger && s.masterFingerprint == some l.masterFingerprint).any (·.tampered.isSome)) ||
         taproot.any (fun t => (pairedLedgers signers t).any (·.tampered.isSome))
-      ledgerAlone := r.ledger.bind fun l => taproot.bind fun taproot =>
-        let paired := signers.find? fun s => s.isLedger && s.masterFingerprint == some l.masterFingerprint
-        let standing := ledgerStanding (paired.bind (·.firmware)) (paired.bind (·.tampered))
-        let urgent := standing.needsAttention
-        match Ledger.Multisig.singleDeviceSpend? taproot l.masterFingerprint with
-        | some none =>
-          some (if urgent then
-            "One key spends from this account, so the Ledger's key can by itself. Move this account first."
-          else
-            "The Ledger's key alone can spend from this account without this phone. Require at least 2 keys so a compromised Ledger or hardware implant cannot move funds alone.")
-        | some (some blocks) =>
-          some (if urgent then
-            s!"On the recovery path the Ledger's key alone can spend a coin that has not moved for {blocks} blocks. Move this account first."
-          else
-            s!"On the recovery path the Ledger's key alone can spend a coin that has not moved for {blocks} blocks, without this phone.")
-        | none => none
+      ledgerAlone := taproot.bind fun taproot =>
+        let paired : Option SignerRecord := match r.ledger with
+          | some l => signers.find? fun s => s.isLedger && s.masterFingerprint == some l.masterFingerprint
+          | none => (pairedLedgers signers taproot)[0]?
+        let fp? := (r.ledger.map (·.masterFingerprint)) <|> paired.bind (·.masterFingerprint)
+        fp?.bind fun fp =>
+          let standing := ledgerStanding (paired.bind (·.firmware)) (paired.bind (·.tampered))
+          let urgent := standing.needsAttention
+          match Ledger.Multisig.singleDeviceSpend? taproot fp with
+          | some none =>
+            some (if urgent then
+              "One key spends from this account, so the Ledger's key can by itself. Move this account first."
+            else
+              "The Ledger's key alone can spend from this account without this phone. Require at least 2 keys so a compromised Ledger or hardware implant cannot move funds alone.")
+          | some (some blocks) =>
+            some (if urgent then
+              s!"On the recovery path the Ledger's key alone can spend a coin that has not moved for {blocks} blocks. Move this account first."
+            else
+              s!"On the recovery path the Ledger's key alone can spend a coin that has not moved for {blocks} blocks, without this phone.")
+          | none => none
       isNested := account.isNested, membersHeader, memberLines
       signerExpressions := (taproot.map (·.signerExpressions.toList)).getD []
       threshold := account.threshold.toNat, signerCount := account.signers.size

@@ -192,7 +192,7 @@ or uncommitted callback probe). -/
 def ledgerTamperedSteps : List String :=
   [ "1. Unplug or turn off this Ledger immediately and do not approve anything on its screen."
   , "2. Never type its 24 recovery words into any app, phone, computer, website, or replacement prompt."
-  , "3. In accounts that require 2 or more keys (such as 2-of-2 or 2-of-3), a compromised Ledger cannot move coins without this phone or your other co-signers."
+  , "3. In accounts where every spend and recovery path requires 2 or more keys (such as 2-of-2 or 2-of-3 without a single-key recovery leaf), a compromised Ledger cannot move coins without this phone or your other co-signers."
   , "4. If an account has enough other co-signers (for example 2-of-3, or a separate recovery key after its delay), move its funds to a fresh account without connecting the suspect Ledger."
   , "5. If a 2-of-2 account has no other recovery key, prepare a fresh destination wallet first, obtain a brand-new hardware wallet from the manufacturer, restore the 24 recovery words onto that new device, remove the blocked signer entry on this phone, pair the new device, sweep all funds to the fresh wallet, and retire the old recovery phrase."
   , "6. If this block was caused by a false positive or after replacing the device, open Settings → Security → Hardware wallets and keys, tap the Ledger, tap Remove signer, and pair again to lift the block." ]

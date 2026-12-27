@@ -172,7 +172,13 @@ def singleDeviceSpend? (account : MultisigAccount) (fingerprint : UInt32) : Opti
   if account.signersLeaves.any (fun l => l.threshold ≤ countIn l.keys) then
     some none
   else
-    (account.recoveryLeaves.find? (fun r => r.threshold ≤ countIn r.keys)).map (fun r => some r.blocks)
+    let minBlocks := account.recoveryLeaves.foldl (init := (none : Option UInt32)) fun acc r =>
+      if r.threshold ≤ countIn r.keys then
+        match acc with
+        | none => some r.blocks
+        | some b => some (min b r.blocks)
+      else acc
+    minBlocks.map some
 
 /-- `register(_:name:fingerprint:client:)`: registers the account on the Ledger after the user approves
 it there, then checks that the Ledger derives the same first receive address. -/
