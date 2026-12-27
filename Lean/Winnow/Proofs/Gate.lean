@@ -419,6 +419,15 @@ example : ∀ {r next : BluetoothFraming.Reassembler} {frame out : ByteArray},
     (r.nextSequence = 0 → frame.size ≥ 5 ∧ out.size = ((frame[3]!.toNat <<< 8) ||| frame[4]!.toNat)) :=
   @receive_complete_resets_and_exact_size
 
+example : ∀ {f0 : ByteArray} {rest : List ByteArray} {out : ByteArray},
+    ReassembleTrace {} (f0 :: rest) out →
+    f0.size ≥ 5 ∧
+    let want := (f0[3]!.toNat <<< 8) ||| f0[4]!.toNat
+    out = (tracePayloads 0 (f0 :: rest)).extract 0 want ∧
+    out.size = want ∧
+    rest.length ≤ 0xFFFF :=
+  @reassembleTrace_exact_payload_from_empty
+
 -- Non-vacuity witness for Finding #8: concrete 2-frame BLE APDU reply reassembles and resets cleanly
 example :
     ∃ r1 out,

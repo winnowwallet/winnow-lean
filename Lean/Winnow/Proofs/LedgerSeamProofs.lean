@@ -699,4 +699,230 @@ theorem receive_complete_resets_and_exact_size
     · cases h
   · cases h
 
+/-! ### Sequence-level BLE payload-concatenation and no-splicing theorem -/
+
+/-- The payload slice contributed by `frame` at sequence number `seq`: past the 5-byte first-frame
+header when `seq = 0`, and past the 3-byte continuation header otherwise. -/
+def framePayloadOf (seq : UInt16) (frame : ByteArray) : ByteArray :=
+  if seq == 0 then frame.extract 5 frame.size else frame.extract 3 frame.size
+
+/-- Concatenation of all frame payloads in a trace starting at sequence number `seq`. -/
+def tracePayloads : UInt16 → List ByteArray → ByteArray
+  | _, [] => .empty
+  | seq, f :: fs => framePayloadOf seq f ++ tracePayloads (seq + 1) fs
+
+/-- Multi-frame execution of `BluetoothFraming.Reassembler.receive` ending in a completed reply `out`. -/
+inductive ReassembleTrace : BluetoothFraming.Reassembler → List ByteArray → ByteArray → Prop where
+  | done {r next : BluetoothFraming.Reassembler} {frame out : ByteArray}
+      (h : BluetoothFraming.Reassembler.receive r frame = .ok (next, some out)) :
+      ReassembleTrace r [frame] out
+  | step {r mid : BluetoothFraming.Reassembler} {frame : ByteArray} {rest : List ByteArray} {out : ByteArray}
+      (h : BluetoothFraming.Reassembler.receive r frame = .ok (mid, none))
+      (htail : ReassembleTrace mid rest out) :
+      ReassembleTrace r (frame :: rest) out
+
+private theorem byteArray_append_empty_right (a : ByteArray) : a ++ ByteArray.empty = a := by
+  apply ByteArray.ext
+  simp [ByteArray.data_append, ByteArray.empty, ByteArray.emptyWithCapacity]
+  rfl
+
+private theorem byteArray_append_empty_left (a : ByteArray) : ByteArray.empty ++ a = a := by
+  apply ByteArray.ext
+  simp [ByteArray.data_append, ByteArray.empty, ByteArray.emptyWithCapacity]
+  rfl
+
+private theorem byteArray_append_assoc (a b c : ByteArray) : (a ++ b) ++ c = a ++ (b ++ c) := by
+  apply ByteArray.ext
+  simp [ByteArray.data_append, Array.append_assoc]
+
+theorem receive_incomplete_buffer_eq
+    {r next : BluetoothFraming.Reassembler} {frame : ByteArray}
+    (h : BluetoothFraming.Reassembler.receive r frame = .ok (next, none)) :
+    next.buffer = r.buffer ++ framePayloadOf r.nextSequence frame ∧
+    next.nextSequence = r.nextSequence + 1 ∧
+    r.nextSequence.toNat < 0xFFFF ∧
+    (r.nextSequence = 0 →
+      frame.size ≥ 5 ∧ next.expected = some ((frame[3]!.toNat <<< 8) ||| frame[4]!.toNat)) ∧
+    (r.nextSequence ≠ 0 → next.expected = r.expected) := by
+  unfold BluetoothFraming.Reassembler.receive at h
+  simp only [bind, Except.bind, pure, Except.pure, throw, throwThe, MonadExceptOf.throw] at h
+  split at h
+  · split at h
+    · rename_i _ hseqEq
+      have hseq : ((frame[1]!.toUInt16 <<< 8) ||| frame[2]!.toUInt16) = r.nextSequence :=
+        eq_of_beq hseqEq
+      cases hseq0 : (((frame[1]!.toUInt16 <<< 8) ||| frame[2]!.toUInt16) == 0)
+      · simp only [hseq0, Bool.false_eq_true, ↓reduceIte] at h
+        split at h
+        · cases hexp : r.expected with
+          | none => simp [hexp] at h
+          | some want =>
+            simp only [hexp] at h
+            split at h
+            · split at h
+              · rename_i _ hltU
+                injection h with hpair
+                injection hpair with hnext _
+                subst hnext
+                have hne0 : r.nextSequence ≠ 0 := by
+                  intro hz; rw [← hseq] at hz; simp [hz] at hseq0
+                have hlt : r.nextSequence.toNat < 0xFFFF := by
+                  rw [← hseq]; simpa [UInt16.lt_iff_toNat_lt] using hltU
+                refine ⟨?_, by rw [hseq], hlt, fun hz => absurd hz hne0, fun _ => by simp⟩
+                unfold framePayloadOf
+                have hbeq : (r.nextSequence == 0) = false := beq_false_of_ne hne0
+                simp [hbeq]
+              · cases h
+            · injection h with hpair; injection hpair with _ hnone; cases hnone
+        · cases h
+      · simp only [hseq0, ↓reduceIte] at h
+        split at h
+        · rename_i hlen5
+          split at h
+          · split at h
+            · split at h
+              · rename_i _ hltU
+                injection h with hpair
+                injection hpair with hnext _
+                subst hnext
+                have hrseq0 : r.nextSequence = 0 := by rw [← hseq]; exact eq_of_beq hseq0
+                have hlt : r.nextSequence.toNat < 0xFFFF := by
+                  rw [← hseq]; simpa [UInt16.lt_iff_toNat_lt] using hltU
+                refine ⟨?_, by rw [hseq], hlt, fun _ => ⟨hlen5, rfl⟩, fun hne => absurd hrseq0 hne⟩
+                unfold framePayloadOf
+                simp [hrseq0]
+              · cases h
+            · injection h with hpair; injection hpair with _ hnone; cases hnone
+          · cases h
+        · cases h
+    · cases h
+  · cases h
+
+theorem receive_complete_exact_payload
+    {r next : BluetoothFraming.Reassembler} {frame out : ByteArray}
+    (hinv : ReassemblerInvariant r)
+    (h : BluetoothFraming.Reassembler.receive r frame = .ok (next, some out)) :
+    next = {} ∧
+    (∀ want, r.expected = some want →
+      out = (r.buffer ++ framePayloadOf r.nextSequence frame).extract 0 want ∧ out.size = want) ∧
+    (r.nextSequence = 0 →
+      frame.size ≥ 5 ∧
+      let want := (frame[3]!.toNat <<< 8) ||| frame[4]!.toNat
+      out = (r.buffer ++ framePayloadOf 0 frame).extract 0 want ∧ out.size = want) := by
+  unfold BluetoothFraming.Reassembler.receive at h
+  simp only [bind, Except.bind, pure, Except.pure, throw, throwThe, MonadExceptOf.throw] at h
+  split at h
+  · split at h
+    · rename_i _ hseqEq
+      have hseq : ((frame[1]!.toUInt16 <<< 8) ||| frame[2]!.toUInt16) = r.nextSequence :=
+        eq_of_beq hseqEq
+      cases hseq0 : (((frame[1]!.toUInt16 <<< 8) ||| frame[2]!.toUInt16) == 0)
+      · simp only [hseq0, Bool.false_eq_true, ↓reduceIte] at h
+        split at h
+        · cases hexp : r.expected with
+          | none => simp [hexp] at h
+          | some want =>
+            simp only [hexp] at h
+            split at h
+            · split at h
+              · injection h with hpair; injection hpair with _ hsome; cases hsome
+              · cases h
+            · rename_i hnotLt
+              injection h with hpair
+              injection hpair with hnext hsome
+              injection hsome with hout
+              subst hnext hout
+              have hne0 : r.nextSequence ≠ 0 := by
+                intro hz; rw [← hseq] at hz; simp [hz] at hseq0
+              have hbeq : (r.nextSequence == 0) = false := beq_false_of_ne hne0
+              refine ⟨rfl, ?_, fun hz => absurd hz hne0⟩
+              intro w hw
+              injection hw with hw; subst hw
+              refine ⟨by simp [framePayloadOf, hbeq], ?_⟩
+              rw [ByteArray.size_extract]; omega
+        · cases h
+      · simp only [hseq0, ↓reduceIte] at h
+        split at h
+        · rename_i hlen5
+          split at h
+          · split at h
+            · split at h
+              · injection h with hpair; injection hpair with _ hsome; cases hsome
+              · cases h
+            · rename_i hnotLt
+              injection h with hpair
+              injection hpair with hnext hsome
+              injection hsome with hout
+              subst hnext hout
+              have hrseq0 : r.nextSequence = 0 := by rw [← hseq]; exact eq_of_beq hseq0
+              refine ⟨rfl, ?_, fun _ => ⟨hlen5, by simp [framePayloadOf], ?_⟩⟩
+              · intro w hw
+                have his : r.expected.isSome = true := by simp [hw]
+                exact absurd hrseq0 (hinv his)
+              · rw [ByteArray.size_extract]; omega
+          · cases h
+        · cases h
+    · cases h
+  · cases h
+
+private theorem reassembleTrace_cont
+    {r : BluetoothFraming.Reassembler} {frames : List ByteArray} {out : ByteArray} {want : Nat}
+    (hinv : ReassemblerInvariant r)
+    (hexp : r.expected = some want)
+    (ht : ReassembleTrace r frames out) :
+    out = (r.buffer ++ tracePayloads r.nextSequence frames).extract 0 want ∧
+    out.size = want ∧
+    r.nextSequence.toNat + frames.length ≤ 0x10000 := by
+  induction ht with
+  | done h =>
+    rename_i r0 _ _ _
+    have ⟨_, hcont, _⟩ := receive_complete_exact_payload hinv h
+    have ⟨heq, hsz⟩ := hcont want hexp
+    have hlt : r0.nextSequence.toNat < 2 ^ 16 := r0.nextSequence.toBitVec.isLt
+    refine ⟨?_, hsz, by simp; omega⟩
+    simpa [tracePayloads, byteArray_append_empty_right] using heq
+  | step h htail ih =>
+    rename_i r0 mid f rest out0
+    have hinvMid : ReassemblerInvariant mid := receive_preserves_invariant h
+    have ⟨hbuf, hseq, hlt, _, hneExp⟩ := receive_incomplete_buffer_eq h
+    have hne0 : r0.nextSequence ≠ 0 := hinv (by simp [hexp])
+    have hexpMid : mid.expected = some want := by rw [hneExp hne0, hexp]
+    have ⟨heqTail, hszTail, hlenTail⟩ := ih hinvMid hexpMid
+    have hseqNat : mid.nextSequence.toNat = r0.nextSequence.toNat + 1 := by
+      rw [hseq, UInt16.toNat_add]
+      have : r0.nextSequence.toNat + 1 < 2 ^ 16 := by omega
+      simp [Nat.mod_eq_of_lt this]
+    refine ⟨?_, hszTail, by simp only [List.length_cons]; omega⟩
+    rw [heqTail, hbuf, hseq, byteArray_append_assoc]
+    rfl
+
+/-- Sequence-level no-splicing theorem: any accepted frame sequence `f0 :: rest` starting from a
+fresh `{}` reassembler emits the exact prefix of concatenated frame payloads matching `f0`'s
+declared 16-bit length, with at most `0xFFFF` continuations (no sequence wraparound). -/
+theorem reassembleTrace_exact_payload_from_empty
+    {f0 : ByteArray} {rest : List ByteArray} {out : ByteArray}
+    (ht : ReassembleTrace {} (f0 :: rest) out) :
+    f0.size ≥ 5 ∧
+    let want := (f0[3]!.toNat <<< 8) ||| f0[4]!.toNat
+    out = (tracePayloads 0 (f0 :: rest)).extract 0 want ∧
+    out.size = want ∧
+    rest.length ≤ 0xFFFF := by
+  cases ht with
+  | done h =>
+    have ⟨_, _, h0⟩ := receive_complete_exact_payload reassemblerInvariant_init h
+    have ⟨hlen5, heq, hsz⟩ := h0 rfl
+    refine ⟨hlen5, ?_, hsz, by decide⟩
+    simpa [tracePayloads, byteArray_append_empty_left, byteArray_append_empty_right] using heq
+  | step h htail =>
+    have hinvMid : ReassemblerInvariant _ := receive_preserves_invariant h
+    have ⟨hbuf, hseq, _, h0, _⟩ := receive_incomplete_buffer_eq h
+    have ⟨hlen5, hexpMid⟩ := h0 rfl
+    have ⟨heqTail, hszTail, hlenTail⟩ := reassembleTrace_cont hinvMid hexpMid htail
+    have hseq1 : (0 + 1 : UInt16).toNat = 1 := by decide
+    refine ⟨hlen5, ?_, hszTail, ?_⟩
+    · rw [heqTail, hbuf, hseq]
+      simp [tracePayloads]
+    · rw [hseq, hseq1] at hlenTail
+      omega
+
 end Winnow.Proofs.LedgerSeam
