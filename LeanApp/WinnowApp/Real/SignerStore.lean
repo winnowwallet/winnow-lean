@@ -113,10 +113,14 @@ def validateBackup (backup : Array SignerRecord) (network : BitcoinNetwork) : RM
   validate backup network
   unless (encode backup).size ≤ maximumFileBytes do invalid "invalid cloud signer list"
 
-/-- `mutate`: persist the candidate records, then adopt them (the old store stays when the write fails). -/
+/-- `mutate`: persist the candidate records, then adopt them (the old store stays when the write fails).
+Refuses before writing if the sealed file would exceed `maximumFileBytes`, matching `configure`'s read bound. -/
 def mutate (s : SignerStore) (keys : StoreKeyVault) (writeData : WriteData) (candidate : Array SignerRecord) :
     RM SignerStore := do
-  if let some p := s.path then (storeSeal keys).write (encode candidate) s.network p writeData
+  let encoded := encode candidate
+  unless encoded.size + SealedStoreFile.«prefix».size + 65 ≤ maximumFileBytes do
+    invalid "signer file too large"
+  if let some p := s.path then (storeSeal keys).write encoded s.network p writeData
   return { s with records := candidate }
 
 /-- `configure(storageURL:network:)`: loads an existing file. An unsealed one was put there by something

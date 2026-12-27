@@ -3492,6 +3492,26 @@ def testLedgerIntegrityAndTamperQuarantine : IO Unit := do
     (hasText wrongSign "is not the Ledger registered for this account") wrongSign
   let some stillClean := (← phone.signers).find? (·.isLedger) | throw (IO.userError "no Ledger")
   check "wrong connected Ledger does not quarantine the paired Ledger" (stillClean.standing == .checked && !stillClean.standing.isTampered)
+  -- 2b. Unidentified / rogue device sending a malformed first reply must NOT quarantine the paired Ledger
+  phone.multisig.ledger.set (pure { exchange := fun _ => pure (ByteArray.mk #[0xFF, 0x90, 0x00]), close := pure () })
+  let rogueVerify ← message (Real.verifyLedgerAddress phone.env phone.multisig acctID 0)
+  check "malformed reply before identity check fails closed on verifyLedgerAddress" (!rogueVerify.isEmpty) rogueVerify
+  let rogueSign ← message (do discard <| Real.signMultisigSpendWithLedger phone.env phone.multisig acctID created.psbt; pure "")
+  check "malformed reply before identity check fails closed on signMultisigSpendWithLedger" (!rogueSign.isEmpty) rogueSign
+  let some stillCleanAfterRogue := (← phone.signers).find? (·.isLedger) | throw (IO.userError "no Ledger")
+  check "malformed reply from unidentified device does not quarantine the paired Ledger"
+    (stillCleanAfterRogue.standing == .checked && !stillCleanAfterRogue.standing.isTampered)
+  -- 2c. SignerStore.mutate enforces maximumFileBytes so oversized key text cannot brick signers.json
+  let paddedZeros := String.ofList (List.replicate (RecordsReal.SignerStore.maximumFileBytes + 1024) '0')
+  let xpubOnly := (← keyExpression (← masters)[2]!).splitOn "]" |>.getLast!
+  let hugeKey := s!"[aabbccdd/{paddedZeros}86h/1h/0h]{xpubOnly}"
+  let hugeErr ← message (do discard <| Real.addSignerKeys phone.env phone.multisig "Oversized" hugeKey; pure "")
+  check "oversized signer record is refused before writing signers.json"
+    (hasText hugeErr "signer file too large") hugeErr
+  let reloadedClean ← RecordsReal.SignerHost.new phone.multisig.signers.keys
+  reloadedClean.configure signet ((← phone.multisig.signers.read).path.bind (·.parent))
+  check "signers.json remains readable after oversized write refusal"
+    ((← reloadedClean.all).any (·.isLedger))
   -- 3. Clean-firmware 1-of-2 and nested 1-key-branch accounts both surface `ledgerAlone`
   let thirdKey ← keyExpression (← masters)[2]!
   let fourthKey ← keyExpression (← master 0xE4)

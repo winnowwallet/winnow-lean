@@ -422,6 +422,43 @@ private theorem splitOn_2_6_0_dash : "2.6.0".splitOn "-" = ["2.6.0"] := by
   simp only [show ("-" == "") = false by decide, Bool.false_eq_true, ↓reduceIte]
   repeat (rw [String.splitOnAux.eq_def]; simp (config := { decide := true }))
 
+theorem asDouble_ofDouble_zero :
+    SwiftJSON.asDouble (SwiftJSON.ofDouble 0.0) = .ok 0.0 := by
+  have h1 : Float.isNaN 0.0 = false := by decide
+  have h2 : Float.isInf 0.0 = false := by decide
+  have h3 : (0.0 == (0 : Float)) = true := by decide
+  have h4 : Float.toBits 0.0 = 0 := by decide
+  have h5 : Float.ofBits 0 = (0.0 : Float) := by
+    have : (Float.ofBits 0).toModel = (0.0 : Float).toModel := by
+      cases h : (Float.ofBits 0).toModel
+      cases h' : (0.0 : Float).toModel
+      congr 1
+      have : (Float.ofBits 0).toBits = (0.0 : Float).toBits := by decide
+      simpa [Float.toBits, h, h'] using this
+    cases a : Float.ofBits 0
+    cases b : (0.0 : Float)
+    rw [a, b] at this
+    exact congrArg Float.ofModel this
+  have htext : SwiftDouble.jsonText 0.0 = "0" := by
+    simp only [SwiftDouble.jsonText, SwiftDouble.description, SwiftDouble.isNegative,
+      h1, h2, h3, h4, Bool.false_eq_true, ↓reduceIte]
+    have hshift : ((0 : UInt64) >>> 63 == 1) = false := by decide
+    simp only [hshift, Bool.false_eq_true, ↓reduceIte, String.empty_append]
+    have hends : "0.0".endsWith ".0" = true := by
+      rw [String.endsWith, String.Slice.endsWith_string_iff]; decide
+    rw [hends]; simp only [↓reduceIte]
+    rw [← String.toList_inj]; simp
+  have hnp : SwiftJSON.numParts "0" = some (false, 0, 0) := numParts_nat_repr 0
+  have hdec : SwiftDouble.ofDecimal false 0 0 = 0.0 := by
+    unfold SwiftDouble.ofDecimal
+    simp [Id.run, pure, h5]
+  unfold SwiftJSON.asDouble SwiftJSON.ofDouble
+  rw [htext]
+  dsimp only
+  rw [hnp]
+  simp only [hdec, h2, Bool.false_eq_true, Bool.false_and, ↓reduceIte, pure, Except.pure,
+    bne_self_eq_false, Bool.false_or]
+
 theorem verdictOf_nanoX_2_8_2 :
     (Firmware.verdictOf 0x3300_0004 "2.8.2").allowsPairing = true := by
   unfold Firmware.verdictOf Firmware.Version.parse? Firmware.maximumVersionLength
@@ -924,5 +961,422 @@ theorem reassembleTrace_exact_payload_from_empty
       simp [tracePayloads]
     · rw [hseq, hseq1] at hlenTail
       omega
+
+/-! ### Writer-to-reader BLE framing round-trip (`BluetoothFraming.frames` → `Reassembler.receive`) -/
+
+private theorem nat_be16_roundtrip (n : Nat) (hn : n < 65536) :
+    (((n >>> 8).toUInt8.toNat <<< 8) ||| (n &&& 0xFF).toUInt8.toNat) = n := by
+  have h1 : (n >>> 8).toUInt8.toNat = n / 256 := by
+    rw [Nat.toUInt8, UInt8.toNat_ofNat', Nat.shiftRight_eq_div_pow]; omega
+  have h2 : (n &&& 0xFF).toUInt8.toNat = n % 256 := by
+    have ha : n &&& 0xFF = n % 256 := Nat.and_two_pow_sub_one_eq_mod n 8
+    rw [ha, Nat.toUInt8, UInt8.toNat_ofNat']; omega
+  rw [h1, h2]
+  apply Nat.eq_of_testBit_eq
+  intro i
+  rw [Nat.testBit_or, Nat.testBit_shiftLeft]
+  have hmod : (n % 256).testBit i = (decide (i < 8) && n.testBit i) := by
+    change (n % 2 ^ 8).testBit i = _; exact Nat.testBit_mod_two_pow n 8 i
+  rw [hmod]
+  by_cases hi : i < 8
+  · have hge : ¬ (8 ≤ i) := by omega
+    simp [hge, hi]
+  · have hge : 8 ≤ i := by omega
+    have hdiv : (n / 256).testBit (i - 8) = n.testBit i := by
+      have : n / 256 = n >>> 8 := (Nat.shiftRight_eq_div_pow n 8).symm
+      rw [this, Nat.testBit_shiftRight]
+      congr 1; omega
+    simp [hge, hi, hdiv]
+
+private theorem uint16_be_roundtrip (n : Nat) (hn : n < 65536) :
+    (((n >>> 8).toUInt8.toUInt16 <<< 8) ||| (n &&& 0xFF).toUInt8.toUInt16) = n.toUInt16 := by
+  apply UInt16.eq_of_toBitVec_eq
+  apply BitVec.eq_of_toNat_eq
+  have hnat := nat_be16_roundtrip n hn
+  have h1 : (((n >>> 8).toUInt8.toUInt16 <<< 8) ||| (n &&& 0xFF).toUInt8.toUInt16).toNat =
+      (((n >>> 8).toUInt8.toNat <<< 8) ||| (n &&& 0xFF).toUInt8.toNat) := by
+    simp only [UInt16.toNat_or, UInt16.toNat_shiftLeft, UInt8.toNat_toUInt16]
+    have hmod8 : (8 : UInt16).toNat % 16 = 8 := by decide
+    rw [hmod8]
+    have hhi : (n >>> 8).toUInt8.toNat < 256 := (n >>> 8).toUInt8.toBitVec.isLt
+    have hlt : (n >>> 8).toUInt8.toNat <<< 8 < 65536 := by rw [Nat.shiftLeft_eq]; omega
+    rw [Nat.mod_eq_of_lt hlt]
+  have h2 : n.toUInt16.toNat = n := by
+    rw [Nat.toUInt16, UInt16.toNat_ofNat']; omega
+  change (((n >>> 8).toUInt8.toUInt16 <<< 8) ||| (n &&& 0xFF).toUInt8.toUInt16).toNat =
+    n.toUInt16.toNat
+  exact h1.trans (hnat.trans h2.symm)
+
+private theorem byteArray_ext_get {a b : ByteArray} (hsz : a.size = b.size)
+    (hget : ∀ i (hi : i < a.size), a[i] = b[i]'(hsz ▸ hi)) : a = b := by
+  apply ByteArray.ext
+  apply Array.ext
+  · exact hsz
+  · intro i h1 _
+    exact hget i h1
+
+private theorem byteArray_getElem_bang_eq {a : ByteArray} {i : Nat} (hi : i < a.size) :
+    a[i]! = a[i] := by
+  simp [getElem!, decidableGetElem?, hi]
+
+private theorem byteArray_getElem_append {a b : ByteArray} {i : Nat} (hi : i < (a ++ b).size) :
+    (a ++ b)[i] = if h : i < a.size then a[i] else b[i - a.size]'(by
+      simp only [ByteArray.size_append] at hi; omega) := by
+  show (a ++ b).data[i] = _
+  have hdata : (a ++ b).data = a.data ++ b.data := ByteArray.data_append
+  have hi' : i < (a.data ++ b.data).size := by
+    have h1 : (a ++ b).size = (a ++ b).data.size := rfl
+    rw [hdata] at h1; omega
+  have hba : (a ++ b).data[i] = (a.data ++ b.data)[i]'hi' := by grind
+  rw [hba, Array.getElem_append]
+  rfl
+
+private theorem byteArray_extract_append_extract (a : ByteArray) {m k : Nat}
+    (hmk : m ≤ k) (hk : k ≤ a.size) :
+    a.extract 0 m ++ a.extract m k = a.extract 0 k := by
+  have hsz : (a.extract 0 m ++ a.extract m k).size = (a.extract 0 k).size := by
+    simp only [ByteArray.size_append, ByteArray.size_extract]; omega
+  apply byteArray_ext_get hsz
+  intro i hi
+  rw [byteArray_getElem_append hi]
+  split
+  · simp [ByteArray.getElem_extract]
+  · rename_i hge
+    have hm : (a.extract 0 m).size = m := by rw [ByteArray.size_extract]; omega
+    simp only [ByteArray.getElem_extract, Nat.zero_add]
+    congr 1; omega
+
+private theorem byteArray_extract_all (a : ByteArray) :
+    a.extract 0 a.size = a := by
+  have hsz : (a.extract 0 a.size).size = a.size := by
+    simp only [ByteArray.size_extract]; omega
+  apply byteArray_ext_get hsz
+  intro i hi
+  simp
+
+private theorem byteArray_extract_append_right (a b : ByteArray) :
+    (a ++ b).extract a.size (a ++ b).size = b := by
+  have hsz : ((a ++ b).extract a.size (a ++ b).size).size = b.size := by
+    simp only [ByteArray.size_extract, ByteArray.size_append]; omega
+  apply byteArray_ext_get hsz
+  intro i hi
+  simp only [ByteArray.size_extract, ByteArray.size_append] at hi
+  rw [ByteArray.getElem_extract, byteArray_getElem_append]
+  split
+  · omega
+  · congr 1; omega
+
+private theorem byteArray_get_mk_append {xs : Array UInt8} {b : ByteArray} {i : Nat}
+    (hi : i < xs.size) :
+    (ByteArray.mk xs ++ b)[i]'(by rw [ByteArray.size_append]; change i < xs.size + b.size; omega) = xs[i] := by
+  rw [byteArray_getElem_append]
+  have h : i < (ByteArray.mk xs).size := hi
+  simp [h]; rfl
+
+private inductive ReceiveMany : BluetoothFraming.Reassembler → List ByteArray → BluetoothFraming.Reassembler → Prop where
+  | nil (r : BluetoothFraming.Reassembler) : ReceiveMany r [] r
+  | step {r mid r' : BluetoothFraming.Reassembler} {f : ByteArray} {fs : List ByteArray} :
+      BluetoothFraming.Reassembler.receive r f = .ok (mid, none) →
+      ReceiveMany mid fs r' →
+      ReceiveMany r (f :: fs) r'
+
+private theorem ReceiveMany.snoc {r mid r' : BluetoothFraming.Reassembler} {fs : List ByteArray} {f : ByteArray}
+    (hm : ReceiveMany r fs mid)
+    (hstep : BluetoothFraming.Reassembler.receive mid f = .ok (r', none)) :
+    ReceiveMany r (fs ++ [f]) r' := by
+  induction hm with
+  | nil _ => exact .step hstep (.nil _)
+  | step h _ ih => exact .step h (ih hstep)
+
+private theorem ReceiveMany.finish {r mid : BluetoothFraming.Reassembler} {fs : List ByteArray} {f out : ByteArray}
+    (hm : ReceiveMany r fs mid)
+    (hdone : BluetoothFraming.Reassembler.receive mid f = .ok ({}, some out)) :
+    ReassembleTrace r (fs ++ [f]) out := by
+  induction hm with
+  | nil _ => exact .done hdone
+  | step h _ ih => exact .step h (ih hdone)
+
+private theorem receive_frame0 (apdu : ByteArray) (take : Nat)
+    (hsize : apdu.size ≤ 0xFFFF) (htakeLe : take ≤ apdu.size)
+    (hnonempty : apdu.size = 0 ∨ take > 0) :
+    let hdr := ByteArray.mk #[BluetoothFraming.tag, 0, 0] ++
+      ByteArray.mk #[(apdu.size >>> 8).toUInt8, (apdu.size &&& 0xFF).toUInt8]
+    let frame := hdr ++ apdu.extract 0 take
+    if take < apdu.size then
+      BluetoothFraming.Reassembler.receive {} frame =
+        .ok ({ expected := some apdu.size, buffer := apdu.extract 0 take, nextSequence := 1 }, none)
+    else
+      BluetoothFraming.Reassembler.receive {} frame = .ok ({}, some apdu) := by
+  intro hdr frame
+  have hhdrEq : hdr = ByteArray.mk #[BluetoothFraming.tag, 0, 0,
+      (apdu.size >>> 8).toUInt8, (apdu.size &&& 0xFF).toUInt8] := by
+    apply ByteArray.ext
+    simp [hdr, ByteArray.data_append]
+  have hhdrSize : hdr.size = 5 := by rw [hhdrEq]; rfl
+  have hpaySize : (apdu.extract 0 take).size = take := by
+    rw [ByteArray.size_extract]; omega
+  have hfSize : frame.size = 5 + take := by
+    rw [ByteArray.size_append, hhdrSize, hpaySize]
+  have hf0 : frame[0]! = BluetoothFraming.tag := by
+    rw [byteArray_getElem_bang_eq (by omega)]
+    simp only [frame, hhdrEq]; exact byteArray_get_mk_append (by decide : 0 < 5)
+  have hf1 : frame[1]! = 0 := by
+    rw [byteArray_getElem_bang_eq (by omega)]
+    simp only [frame, hhdrEq]; exact byteArray_get_mk_append (by decide : 1 < 5)
+  have hf2 : frame[2]! = 0 := by
+    rw [byteArray_getElem_bang_eq (by omega)]
+    simp only [frame, hhdrEq]; exact byteArray_get_mk_append (by decide : 2 < 5)
+  have hf3 : frame[3]! = (apdu.size >>> 8).toUInt8 := by
+    rw [byteArray_getElem_bang_eq (by omega)]
+    simp only [frame, hhdrEq]; exact byteArray_get_mk_append (by decide : 3 < 5)
+  have hf4 : frame[4]! = (apdu.size &&& 0xFF).toUInt8 := by
+    rw [byteArray_getElem_bang_eq (by omega)]
+    simp only [frame, hhdrEq]; exact byteArray_get_mk_append (by decide : 4 < 5)
+  have hwant : (frame[3]!.toNat <<< 8) ||| frame[4]!.toNat = apdu.size := by
+    rw [hf3, hf4]; exact nat_be16_roundtrip apdu.size (by omega)
+  have hextr : frame.extract 5 frame.size = apdu.extract 0 take := by
+    have := byteArray_extract_append_right hdr (apdu.extract 0 take)
+    simpa [frame, hhdrSize] using this
+  have hbuf : (ByteArray.empty ++ apdu.extract 0 take) = apdu.extract 0 take := by
+    have hsz : (ByteArray.empty ++ apdu.extract 0 take).size = (apdu.extract 0 take).size := by simp
+    apply byteArray_ext_get hsz
+    intro i hi; rw [byteArray_getElem_append hi]; simp
+  have hguard : (apdu.size == 0 || !(apdu.extract 0 take).isEmpty) = true := by
+    rcases hnonempty with h0 | hpos
+    · simp [h0]
+    · have : (apdu.extract 0 take).isEmpty = false := by
+        simp [ByteArray.isEmpty, hpaySize]; omega
+      simp [this]
+  unfold BluetoothFraming.Reassembler.receive
+  simp only [bind, Except.bind, pure, Except.pure, throw, throwThe, MonadExceptOf.throw]
+  have h3 : frame.size ≥ 3 := by omega
+  have h5 : frame.size ≥ 5 := by omega
+  have hseq0 : ((frame[1]!.toUInt16 <<< 8) ||| frame[2]!.toUInt16) = (0 : UInt16) := by
+    rw [hf1, hf2]; decide
+  simp only [h3, hf0, beq_self_eq_true, Bool.and_self, decide_true, ↓reduceIte,
+    hseq0, h5, hwant, hextr, hguard, hbuf, hpaySize]
+  split
+  · have hlt0 : (0 : UInt16) < 0xFFFF := by decide
+    simp [hlt0]
+  · rename_i hge
+    have htakeEq : take = apdu.size := by omega
+    subst htakeEq
+    rw [byteArray_extract_all, byteArray_extract_all]
+
+private theorem receive_frame_cont (apdu : ByteArray) (offset take seq : Nat)
+    (hsize : apdu.size ≤ 0xFFFF) (hoff : offset < apdu.size)
+    (htakePos : take > 0) (htakeLe : offset + take ≤ apdu.size)
+    (hseqPos : seq > 0) (hseqLt : seq < 0xFFFF) :
+    let r : BluetoothFraming.Reassembler :=
+      { expected := some apdu.size, buffer := apdu.extract 0 offset, nextSequence := seq.toUInt16 }
+    let hdr := ByteArray.mk #[BluetoothFraming.tag, (seq >>> 8).toUInt8, (seq &&& 0xFF).toUInt8]
+    let frame := hdr ++ apdu.extract offset (offset + take)
+    if offset + take < apdu.size then
+      BluetoothFraming.Reassembler.receive r frame =
+        .ok ({ expected := some apdu.size, buffer := apdu.extract 0 (offset + take),
+               nextSequence := (seq + 1).toUInt16 }, none)
+    else
+      BluetoothFraming.Reassembler.receive r frame = .ok ({}, some apdu) := by
+  intro r hdr frame
+  have hhdrSize : hdr.size = 3 := rfl
+  have hpaySize : (apdu.extract offset (offset + take)).size = take := by
+    rw [ByteArray.size_extract]; omega
+  have hfSize : frame.size = 3 + take := by
+    rw [ByteArray.size_append, hhdrSize, hpaySize]
+  have hf0 : frame[0]! = BluetoothFraming.tag := by
+    rw [byteArray_getElem_bang_eq (by omega)]
+    exact byteArray_get_mk_append (by decide : 0 < 3)
+  have hf1 : frame[1]! = (seq >>> 8).toUInt8 := by
+    rw [byteArray_getElem_bang_eq (by omega)]
+    exact byteArray_get_mk_append (by decide : 1 < 3)
+  have hf2 : frame[2]! = (seq &&& 0xFF).toUInt8 := by
+    rw [byteArray_getElem_bang_eq (by omega)]
+    exact byteArray_get_mk_append (by decide : 2 < 3)
+  have hseq : ((frame[1]!.toUInt16 <<< 8) ||| frame[2]!.toUInt16) = seq.toUInt16 := by
+    rw [hf1, hf2]; exact uint16_be_roundtrip seq (by omega)
+  have hseqNe0 : (seq.toUInt16 == 0) = false := by
+    apply beq_false_of_ne
+    intro hz
+    have : seq.toUInt16.toNat = 0 := by rw [hz]; rfl
+    rw [Nat.toUInt16, UInt16.toNat_ofNat'] at this
+    omega
+  have hextr : frame.extract 3 frame.size = apdu.extract offset (offset + take) := by
+    have := byteArray_extract_append_right hdr (apdu.extract offset (offset + take))
+    simpa [frame, hhdrSize] using this
+  have hneEmpty : (apdu.extract offset (offset + take)).isEmpty = false := by
+    simp [ByteArray.isEmpty, hpaySize]; omega
+  have hbuf : r.buffer ++ apdu.extract offset (offset + take) = apdu.extract 0 (offset + take) := by
+    exact byteArray_extract_append_extract apdu (by omega) htakeLe
+  have hbufSize : (apdu.extract 0 (offset + take)).size = offset + take := by
+    rw [ByteArray.size_extract]; omega
+  unfold BluetoothFraming.Reassembler.receive
+  simp only [bind, Except.bind, pure, Except.pure, throw, throwThe, MonadExceptOf.throw]
+  have h3 : frame.size ≥ 3 := by omega
+  simp only [r, h3, hf0, beq_self_eq_true, Bool.and_self, decide_true, ↓reduceIte,
+    hseq, hseqNe0, Bool.false_eq_true, hextr, hneEmpty, Bool.not_false, hbuf, hbufSize]
+  split
+  · have hltU : seq.toUInt16 < 0xFFFF := by
+      show seq.toUInt16.toNat < (0xFFFF : UInt16).toNat
+      rw [Nat.toUInt16, UInt16.toNat_ofNat']
+      have : (0xFFFF : UInt16).toNat = 0xFFFF := by decide
+      omega
+    have hsucc : seq.toUInt16 + 1 = (seq + 1).toUInt16 := by
+      apply UInt16.eq_of_toBitVec_eq; apply BitVec.eq_of_toNat_eq
+      change (seq.toUInt16 + 1).toNat = (seq + 1).toUInt16.toNat
+      rw [UInt16.toNat_add]
+      have h1 : (1 : UInt16).toNat = 1 := by decide
+      have ha : seq.toUInt16.toNat = seq := by rw [Nat.toUInt16, UInt16.toNat_ofNat']; omega
+      have hb : (seq + 1).toUInt16.toNat = seq + 1 := by rw [Nat.toUInt16, UInt16.toNat_ofNat']; omega
+      rw [h1, ha, hb, Nat.mod_eq_of_lt (by omega)]
+    simp only [hltU, hsucc, ↓reduceIte]
+  · rename_i hge
+    have hEq : offset + take = apdu.size := by omega
+    rw [hEq, byteArray_extract_all, byteArray_extract_all]
+
+/-- Writer-to-reader containment for BLE APDU framing: every frame sequence emitted by
+`BluetoothFraming.frames` is accepted by the hardened `Reassembler.receive` and reassembles
+byte-for-byte back to `apdu`. -/
+theorem frames_receive_roundtrip
+    {apdu : ByteArray} {frameSize : Nat} {chunks : Array ByteArray}
+    (h : BluetoothFraming.frames apdu frameSize = .ok chunks) :
+    ReassembleTrace {} chunks.toList apdu := by
+  unfold BluetoothFraming.frames at h
+  simp only [bind, Except.bind, pure, Except.pure, throw, throwThe, MonadExceptOf.throw] at h
+  split at h
+  · rename_i hcond
+    have hfs : frameSize > 5 := of_decide_eq_true ((Bool.and_eq_true _ _).mp hcond).1
+    have hsize : apdu.size ≤ 0xFFFF := of_decide_eq_true ((Bool.and_eq_true _ _).mp hcond).2
+    let step (s : Array ByteArray × Nat × Nat) :
+        Except LedgerError (ForInStep (Array ByteArray × Nat × Nat)) :=
+      let out := s.1; let offset := s.2.1; let sequence := s.2.2
+      let frame := ByteArray.mk #[BluetoothFraming.tag, (sequence >>> 8).toUInt8, (sequence &&& 0xFF).toUInt8]
+      let frame := if sequence == 0 then
+        frame ++ ByteArray.mk #[(apdu.size >>> 8).toUInt8, (apdu.size &&& 0xFF).toUInt8]
+      else frame
+      let room := frameSize - frame.size
+      let take := min room (apdu.size - offset)
+      let frame := frame ++ apdu.extract offset (offset + take)
+      let offset := offset + take
+      let out := out.push frame
+      if sequence < 0xFFFF then
+        let sequence := sequence + 1
+        if offset ≥ apdu.size then .ok (.done (out, offset, sequence))
+        else .ok (.yield (out, offset, sequence))
+      else .error (.transport "an APDU too long to frame")
+    have hstep_inv : ∀ (out : Array ByteArray) (offset sequence : Nat),
+        (sequence = 0 → out = #[] ∧ offset = 0) →
+        (sequence > 0 → offset < apdu.size ∧ sequence ≤ offset ∧
+          ReceiveMany {} out.toList
+            { expected := some apdu.size, buffer := apdu.extract 0 offset, nextSequence := sequence.toUInt16 }) →
+        match step (out, offset, sequence) with
+        | .error _ => False
+        | .ok (.done (out', _, _)) => ReassembleTrace {} out'.toList apdu
+        | .ok (.yield (out', offset', sequence')) =>
+          sequence' = sequence + 1 ∧ offset' < apdu.size ∧ sequence' ≤ offset' ∧
+          ReceiveMany {} out'.toList
+            { expected := some apdu.size, buffer := apdu.extract 0 offset', nextSequence := sequence'.toUInt16 } := by
+      intro out offset sequence h0 hpos
+      dsimp only [step]
+      cases sequence with
+      | zero =>
+        obtain ⟨hout, hoff⟩ := h0 rfl
+        subst hout hoff
+        have hhdrSz : (ByteArray.mk #[BluetoothFraming.tag, (0 >>> 8).toUInt8, (0 &&& 0xFF).toUInt8] ++
+            ByteArray.mk #[(apdu.size >>> 8).toUInt8, (apdu.size &&& 0xFF).toUInt8]).size = 5 := by
+          rw [ByteArray.size_append]; rfl
+        have hltF : (0 : Nat) < 0xFFFF := by decide
+        simp only [beq_self_eq_true, ↓reduceIte, hhdrSz, Nat.sub_zero, Nat.zero_add, hltF]
+        let take := min (frameSize - 5) apdu.size
+        have htakeLe : take ≤ apdu.size := Nat.min_le_right _ _
+        have hnonempty : apdu.size = 0 ∨ take > 0 := by omega
+        have hrec := receive_frame0 apdu take hsize htakeLe hnonempty
+        by_cases hge : take ≥ apdu.size
+        · have hge' : min (frameSize - 5) apdu.size ≥ apdu.size := hge
+          simp only [hge', ↓reduceIte]
+          have hnotlt : ¬ (take < apdu.size) := by omega
+          simp only [hnotlt, ↓reduceIte] at hrec
+          simpa [take] using ReassembleTrace.done hrec
+        · have hge' : ¬ (min (frameSize - 5) apdu.size ≥ apdu.size) := hge
+          have hlt : take < apdu.size := by omega
+          simp only [hge', ↓reduceIte]
+          simp only [hlt, ↓reduceIte] at hrec
+          refine ⟨trivial, hlt, by omega, ?_⟩
+          simpa [take] using ReceiveMany.step hrec (.nil _)
+      | succ s =>
+        obtain ⟨hoff, hseqLe, hmany⟩ := hpos (Nat.succ_pos s)
+        have hhdrSz : (ByteArray.mk #[BluetoothFraming.tag, ((s + 1) >>> 8).toUInt8, ((s + 1) &&& 0xFF).toUInt8]).size = 3 := rfl
+        have hne0 : (s + 1 == 0) = false := beq_false_of_ne (Nat.succ_ne_zero s)
+        have hltF : s + 1 < 0xFFFF := by omega
+        simp only [hne0, Bool.false_eq_true, ↓reduceIte, hhdrSz, hltF]
+        let take := min (frameSize - 3) (apdu.size - offset)
+        have htakePos : take > 0 := by omega
+        have htakeLe : offset + take ≤ apdu.size := by omega
+        have hrec := receive_frame_cont apdu offset take (s + 1) hsize hoff htakePos htakeLe (Nat.succ_pos s) hltF
+        by_cases hge : offset + take ≥ apdu.size
+        · have hge' : offset + min (frameSize - 3) (apdu.size - offset) ≥ apdu.size := hge
+          simp only [hge', ↓reduceIte]
+          have hnotlt : ¬ (offset + take < apdu.size) := by omega
+          simp only [hnotlt, ↓reduceIte] at hrec
+          simpa [take, Array.toList_push] using hmany.finish hrec
+        · have hge' : ¬ (offset + min (frameSize - 3) (apdu.size - offset) ≥ apdu.size) := hge
+          have hlt : offset + take < apdu.size := by omega
+          simp only [hge', ↓reduceIte]
+          simp only [hlt, ↓reduceIte] at hrec
+          refine ⟨trivial, hlt, by omega, ?_⟩
+          simpa [take, Array.toList_push] using hmany.snoc hrec
+    have hbody_congr : ∀ (f : Nat → Array ByteArray × Nat × Nat → Except LedgerError (ForInStep (Array ByteArray × Nat × Nat))),
+        (∀ x s, f x s = step s) →
+        forIn [:apdu.size + 1] (#[], 0, 0) f =
+        forIn (List.range' 0 (apdu.size + 1) 1) (#[], 0, 0) (fun _ s => step s) := by
+      intro f hf
+      have : f = (fun _ s => step s) := funext fun x => funext fun s => hf x s
+      subst this
+      rw [Std.Legacy.Range.forIn_eq_forIn_range']
+      simp [Std.Legacy.Range.size]
+    rw [hbody_congr _ (fun _ s => by dsimp only [step]; split <;> rfl)] at h
+    have hloop : ∀ (xs : List Nat) (out : Array ByteArray) (offset sequence : Nat),
+        sequence + xs.length = apdu.size + 1 →
+        (sequence = 0 → out = #[] ∧ offset = 0) →
+        (sequence > 0 → offset < apdu.size ∧ sequence ≤ offset ∧
+          ReceiveMany {} out.toList
+            { expected := some apdu.size, buffer := apdu.extract 0 offset, nextSequence := sequence.toUInt16 }) →
+        ∀ res, forIn xs (out, offset, sequence) (fun _ s => step s) = .ok res →
+        ReassembleTrace {} res.1.toList apdu := by
+      intro xs
+      induction xs with
+      | nil =>
+        intro out offset sequence hlen h0 hpos res _
+        simp only [List.length_nil, Nat.add_zero] at hlen
+        have hseqPos : sequence > 0 := by omega
+        obtain ⟨hoff, hle, _⟩ := hpos hseqPos
+        omega
+      | cons _ rest ih =>
+        intro out offset sequence hlen h0 hpos res hres
+        simp only [List.forIn_cons, bind, Except.bind] at hres
+        have hst := hstep_inv out offset sequence h0 hpos
+        cases hs : step (out, offset, sequence) with
+        | error e => rw [hs] at hst; cases hst
+        | ok st =>
+          rw [hs] at hres hst
+          cases st with
+          | done val =>
+            simp only [pure, Except.pure, Except.ok.injEq] at hres
+            subst hres
+            exact hst
+          | yield val =>
+            rcases val with ⟨out', offset', sequence'⟩
+            obtain ⟨hseq', hoff', hle', hmany'⟩ := hst
+            simp only [List.length_cons] at hlen
+            exact ih out' offset' sequence' (by omega)
+              (fun hz => by omega) (fun _ => ⟨hoff', hle', hmany'⟩) res hres
+    cases hrun : forIn (List.range' 0 (apdu.size + 1) 1) (#[], 0, 0) (fun _ s => step s) with
+    | error e => rw [hrun] at h; cases h
+    | ok res =>
+      rw [hrun] at h
+      injection h with hchunks
+      subst hchunks
+      exact hloop (List.range' 0 (apdu.size + 1) 1) #[] 0 0
+        (by simp [List.length_range']) (fun _ => ⟨rfl, rfl⟩) (fun hz => by omega) res hrun
+  · cases h
 
 end Winnow.Proofs.LedgerSeam

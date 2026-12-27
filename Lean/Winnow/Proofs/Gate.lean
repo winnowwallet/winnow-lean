@@ -385,13 +385,14 @@ example :
     bitcoinAppVerdict_2_6_0, allowsBitcoinApp_length_le_32 bitcoinAppVerdict_2_6_0,
     asUInt32_ofInt_uint32 0x3300_0004⟩
 
-example (t : Float) (ht : SwiftJSON.asDouble (SwiftJSON.ofDouble t) = .ok t) :
+example :
     let f : SignerFirmware := {
       targetID := 0x3300_0004, os := "2.8.2", bitcoinApp := some "2.6.0",
-      checkedAt := t, keyPredates := false
+      checkedAt := 0.0, keyPredates := false
     }
     SignerFirmware.ofJV f.toJV = .ok f :=
-  paired_signerFirmware_roundtrip _ verdictOf_nanoX_2_8_2 (by simpa using bitcoinAppVerdict_2_6_0) ht
+  paired_signerFirmware_roundtrip _ verdictOf_nanoX_2_8_2 (by simpa using bitcoinAppVerdict_2_6_0)
+    asDouble_ofDouble_zero
 
 -- Finding #8: BLE reassembler reachable-state invariant, strict progress, and exact completion
 example : ReassemblerInvariant {} :=
@@ -427,6 +428,11 @@ example : ∀ {f0 : ByteArray} {rest : List ByteArray} {out : ByteArray},
     out.size = want ∧
     rest.length ≤ 0xFFFF :=
   @reassembleTrace_exact_payload_from_empty
+
+example : ∀ {apdu : ByteArray} {frameSize : Nat} {chunks : Array ByteArray},
+    BluetoothFraming.frames apdu frameSize = .ok chunks →
+    ReassembleTrace {} chunks.toList apdu :=
+  @frames_receive_roundtrip
 
 -- Non-vacuity witness for Finding #8: concrete 2-frame BLE APDU reply reassembles and resets cleanly
 example :

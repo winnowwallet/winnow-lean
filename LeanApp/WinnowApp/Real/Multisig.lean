@@ -960,7 +960,7 @@ def verifyLedgerAddress (env : Env) (a : MultisigApp) (id : String) (index : Nat
   requireUntamperedLedger a registration.masterFingerprint
   let account ← taprootAccount (← accountOf r (← currentNetwork env)) noLedgerForAccountText
   let address ← a.withSession fun session => do
-    let fp ← runChecked env a (some registration.masterFingerprint) session Ledger.Client.masterFingerprint
+    let fp ← runChecked env a none session Ledger.Client.masterFingerprint
     unless fp == registration.masterFingerprint do
       failText (wrongConnectedLedgerText fp registration.masterFingerprint)
     runChecked env a (some registration.masterFingerprint) session
@@ -984,8 +984,8 @@ def signMultisigSpendWithLedger (env : Env) (a : MultisigApp) (id text : String)
   let psbt ← parsePSBT text
   discard <| reviewSpend env r account psbt
   let signed ← a.withSession fun session => do
-    discard <| requireBitcoinApp env a (some registration.masterFingerprint) session
-    let fp ← runChecked env a (some registration.masterFingerprint) session Ledger.Client.masterFingerprint
+    discard <| requireBitcoinApp env a none session
+    let fp ← runChecked env a none session Ledger.Client.masterFingerprint
     unless fp == registration.masterFingerprint do
       failText (wrongConnectedLedgerText fp registration.masterFingerprint)
     match ← runChecked env a (some registration.masterFingerprint) session
