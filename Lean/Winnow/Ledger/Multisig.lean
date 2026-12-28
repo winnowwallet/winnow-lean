@@ -47,9 +47,10 @@ def signerExpression (network : Tx.BitcoinNetwork) : Program (String × UInt32) 
   let key ← match HDKey.deserialize text with
     | .ok k => pure k
     | .error _ => throw (LedgerError.protocolViolation "an extended key that does not parse")
+  unless key.privateKey.isNone do
+    throw (LedgerError.protocolViolation "the Ledger sent a private key")
   let isTestKey := text.startsWith "tpub"
-  unless isTestKey == (network != .mainnet) && key.depth.toNat == path.size && some key.childIndex == path.back?
-      && key.privateKey.isNone do
+  unless isTestKey == (network != .mainnet) && key.depth.toNat == path.size && some key.childIndex == path.back? do
     throw (LedgerError.mismatch "the Ledger's key is for another network or path; open the Bitcoin app for this network")
   let origin := "/".intercalate (path.toList.map fun s => s!"{(s &&& ~~~HDKey.hardenedOffset).toNat}'")
   return (s!"[{Descriptor.hex8 fingerprint}/{origin}]{text}/<0;1>/*", fingerprint)
@@ -160,6 +161,24 @@ def hasLedgerSigner (account : MultisigAccount) (fingerprint : UInt32) : Bool :=
 def namesALedgerKey (account : MultisigAccount) : Bool :=
   let path := keyPath account.network
   account.allKeys.any fun k => (k.origin.map (·.path)) == some path
+
+/-- Whether keys carrying `fingerprint` can satisfy any Taproot script leaf of `account` without any
+other signer: `some none` when a primary signers' leaf is spendable immediately by `fingerprint` alone,
+`some (some blocks)` when only a timelocked recovery leaf is spendable by `fingerprint` alone after
+`blocks`, and `none` when every leaf requires at least one non-`fingerprint` key. -/
+def singleDeviceSpend? (account : MultisigAccount) (fingerprint : UInt32) : Option (Option UInt32) :=
+  let countIn (keys : Array Descriptor.SingleKey) : Int :=
+    Int.ofNat (keys.foldl (fun n k => if k.origin.any (·.fingerprint == fingerprint) then n + 1 else n) 0)
+  if account.signersLeaves.any (fun l => l.threshold ≤ countIn l.keys) then
+    some none
+  else
+    let minBlocks := account.recoveryLeaves.foldl (init := (none : Option UInt32)) fun acc r =>
+      if r.threshold ≤ countIn r.keys then
+        match acc with
+        | none => some r.blocks
+        | some b => some (min b r.blocks)
+      else acc
+    minBlocks.map some
 
 /-- `register(_:name:fingerprint:client:)`: registers the account on the Ledger after the user approves
 it there, then checks that the Ledger derives the same first receive address. -/

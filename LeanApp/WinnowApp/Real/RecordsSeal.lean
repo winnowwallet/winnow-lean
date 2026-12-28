@@ -73,6 +73,7 @@ inductive LabelStorageError where
 inductive SignerStorageError where
   | invalidState (reason : String)
   | damaged
+  | unavailable
   | duplicate (existingName : String)
   | unknownSigner
   | tooMany
@@ -81,6 +82,7 @@ inductive SignerStorageError where
 def SignerStorageError.description : SignerStorageError → String
   | .invalidState r => s!"Invalid signer storage: {r}"
   | .damaged => "Winnow could not safely read its signers, so they cannot be changed until the file is readable again."
+  | .unavailable => "Winnow could not read its signers while this device is locked. Unlock Winnow first, then try again."
   | .duplicate n => s!"That key is already saved as {n}."
   | .unknownSigner => "That signer is no longer on this phone."
   | .tooMany => s!"Winnow keeps at most {SignerRecord.maximumSigners} signers."

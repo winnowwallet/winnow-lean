@@ -112,6 +112,8 @@ in hand, onboarding finished; the wallet's id. No phrase checklist: the words ar
   removeMultisigAccount : (id : String) → IO Unit := fun _ => notPorted "Multisig accounts"
   /-- The damaged multisig account file renamed and kept, and the accounts begun again from none. -/
   setAsideDamagedMultisig : IO Unit := notPorted "Multisig accounts"
+  /-- The damaged signer file renamed and kept, and the signer list begun again from none. -/
+  setAsideDamagedSigners : IO Unit := notPorted "Signers"
   newMultisigReceiveAddress : (id : String) → IO Unit := fun _ => notPorted "Multisig accounts"
   /-- `createMultisigAccount(name:threshold:members:recovery:)` then
   `registerPairedLedger`: the account's id and descriptor, and the paired Ledger's registration. -/

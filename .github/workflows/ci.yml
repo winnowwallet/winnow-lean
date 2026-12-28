@@ -127,7 +127,7 @@ jobs:
         run: |
           set -euo pipefail
           (cd "$APP_DIR" && lake env true)
-          SHOW='Built |error|✖|Build completed|^uncaught'
+          SHOW='Built |error|✖|Build completed|^uncaught|all theorems OK'
           echo "▶ lake build clean Lean targets"
           (cd Lean && lake build Secp SecpCt WinnowCore Winnow WinnowProofs census-check multisig-test ledger-test silent-payment-test card-keys-test crypto-test segwit-test secpct-test fuzz multisig-differential card-regtest segwit-regtest io-test) \
             2>&1 | "$LEANNATIVE_CI/progress" "$CI_RESULTS/lake-build-clean-Lean.log" "$SHOW"

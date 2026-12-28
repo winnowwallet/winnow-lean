@@ -99,6 +99,34 @@ def MultisigBuildForm.canCreate (f : MultisigBuildForm) : Bool :=
   !f.creating && (Winnow.DisplayName.normalized f.name).isSome && (f.preview.any fun p => p matches .ok _) &&
     !(f.withRecovery && f.recoveryMode == 1 && f.recoveryKey.isEmpty)
 
+/-- Live warning in the builder whenever the chosen threshold or recovery threshold lets a paired Ledger
+spend from any primary or recovery leaf without this phone. -/
+def MultisigBuildForm.ledgerAloneWarning (f : MultisigBuildForm) (network : Network) (ledgers : List SignerInfo) :
+    Option String :=
+  if ledgers.isEmpty || f.members.length < 2 then none else
+  let recovery := if f.withRecovery && f.recoveryMode == 1 && f.recoveryKey.isEmpty then none else f.recoveryPlan
+  let members := f.members.toArray.map fun m =>
+    ({ keys := (m.keys.map (·.key)).toArray, threshold := (m.threshold.getD m.keys.length : Nat) } : Winnow.MultisigAccount.Member)
+  let net := match network with | .mainnet => Winnow.Tx.BitcoinNetwork.mainnet | .signet => .signet | .regtest => .regtest
+  let made := do
+    let d ← Winnow.MultisigAccount.makeNestedDescriptor members f.threshold (recovery.map MultisigRecovery.plan) net
+    Winnow.MultisigAccount.make d net
+  match made with
+  | .error _ => none
+  | .ok account =>
+    ledgers.findSome? fun l =>
+      l.keys.findSome? fun k =>
+        match Winnow.MultisigAccount.signerKey k net with
+        | .ok single =>
+          single.origin.bind fun o =>
+            match Winnow.Ledger.Multisig.singleDeviceSpend? account o.fingerprint with
+            | some none =>
+              some s!"With this threshold, {l.name}'s key alone can spend without this phone. Require at least 2 keys so a compromised Ledger cannot spend alone."
+            | some (some blocks) =>
+              some s!"On this recovery path, {l.name}'s key alone can spend coins unmoved for {blocks} blocks without this phone."
+            | none => none
+        | .error _ => none
+
 /-- `phoneMember`: this phone as a member of its own. -/
 def Model.phoneMember (m : Model) : Option BuildMember :=
   m.multisig.keyExpression.map fun k => { keys := [{ key := k, label := phoneLabel }] }
@@ -247,7 +275,7 @@ def stepMultisigBuild (msg : MultisigMsg) (m : Model) : Model × List Cmd :=
   | .pickSigner id =>
     match m.signer? id with
     | some s =>
-      if s.keys.any build.usedKeys.contains then (m, []) else
+      if s.standing.isTampered || s.keys.any build.usedKeys.contains then (m, []) else
       let f := build.addPick (s.keys.map fun k => { key := k, label := s.name }) none none build.pickInto
       { m with multisigBuild := f.clamp m.settings.network }.closeSheet .signerPicker
     | none => (m, [])
@@ -649,7 +677,10 @@ def multisigBuildSections (m : Model) : List H :=
          [match f.preview with
           | some (.ok text) => .identified Ids.multisigBuildPolicyPreview (caption text)
           | some (.error e) => .identified Ids.multisigBuildPolicyPreview (body e)
-          | none => caption "Add at least one more member."])
+          | none => caption "Add at least one more member."] ++
+         (match f.ledgerAloneWarning m.settings.network m.multisig.ledgers with
+          | some w => [.identified Ids.multisigBuildLedgerAloneWarning (warningRow w)]
+          | none => []))
     , .section "" (if f.withRecovery then "Once a coin has sat unmoved this long, the recovery path can spend it without the other signers." else "")
         ([.identified Ids.multisigBuildRecoveryToggle (.toggle "Recovery after a delay" f.withRecovery (fun b => .multisig (.setWithRecovery b)))] ++
          (if !f.withRecovery then [] else
@@ -697,9 +728,19 @@ def multisigAccountSections (m : Model) (id : String) : List H :=
               [.identified Ids.multisigLedgerCaution (warningRow c)] ++
               (match a.ledgerAlone with
                | some alone => [.identified Ids.multisigLedgerAlone (warningRow alone)]
-               | none => [caption "The Ledger's key alone spends nothing from this account, so there is no rush."]) ++
-              [.identified Ids.ledgerMoveButton (navLink "Don't panic: Move to a new Ledger key" (some (.signer .openLedgerMove)))]
-            | none => []))] ++
+               | none =>
+                 if a.ledgerTampered then
+                   [caption "The Ledger's key alone spends nothing from this account; do not connect that Ledger again."]
+                 else
+                   [caption "The Ledger's key alone spends nothing from this account, so there is no rush."]) ++
+              (if a.ledgerTampered then
+                [.identified Ids.ledgerTamperedButton (navLink "Stop using this Ledger: What to do" (some (.signer .openLedgerTampered)))]
+               else
+                [.identified Ids.ledgerMoveButton (navLink "Don't panic: Move to a new Ledger key" (some (.signer .openLedgerMove)))])
+            | none =>
+              match a.ledgerAlone with
+              | some alone => [.identified Ids.multisigLedgerAlone (warningRow alone)]
+              | none => []))] ++
       (match a.membersHeader with
        | some header =>
          [.section header ""

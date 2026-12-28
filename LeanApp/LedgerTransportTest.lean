@@ -177,3 +177,24 @@ def main : IO UInt32 := runMain "ledger-transport-test" do
   let unauthAsk : Ask := fun _ _ => pure (Task.pure (Json.mkObj [("state", .str "unauthorized")]))
   let unauthRes ← (do let _ ← openLedger unauthAsk; pure ()).toBaseIO
   check "openLedger: unauthorized state fails" (unauthRes matches .error _)
+  -- collectReply shares a single whole-reply deadline across continuation frames and passes shrinking timeouts
+  let clk ← IO.mkRef (0 : Nat)
+  let timeoutsSeen ← IO.mkRef (#[] : Array Nat)
+  let frameIdx ← IO.mkRef (0 : Nat)
+  let slowAsk : Ask := fun name args => do
+    if name == "ble.read" then
+      let t := (args.getObjValAs? Nat "timeout").toOption.getD 0
+      timeoutsSeen.modify (·.push t)
+      let i ← frameIdx.modifyGet fun n => (n, n + 1)
+      clk.modify (· + 250_000)
+      let frame :=
+        if i == 0 then ByteArray.mk #[0x05, 0x00, 0x00, 0x00, 0x10, 0xAA]
+        else ByteArray.mk #[0x05, (i >>> 8).toUInt8, (i &&& 0xFF).toUInt8, 0xBB]
+      pure (Task.pure (Json.mkObj [("hex", .str (hex frame))]))
+    else
+      pure (Task.pure (Json.mkObj [("ok", .bool true)]))
+  let slowRes ← (collectReply slowAsk "p1" notify {} 600_000 clk.get).toBaseIO
+  let seenT ← timeoutsSeen.get
+  check "collectReply: whole-reply deadline stops slow multi-frame trickle with shrinking per-read timeouts"
+    ((match slowRes with | .error e => (toString e |>.splitOn "did not answer in time").length > 1 | .ok _ => false)
+      && seenT == #[600, 350, 100])

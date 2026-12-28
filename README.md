@@ -154,7 +154,7 @@ device means that device alone can sign for both.
 
 ```sh
 cd LeanApp
-lake build backend-test records-test        # Lean toolchain leanprover/lean4:v4.35.0 (elan)
+lake build backend-test records-test        # Lean toolchain leanplusplus/lean4:v4.38.0-lnpp.3 (elan; pinned in lean-toolchain)
 ./.lake/build/bin/backend-test               # end to end against a fresh regtest bitcoind
 ./.lake/build/bin/records-test
 cd ..

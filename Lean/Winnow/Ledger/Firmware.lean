@@ -17,8 +17,8 @@ What this module does about it, and no more:
 * reads the OS version and model from the Ledger's home screen (the Bitcoin app cannot say what OS it
   runs on, so pairing checks the OS before the app is opened);
 * reads the Bitcoin app's name and version (`0xB0 0x01`) whenever the Bitcoin app is open — at pairing,
-  policy registration, and signing — and refuses any Bitcoin app older than `bitcoinAppFloor` (2.6.0) on
-  every model;
+  policy registration, address verification, and signing — and refuses any Bitcoin app older than
+  `bitcoinAppFloor` (2.6.0) on every model;
 * holds the lowest OS version this phone accepts per model, in one table (`floor?`);
 * gives verdicts the app shows and acts on (`verdict`, `bitcoinAppVerdict`).
 
@@ -31,6 +31,9 @@ namespace Winnow.Ledger
 open Keys
 
 namespace Firmware
+
+/-- Maximum length of a version string accepted from a Ledger (matches `SignerFirmware.ofJV`). -/
+def maximumVersionLength : Nat := 32
 
 /-- `major.minor.patch`; `pre` for a version with a suffix (`2.6.0-rc1`), which sorts before its release. -/
 structure Version where
@@ -46,8 +49,10 @@ namespace Version
 def component? (s : String) : Option Nat :=
   if s.isEmpty || s.length > 6 || !s.all Char.isDigit then none else s.toNat?
 
-/-- "2.6.0", "2.6" (patch 0), "2.6.0-rc1". Anything else is not a version. -/
+/-- "2.6.0", "2.6" (patch 0), "2.6.0-rc1". Anything longer than `maximumVersionLength` or containing
+control/non-ASCII characters is not a version. -/
 def parse? (text : String) : Option Version := do
+  unless text.length ≤ maximumVersionLength && text.all (fun c => ' ' ≤ c && c.toNat < 0x7F) do failure
   let (numbers, pre) := match text.splitOn "-" with
     | [n] => (n, false)
     | n :: _ => (n, true)
@@ -107,6 +112,12 @@ def bitcoinAppFloor : Version := { major := 2, minor := 6, patch := 0 }
 def isBitcoinAppName (name : String) : Bool :=
   name == "Bitcoin" || name == "Bitcoin Test" || name == "Bitcoin Recovery"
 
+/-- Whether the open Bitcoin app matches the wallet's network ("Bitcoin" / "Bitcoin Recovery" on
+mainnet; "Bitcoin Test" on signet/testnet/regtest). -/
+def isBitcoinAppForNetwork (name : String) (isMainnet : Bool) : Bool :=
+  if isMainnet then name == "Bitcoin" || name == "Bitcoin Recovery"
+  else name == "Bitcoin Test"
+
 end Firmware
 
 /-- What a Ledger said about itself on its home screen. -/
@@ -151,11 +162,11 @@ def bitcoinAppVerdict (version : String) : Verdict :=
   | none => .unreadable
   | some v => if v.older bitcoinAppFloor then .outdated bitcoinAppFloor else .current
 
-/-- A new key may be read from this Ledger's OS: everything except firmware known to be too old. An
-`unlisted` future model is let through on OS (and said as such) while still checked by `allowsBitcoinApp`. -/
+/-- A new key may be read from this Ledger's OS: `current` and `unlisted` (a valid version on an unlisted
+future model, still gated by `allowsBitcoinApp`) pass; `outdated` and `unreadable` fail closed. -/
 def Verdict.allowsPairing : Verdict → Bool
-  | .outdated _ => false
-  | _ => true
+  | .current | .unlisted => true
+  | .outdated _ | .unreadable => false
 
 /-- Whether a Bitcoin app version may pair, register a policy, or sign Taproot spends: only `current`
 (>= 2.6.0). Unreadable or outdated versions fail closed. -/
@@ -180,7 +191,7 @@ def Verdict.sentence (v : Verdict) (f : DeviceFirmware) : String :=
     s!"{describe f}: too old. Ledger OS older than {floor.text} has a signing randomness flaw. Update it in Ledger's own app, then check again."
   | .unlisted =>
     s!"{describe f}: no minimum OS version is listed for this model, so Winnow could not judge its OS. Keep it on Ledger's latest."
-  | .unreadable => s!"{describe f}: Winnow could not read that version."
+  | .unreadable => s!"{(Model.ofTargetID f.targetID).name}: Winnow could not read that version."
 
 /-- The Bitcoin app verdict in a sentence, for pairing, policy registration, and signing refusals. -/
 def Verdict.bitcoinAppSentence (v : Verdict) (app : BitcoinApp) : String :=
@@ -189,7 +200,7 @@ def Verdict.bitcoinAppSentence (v : Verdict) (app : BitcoinApp) : String :=
   | .outdated floor =>
     s!"{app.name} app {app.version}: too old. Ledger's Bitcoin app older than {floor.text} can leak Taproot keys when signing. Update the Bitcoin app in Ledger's own app, then try again."
   | .unlisted | .unreadable =>
-    s!"{app.name} app {app.version}: Winnow could not read that version. Update the Bitcoin app to {bitcoinAppFloor.text} or later in Ledger's own app, then try again."
+    s!"Winnow could not read the Bitcoin app version. Update the Bitcoin app to {bitcoinAppFloor.text} or later in Ledger's own app, then try again."
 
 end Firmware
 

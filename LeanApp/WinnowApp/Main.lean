@@ -693,6 +693,9 @@ def performMultisig (b : Backend) (fx : Effects Host) (c : Cmd) : IO Unit := do
   | .setAsideMultisig g => background fx g (.multisig .account) do
       b.setAsideDamagedMultisig
       return .multisig g (← b.multisigOverview)
+  | .setAsideSigners g => background fx g (.multisig .signer) do
+      b.setAsideDamagedSigners
+      return .multisig g (← b.multisigOverview)
   | .newMultisigAddress g id => background fx g (.multisig .account) do
       b.newMultisigReceiveAddress id
       return .multisig g (← b.multisigOverview)
@@ -882,7 +885,7 @@ def perform (c : Cmd) (fx : Effects Host) : IO Unit := do
     | .removeSenderLabel .. | .lookupSender .. =>
       performPeople b fx c
     | .multisigOverview .. | .checkMultisigDescriptor .. | .addMultisigAccount .. | .removeMultisigAccount ..
-    | .setAsideMultisig ..
+    | .setAsideMultisig .. | .setAsideSigners ..
     | .newMultisigAddress .. | .createMultisigAccount .. | .registerLedger .. | .pairLedger .. | .addSignerKeys ..
     | .renameSigner .. | .removeSigner .. | .verifyLedgerAddress .. | .signAndDraft .. | .signDraft .. | .handOverDraft ..
     | .signDraftWithLedger .. | .adoptDraft .. | .broadcastDraft .. | .discardDraft .. | .rebroadcastSpend ..
