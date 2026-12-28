@@ -1155,6 +1155,33 @@ def testARestoredListJoinsThePhonesOwn : IO Unit := do
   refused "a Ledger record must carry its own key at the Ledger's path" (SignerStore.validateBackup #[fake] signet)
     "invalidState"
 
+/-- `SignerStore.validate` refuses each kind of bad list, for its own reason, and takes a list at both limits. -/
+def testABadSignerListIsRefused : IO Unit := do
+  let distinct ← (Array.range (SignerRecord.maximumSigners + 1)).mapM fun i => do keyExpression (← master i.toUInt8)
+  let signer (i : Nat) : SignerRecord :=
+    { id := s!"id-{i}", kind := .keys, name := s!"Signer {i}", keys := #[distinct[i]!], addedAt := 0 }
+  let accepts (name : String) (records : Array SignerRecord) : IO Unit := do
+    need name (SignerStore.validate records signet)
+  let refuses (name : String) (records : Array SignerRecord) (reason : String) : IO Unit :=
+    refused name (SignerStore.validate records signet) "invalidState"
+      fun e => e.description == s!"Invalid signer storage: {reason}"
+  let full := (Array.range SignerRecord.maximumSigners).map signer
+  accepts "as many signers as fit" full
+  refuses "one signer too many" (full.push (signer SignerRecord.maximumSigners)) "too many signers"
+  refuses "two signers with one id" #[signer 0, { signer 1 with id := "id-0" }] "duplicate signer identifier"
+  refuses "a signer with no id" #[{ signer 0 with id := "" }] "duplicate signer identifier"
+  for (what, name) in [("empty", ""), ("blank", "  "), ("untrimmed", " Bob"), ("two-line", "Bob\nCarol"),
+      ("overlong", "".pushn 'a' (DisplayName.maximumLength + 1))] do
+    refuses s!"a signer name that is {what}" #[{ signer 0 with name }] "a signer has no usable name"
+  accepts "as many keys as a signer may have"
+    #[{ signer 0 with keys := distinct.extract 0 SignerRecord.maximumKeysPerSigner }]
+  refuses "a signer with no keys" #[{ signer 0 with keys := #[] }] "a signer has no keys, or too many"
+  refuses "a signer with one key too many"
+    #[{ signer 0 with keys := distinct.extract 0 (SignerRecord.maximumKeysPerSigner + 1) }]
+    "a signer has no keys, or too many"
+  refuses "a key two signers hold" #[signer 0, { signer 1 with keys := #[distinct[1]!, distinct[0]!] }]
+    "a key is held by two signers"
+
 def testBuilderTakesMembersFromTheListAndAWholeAccountAsOne : IO Unit := do
   let phone ← phoneWith 0xA1
   let ms ← masters
@@ -1492,6 +1519,7 @@ def signerTests : List (String × IO Unit) :=
   , ("testASignersOwnKeysMayNotRepeat", testASignersOwnKeysMayNotRepeat)
   , ("testEveryBackupCarriesTheListAndAnImportMergesIt", testEveryBackupCarriesTheListAndAnImportMergesIt)
   , ("testARestoredListJoinsThePhonesOwn", testARestoredListJoinsThePhonesOwn)
+  , ("testABadSignerListIsRefused", testABadSignerListIsRefused)
   , ("testBuilderTakesMembersFromTheListAndAWholeAccountAsOne", testBuilderTakesMembersFromTheListAndAWholeAccountAsOne)
   , ("testTheSignerListSurvivesDeletingTheWallet", testTheSignerListSurvivesDeletingTheWallet) ]
 
