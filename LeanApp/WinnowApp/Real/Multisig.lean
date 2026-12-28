@@ -137,14 +137,19 @@ namespace MultisigApp
 
 def withStore {α} (a : MultisigApp) (f : MultisigStore → RM (MultisigStore × α)) : IO α := RM.toIO (a.host.modify f)
 
-def withSigners {α} (a : MultisigApp) (f : SignerStore → RM (SignerStore × α)) : IO α := RM.toIO (a.signers.modify f)
+def withSigners {α} (a : MultisigApp) (f : SignerStore → RM (SignerStore × α)) : IO α := do
+  a.signers.readAgainIfUnavailable
+  RM.toIO (a.signers.modify f)
 
 /-- `mergeRestoredSigners(_:)`: the signer list is not the wallet's, so a bundle's joins the phone's own;
 a damaged local list is already reported under Settings → Security → Hardware wallets and keys and must not stop the wallet from
-restoring. -/
+restoring. Records that fail individual validation (e.g. a repeated-key record from an earlier build) are skipped. -/
 def mergeSigners (a : MultisigApp) (restored : Array SignerRecord) : IO Unit := do
+  a.signers.readAgainIfUnavailable
+  let network := (← a.signers.read).network
+  let (kept, _) ← SignerStore.filterValidBackup restored network
   let r ← (a.signers.modify fun s => do
-    let merged ← s.planRestore restored
+    let merged ← s.planRestore kept
     return (← s.restore a.signers.keys a.signers.writeData merged, ())).run
   match r with
   | .ok () => pure ()
@@ -352,9 +357,13 @@ def hooks (a : MultisigApp) (base : Hooks) : Hooks :=
     multisigRestore := a.restore
     multisigBackup := a.backup
     multisigOwnedScripts := a.ownedScripts
-    signerValidate := fun rs n => RM.toIO (SignerStore.validateBackup rs n)
+    signerValidate := fun rs n => do
+      let (kept, _) ← SignerStore.filterValidBackup rs n
+      RM.toIO (SignerStore.validateBackup kept n)
     signerMerge := a.mergeSigners
-    signerBackup := do RM.toIO (← a.signers.read).backup }
+    signerBackup := do
+      a.signers.readAgainIfUnavailable
+      RM.toIO (← a.signers.read).backup }
 
 end MultisigApp
 
@@ -433,6 +442,10 @@ def removeMultisigAccount (a : MultisigApp) (id : String) : IO Unit := do
 /-- The damaged account file set aside, so the wallet syncs again (`MultisigHost.setAsideDamaged`). -/
 def setAsideDamagedMultisig (a : MultisigApp) : IO Unit := do
   a.host.setAsideDamaged (← unixNow)
+
+/-- The damaged signer file set aside, so Ledger operations and pairing can resume (`SignerHost.setAsideDamaged`). -/
+def setAsideDamagedSigners (a : MultisigApp) : IO Unit := do
+  a.signers.setAsideDamaged (← unixNow)
 
 def newMultisigReceiveAddress (a : MultisigApp) (id : String) : IO Unit :=
   a.withStore fun s => do return (← s.advanceReceiveIndex a.host.keys a.host.writeData id, ())
@@ -665,21 +678,25 @@ def wrongConnectedLedgerText (connected expected : UInt32) : String :=
   s!"The connected Ledger ({Wallet.hex8 connected}) is not the Ledger registered for this account ({Wallet.hex8 expected}). Connect {Wallet.hex8 expected} and try again."
 
 def ledgerQuarantinedText (name : String) (reason : String) : String :=
-  s!"Winnow stopped using {name} after a hardware integrity fault ({reason}). Do not approve anything on that Ledger or enter its 24 words anywhere. Open Settings → Security → Hardware wallets and keys for recovery steps."
+  s!"Winnow stopped using {name} after a hardware integrity fault ({reason}). Do not approve anything on that Ledger or enter its 24 words into any phone, computer or website. Open Settings → Security → Hardware wallets and keys for recovery steps."
 
 def ledgerIntegrityStopText (reason : String) (quarantined : Bool) (persistFailed : Bool := false) : String :=
   s!"Winnow stopped immediately because the Ledger failed an integrity check ({reason}). " ++
-    (if quarantined then "This Ledger has been blocked from further signing on this phone. "
-     else if persistFailed then "Winnow could not save the block on this phone, so do not reconnect this Ledger until the signer store issue is resolved. "
+    (if quarantined then "This Ledger has been blocked from further signing in this profile. "
+     else if persistFailed then "Winnow could not save the block in this profile, so do not reconnect this Ledger until the signer store issue is resolved. "
      else "") ++
-    "Do not approve anything on that Ledger or enter its 24 words anywhere."
+    "Do not approve anything on that Ledger or enter its 24 words into any phone, computer or website."
 
 /-- Refuses to talk to a paired Ledger that Winnow previously quarantined after an integrity fault,
-or when `signers.json` is damaged so quarantine status cannot be verified. -/
+when the phone was locked on launch (`unavailable`), or when `signers.json` is damaged so quarantine
+status cannot be verified. -/
 def requireUntamperedLedger (a : MultisigApp) (fingerprint : UInt32) : IO Unit := do
+  a.signers.readAgainIfUnavailable
   let store ← a.signers.read
+  if store.unavailable then
+    failText "Unlock Winnow first, then try again."
   if store.isDamaged then
-    failText "Your saved signer list could not be read, so Winnow cannot verify whether this Ledger is blocked. Check Settings → Security → Hardware wallets and keys before using a Ledger."
+    failText "Your saved signer list could not be read, so Winnow cannot verify whether this Ledger is blocked. Open Settings → Security → Hardware wallets and keys and set the list aside, then pair the Ledger again. A Ledger that Winnow had blocked will no longer be blocked."
   if let some r := store.records.find? (fun r => r.isLedger && r.masterFingerprint == some fingerprint && r.tampered.isSome) then
     if let some reason := r.tampered then
       failText (ledgerQuarantinedText r.name reason)
@@ -824,6 +841,12 @@ first, the Bitcoin app the second. -/
 def pairLedger (env : Env) (a : MultisigApp) (name : String) : IO SignerRecord := do
   unless (DisplayName.normalized name).isSome do
     failText (SignerStorageError.invalidState "a signer needs a short, single-line name").description
+  a.signers.readAgainIfUnavailable
+  let preStore ← a.signers.read
+  if preStore.unavailable then
+    failText "Unlock Winnow first, then try again."
+  if preStore.isDamaged then
+    failText "Your saved signer list could not be read, so Winnow cannot verify whether this Ledger is blocked. Open Settings → Security → Hardware wallets and keys and set the list aside, then pair the Ledger again. A Ledger that Winnow had blocked will no longer be blocked."
   let network ← currentNetwork env
   let now ← referenceDateNow
   let (firmware, bitcoinApp, expression, fingerprint) ← a.withSession fun session => do
@@ -1489,6 +1512,7 @@ def info (r : MultisigAccountRecord) (network : Tx.BitcoinNetwork) (signers : Ar
 /-- `multisigAccounts`, `multisigStorageNotice` and `multisigKeyExpression()`, recomputed only when they
 changed (every account's receive address is a derivation). -/
 def overview (env : Env) (a : MultisigApp) : IO MultisigOverview := do
+  a.signers.readAgainIfUnavailable
   let serials ← openSerials env
   let store ← a.host.read
   let signers ← a.signers.read

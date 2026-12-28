@@ -641,7 +641,7 @@ def LedgerStanding.caption (s : LedgerStanding) (firmware : Option String) : Str
   let fw := firmware.getD "Firmware"
   match s with
   | .tampered reason =>
-    s!"{fw}: stopped after a hardware integrity fault ({reason}). Do not approve anything on this Ledger or enter its 24 words anywhere."
+    s!"{fw}: stopped after a hardware integrity fault ({reason}). Do not approve anything on this Ledger or enter its 24 words into any phone, computer or website."
   | .checked => s!"{fw}: checked when this key was paired."
   | .predates => s!"{fw}: checked, but this key was paired before Winnow checked firmware. If the Ledger ever signed Taproot spends on an older OS or Bitcoin app, move to a new key."
   | .unjudged => s!"{fw}: no minimum OS version is listed for this model, so Winnow could not judge its OS. Keep it on Ledger's latest."

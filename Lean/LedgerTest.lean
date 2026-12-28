@@ -331,15 +331,18 @@ def unitTests : IO Unit := do
   let phoneExpr := mkExpr testMasters[0]! bip86Path
   let ledgerExpr := mkExpr testMasters[1]! (Multisig.keyPath .signet)
   let thirdExpr := mkExpr testMasters[2]! bip86Path
+  let fourthExpr := mkExpr (HDKey.ofSeed (ByteArray.mk (Array.replicate 64 0x44)) |>.toOption |>.get!) bip86Path
   let ledgerFP := testMasters[1]!.fingerprint
-  let mkAcct (d : Except MultisigFailure Descriptor) : MultisigAccount :=
-    match d.bind (MultisigAccount.make · .signet) with | .ok a => a | .error _ => default
-  let flat2of2 := mkAcct (MultisigAccount.makeDescriptor 2 #[phoneExpr, ledgerExpr] none .signet)
-  let flat1of2 := mkAcct (MultisigAccount.makeDescriptor 1 #[phoneExpr, ledgerExpr] none .signet)
-  let flatRec1 := mkAcct (MultisigAccount.makeDescriptor 2 #[phoneExpr, ledgerExpr] (some (.fewerSigners 1 144)) .signet)
-  let nestedSafe := mkAcct (MultisigAccount.makeNestedDescriptor
-    #[{ keys := #[phoneExpr, ledgerExpr], threshold := 2 }, { keys := #[thirdExpr], threshold := 1 }] 1 none .signet)
-  let nestedUnsafe := mkAcct (MultisigAccount.makeNestedDescriptor
+  let mkAcct (name : String) (d : Except MultisigFailure Descriptor) : IO MultisigAccount := do
+    match d.bind (MultisigAccount.make · .signet) with
+    | .ok a => pure a
+    | .error e => throw (IO.userError s!"mkAcct {name} failed: {repr e}")
+  let flat2of2 ← mkAcct "flat2of2" (MultisigAccount.makeDescriptor 2 #[phoneExpr, ledgerExpr] none .signet)
+  let flat1of2 ← mkAcct "flat1of2" (MultisigAccount.makeDescriptor 1 #[phoneExpr, ledgerExpr] none .signet)
+  let flatRec1 ← mkAcct "flatRec1" (MultisigAccount.makeDescriptor 2 #[phoneExpr, ledgerExpr] (some (.fewerSigners 1 144)) .signet)
+  let nestedSafe ← mkAcct "nestedSafe" (MultisigAccount.makeNestedDescriptor
+    #[{ keys := #[phoneExpr, ledgerExpr], threshold := 2 }, { keys := #[thirdExpr, fourthExpr], threshold := 2 }] 1 none .signet)
+  let nestedUnsafe ← mkAcct "nestedUnsafe" (MultisigAccount.makeNestedDescriptor
     #[{ keys := #[ledgerExpr], threshold := 1 }, { keys := #[phoneExpr], threshold := 1 }] 1 none .signet)
   check "singleDeviceSpend? across flat, timelocked recovery, and nested Taproot trees"
     (Multisig.singleDeviceSpend? flat2of2 ledgerFP == none
@@ -408,6 +411,10 @@ def firmwareTests : IO Unit := do
     (Firmware.bitcoinAppVerdict "dev" == .unreadable && !(Firmware.bitcoinAppVerdict "dev").allowsBitcoinApp)
   check "Bitcoin app names" (Firmware.isBitcoinAppName "Bitcoin" && Firmware.isBitcoinAppName "Bitcoin Test"
     && Firmware.isBitcoinAppName "Bitcoin Recovery" && !Firmware.isBitcoinAppName "BOLOS" && !Firmware.isBitcoinAppName "Ethereum")
+  check "Bitcoin app names by network (mainnet vs non-mainnet)"
+    (Firmware.isBitcoinAppForNetwork "Bitcoin" true && Firmware.isBitcoinAppForNetwork "Bitcoin Recovery" true
+      && !Firmware.isBitcoinAppForNetwork "Bitcoin Test" true && !Firmware.isBitcoinAppForNetwork "BOLOS" true
+      && Firmware.isBitcoinAppForNetwork "Bitcoin Test" false && !Firmware.isBitcoinAppForNetwork "Bitcoin" false)
   check "the outdated Bitcoin app sentence names both versions"
     ((Firmware.bitcoinAppVerdict "2.5.1").bitcoinAppSentence { name := "Bitcoin", version := "2.5.1" } ==
       "Bitcoin app 2.5.1: too old. Ledger's Bitcoin app older than 2.6.0 can leak Taproot keys when signing. Update the Bitcoin app in Ledger's own app, then try again.")

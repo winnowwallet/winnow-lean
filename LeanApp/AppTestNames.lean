@@ -14,6 +14,7 @@ def SealFailure.name : SealFailure → String
 def SignerStorageError.name : SignerStorageError → String
   | .invalidState _ => "invalidState"
   | .damaged => "damaged"
+  | .unavailable => "unavailable"
   | .duplicate _ => "duplicate"
   | .unknownSigner => "unknownSigner"
   | .tooMany => "tooMany"

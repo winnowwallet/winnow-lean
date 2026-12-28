@@ -1,6 +1,6 @@
 # Wallet architecture
 
-Winnow is written in Lean 4 (`leanprover/lean4:v4.35.0`) as two Lake packages.
+Winnow is written in Lean 4 (`leanplusplus/lean4:v4.38.0-lnpp.3`, pinned in `lean-toolchain`) as two Lake packages.
 [`Lean/`](../Lean/lakefile.toml) is the wallet: the curve, keys, transactions,
 networking and wallet state. [`LeanApp/`](../LeanApp/lakefile.toml) is the app:
 its model, update, views and backend, and the UI journeys. Lean's compiler turns

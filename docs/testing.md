@@ -163,8 +163,8 @@ Neither has run against the shell on a phone (LeanNative/leannative#22).
 
 ## Run them locally
 
-From the repository root, with the Lean toolchain `leanprover/lean4:v4.35.0`
-(elan):
+From the repository root, with the Lean toolchain `leanplusplus/lean4:v4.38.0-lnpp.3`
+(elan, pinned in `lean-toolchain`):
 
 ```sh
 cd LeanApp

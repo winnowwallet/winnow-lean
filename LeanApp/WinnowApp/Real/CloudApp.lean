@@ -354,7 +354,11 @@ def applyAppState (a : CloudApp) (state : CloudAppState) : IO Unit := do
   RM.toIO (store.modify fun st => do
     return ({ st with people := ← st.people.restore store.keys store.writeData state.people }, ()))
   if let some signers := state.signers then
-    RM.toIO (a.multisig.signers.modify fun s => do return (← s.restore a.multisig.signers.keys a.multisig.signers.writeData signers, ()))
+    let r ← (a.multisig.signers.modify fun s => do
+      return (← s.restore a.multisig.signers.keys a.multisig.signers.writeData signers, ())).run
+    match r with
+    | .ok () => pure ()
+    | .error e => if e.isDamaged then pure () else throw (IO.userError e.description)
   let some walletID ← a.walletID | failWith .noWallet
   let st ← store.read
   let labels ← store.labelStore st walletID
@@ -396,8 +400,14 @@ def restore (a : CloudApp) (n : WinnowApp.Network) (dir id : String) : CloudM Cl
       if let some saved := appState then
         let store ← a.host.store
         let people ← CloudM.io (RM.toIO ((← store.read).people.planRestore saved.people))
-        let signers ← CloudM.io (RM.toIO ((← a.multisig.signers.read).planRestore (saved.signers.getD #[])))
-        appState := some { saved with people, signers := some signers }
+        let signers? ← CloudM.io do
+          a.multisig.signers.readAgainIfUnavailable
+          let s ← a.multisig.signers.read
+          if s.isDamaged then pure none
+          else
+            let (kept, _) ← SignerStore.filterValidBackup (saved.signers.getD #[]) s.network
+            pure (some (← RM.toIO (s.planRestore kept)))
+        appState := some { saved with people, signers := signers? }
       unless (← a.walletID).isNone && (← a.network) == some n do throw .cancelled
       let validated := appState
       let cancelled ← IO.mkRef false

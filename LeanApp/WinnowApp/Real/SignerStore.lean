@@ -31,6 +31,8 @@ structure SignerStore where
   path : Option System.FilePath := none
   network : BitcoinNetwork := .signet
   isDamaged : Bool := false
+  /-- The file exists and its key's Keychain refused (phone locked on a background launch): not damage. -/
+  unavailable : Bool := false
   deriving Inhabited
 
 namespace SignerStore
@@ -40,10 +42,10 @@ def storeName : String := "signers"
 def fileName : String := "signers.json"
 
 def damagedStorageMessage : String :=
-  "Winnow found its signer list but could not safely read it. The file and protected keys were left untouched. Retry; if this continues, pair the Ledger and save the keys again, or ask for help before changing anything."
+  "Winnow found its signer list but could not safely read it. The file and protected keys were left untouched. Retry; if this continues, set the list aside below, then pair the Ledger and save the keys again, or ask for help before changing anything. A Ledger that Winnow had blocked is no longer blocked once the list is set aside."
 
 def unverifiedStorageMessage : String :=
-  "Winnow found a signer list it could not verify: the file was not written by Winnow on this device, or its protected key is gone. The file and protected keys were left untouched. Pair the Ledger and save the keys again, or ask for help before changing anything."
+  "Winnow found a signer list it could not verify: the file was not written by Winnow on this device, or its protected key is gone. The file and protected keys were left untouched. Set the list aside below, then pair the Ledger and save the keys again, or ask for help before changing anything. A Ledger that Winnow had blocked is no longer blocked once the list is set aside."
 
 def fail {α} (e : SignerStorageError) : RM α := throw (.signers e)
 def invalid {α} (reason : String) : RM α := fail (.invalidState reason)
@@ -119,14 +121,27 @@ def validateBackup (backup : Array SignerRecord) (network : BitcoinNetwork) : RM
   unless (encode backup).size ≤ maximumEncodedBytes do invalid "invalid cloud signer list"
 
 /-- `mutate`: persist the candidate records, then adopt them (the old store stays when the write fails).
-Refuses before writing if the sealed file would exceed `maximumFileBytes`, matching `configure`'s read bound. -/
+Holds every write to the exact sealed-size limit and decode+validate rules that `configure` enforces on reload. -/
 def mutate (s : SignerStore) (keys : StoreKeyVault) (writeData : WriteData) (candidate : Array SignerRecord) :
     RM SignerStore := do
   let encoded := encode candidate
   unless encoded.size ≤ maximumEncodedBytes do
     invalid "signer file too large"
+  let roundtripped ← decode encoded
+  validate roundtripped s.network
   if let some p := s.path then (storeSeal keys).write encoded s.network p writeData
   return { s with records := candidate }
+
+/-- Drops records that fail `validate #[r]` on their own (e.g., backups from earlier builds carrying a
+repeated key within one signer), returning the surviving records and how many were skipped. -/
+def filterValidBackup (records : Array SignerRecord) (network : BitcoinNetwork) : IO (Array SignerRecord × Nat) := do
+  let mut kept : Array SignerRecord := #[]
+  let mut skipped : Nat := 0
+  for r in records do
+    match ← (validate #[r] network).run with
+    | .ok () => kept := kept.push r
+    | .error _ => skipped := skipped + 1
+  return (kept, skipped)
 
 /-- `configure(storageURL:network:)`: loads an existing file. An unsealed one was put there by something
 else (no Winnow wrote this file before sealing existed), so it is refused. -/
@@ -146,11 +161,14 @@ def configure (keys : StoreKeyVault) (path : Option System.FilePath) (network : 
     return decoded
   match ← attempt.run with
   | .ok records => return ({ empty with records }, .loaded)
+  -- the key's Keychain refused (a background launch while the phone is locked): not damage
+  | .error (.keyVault (.keychain _)) => return ({ empty with unavailable := true }, .unavailable)
   | .error e =>
     return ({ empty with isDamaged := true },
             .damaged (if isSealFailure e then unverifiedStorageMessage else damagedStorageMessage))
 
 def requireReadable (s : SignerStore) : RM Unit := do
+  if s.unavailable then fail .unavailable
   if s.isDamaged then fail .damaged
 
 /-- `append`: refuses past the ceiling and any key another record already holds. -/
@@ -191,6 +209,10 @@ def addKeys (s : SignerStore) (keys : StoreKeyVault) (writeData : WriteData) (na
   let r : SignerRecord := { id, kind := .keys, name := ← usableName name, keys := signerKeys, addedAt }
   unless 1 ≤ signerKeys.size && signerKeys.size ≤ SignerRecord.maximumKeysPerSigner do
     invalid "a signer has no keys, or too many"
+  let mut seen : Std.HashSet ByteArray := {}
+  for identity in ← identities signerKeys s.network do
+    if seen.contains identity then invalid "the same key appears twice"
+    seen := seen.insert identity
   return (← s.append keys writeData r, r)
 
 /-- A signer another of the person's devices has (`Winnow.DeviceSync`): filed as it is there, under a new id
@@ -288,6 +310,30 @@ def modify {α} (h : SignerHost) (f : SignerStore → RM (SignerStore × α)) : 
 /-- `configureSigners()`: reads `signers.json` of `dir` (none: unreachable storage, nothing persisted). -/
 def configure (h : SignerHost) (network : BitcoinNetwork) (dir : Option System.FilePath) : IO Unit := do
   let (store, result) ← SignerStore.configure h.keys (dir.map (· / SignerStore.fileName)) network
+  h.state.atomically (set store)
+  h.notice.set (match result with | .damaged m => some m | _ => none)
+
+/-- Name a damaged signer file is kept under once set aside: beside the store, never read again. -/
+def setAsideName (stamp : Nat) : String := s!"signers.damaged-{stamp}.json"
+
+/-- Renames a damaged `signers.json` aside and restarts with an empty signer list. Only acts on real
+damage (never when `unavailable` because the device was locked). -/
+def setAsideDamaged (h : SignerHost) (stamp : Nat) : IO Unit := do
+  let s ← h.read
+  if !s.isDamaged then return
+  if let some p := s.path then
+    if ← p.pathExists then
+      IO.FS.rename p ((p.parent.getD ".") / setAsideName stamp)
+  let (store, result) ← SignerStore.configure h.keys s.path s.network
+  h.state.atomically (set store)
+  h.notice.set (match result with | .damaged m => some m | _ => none)
+
+/-- Re-reads `signers.json` if it was previously unavailable for want of its Keychain key (device
+locked during a background launch). Nothing happens if already loaded, missing, or damaged. -/
+def readAgainIfUnavailable (h : SignerHost) : IO Unit := do
+  let s ← h.read
+  if !s.unavailable then return
+  let (store, result) ← SignerStore.configure h.keys s.path s.network
   h.state.atomically (set store)
   h.notice.set (match result with | .damaged m => some m | _ => none)
 

@@ -17,8 +17,8 @@ What this module does about it, and no more:
 * reads the OS version and model from the Ledger's home screen (the Bitcoin app cannot say what OS it
   runs on, so pairing checks the OS before the app is opened);
 * reads the Bitcoin app's name and version (`0xB0 0x01`) whenever the Bitcoin app is open — at pairing,
-  policy registration, and signing — and refuses any Bitcoin app older than `bitcoinAppFloor` (2.6.0) on
-  every model;
+  policy registration, address verification, and signing — and refuses any Bitcoin app older than
+  `bitcoinAppFloor` (2.6.0) on every model;
 * holds the lowest OS version this phone accepts per model, in one table (`floor?`);
 * gives verdicts the app shows and acts on (`verdict`, `bitcoinAppVerdict`).
 

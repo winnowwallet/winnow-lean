@@ -967,7 +967,8 @@ def storeKeysOutOfPresence (root : System.FilePath) : TM Unit := do
   let path := dir / SignerStore.fileName
   IO.FS.writeBinFile path (SealedStoreFile.sealed (SignerStore.encode #[]) SignerStore.storeName net key)
   let (opened, _) ← SignerStore.configure vault (some path) net
-  check "an earlier build's key: the store reads as damaged with nobody there" opened.isDamaged
+  check "an earlier build's key: the store reads as unavailable (not damaged) with nobody there"
+    (opened.unavailable && !opened.isDamaged)
   check "…and the key is noted as refused, not lost" ((← refusedStoreKeys.get) == #[account])
   check "…and the file is untouched" ((← IO.FS.readBinFile path).size > 0)
   -- the wallet's secret and a new store's key, as this build adds them
@@ -987,7 +988,7 @@ def storeKeysOutOfPresence (root : System.FilePath) : TM Unit := do
     (((← items.get)[main]?) == some (text, false) && !(← items.get).contains (main ++ movingSuffix))
   check "…and none is still refused" ((← refusedStoreKeys.get).isEmpty)
   let (again, _) ← SignerStore.configure vault (some path) net
-  check "the store it sealed reads again, with nobody there" (!again.isDamaged)
+  check "the store it sealed reads again, with nobody there" (!again.isDamaged && !again.unavailable)
   -- a move cut short after the item went and before it came back: the key waits under its copy
   items.modify fun m => (m.erase main).insert (main ++ movingSuffix) (text, false)
   check "a move cut short: the key is taken from where it waited" (((← (vault.key account).run).toOption.join) == some key)

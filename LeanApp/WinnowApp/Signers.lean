@@ -26,12 +26,19 @@ def keyFingerprint (key : String) (network : Network) : String :=
   | .error _ => "?"
 
 /-- SignerKeysAddView's `parseError`: why the pasted text is not a signer, if it is not. -/
-def signerKeysError (text : String) (network : Network) : Option String :=
-  (signerKeysOf text).findSome? fun key =>
+def signerKeysError (text : String) (network : Network) : Option String := Id.run do
+  let mut seen : List ByteArray := []
+  for key in signerKeysOf text do
     match Winnow.MultisigAccount.signerKey key network.bitcoin with
-    | .ok _ => none
-    | .error (.account e) => some e.description
-    | .error (.named n) => some n
+    | .ok single =>
+      match single.base with
+      | .extended xpub _ =>
+        if seen.contains xpub.publicKey then return some "That text repeats the same key."
+        seen := xpub.publicKey :: seen
+      | _ => return some "a signer key is not an extended key"
+    | .error (.account e) => return some e.description
+    | .error (.named n) => return some n
+  return none
 
 def SignerKeysForm.canSave (f : SignerKeysForm) (network : Network) : Bool :=
   !f.saving && (Winnow.DisplayName.normalized f.name).isSome && !(signerKeysOf f.text).isEmpty &&
@@ -81,6 +88,11 @@ def stepSigner (msg : SignerMsg) (m : Model) : Model × List Cmd :=
     match m.routes.getLast? with
     | some (.signer id) => ({ m with signerDetail := { m.signerDetail with error := none } }, [.removeSigner g id])
     | _ => (m, [])
+  | .askSetAside => if m.multisig.signerNotice.isSome then ({ m with confirm := some .setAsideSigners }, []) else (m, [])
+  | .setAside =>
+    match m.confirm with
+    | some .setAsideSigners => ({ m with confirm := none }, [.setAsideSigners g])
+    | _ => (m, [])
   | .pop => m.popSigner
 
 /-- The backend's signer answers (`onHost` hands them here). -/
@@ -121,7 +133,8 @@ def signerRow (s : SignerInfo) (action : Option Msg) (id : String := (Ids.signer
 def signersSections (m : Model) : List H :=
   let o := m.multisig
   (match o.signerNotice with
-   | some n => [.section "" "" [.identified Ids.signerStorageNotice (body n)]]
+   | some n => [.section "" "" [ .identified Ids.signerStorageNotice (body n)
+                               , .identified Ids.signerSetAsideButton (.button "Set the damaged file aside" .plain (some (.signer .askSetAside))) ]]
    | none => []) ++
   [ .section "This phone" "Send this key to whoever builds an account you join. To count this phone and its Ledger as one signer of their account, send both keys together from Settings → Security → Multisig accounts → Join an account."
       (match o.keyExpression with
@@ -150,7 +163,7 @@ def signerDetailSections (m : Model) (id : String) : List H :=
     , .section "Keys" "" (s.keys.map fun k => literalRow m s!"signer.key.{k}" k s!"signerKeyCopy-{String.ofList (k.toList.drop (k.length - 8))}")
     ] ++
     (if s.isLedger then
-      [.section "Firmware" "Winnow reads the OS version from the Ledger's home screen when it pairs, checks that the Bitcoin app is 2.6.0 or later when pairing, registering and signing, and cannot know what the Ledger ran before."
+      [.section "Firmware" "Winnow reads the OS version from the Ledger's home screen when it pairs, checks that the Bitcoin app is 2.6.0 or later when pairing, registering, verifying an address and signing, and cannot know what the Ledger ran before."
         ([.identified (Ids.signerFirmware s.id)
             (if s.standing.needsAttention then warningRow (s.standing.caption s.firmware) else caption (s.standing.caption s.firmware))] ++
          (if s.standing.isTampered then
@@ -195,11 +208,11 @@ def ledgerTamperedSteps : List String :=
   , "3. In accounts where every spend and recovery path requires 2 or more keys (such as 2-of-2 or 2-of-3 without a single-key recovery leaf), a compromised Ledger cannot move coins without this phone or your other co-signers."
   , "4. If an account has enough other co-signers (for example 2-of-3, or a separate recovery key after its delay), move its funds to a fresh account without connecting the suspect Ledger."
   , "5. If a 2-of-2 account has no other recovery key, prepare a fresh destination wallet first, obtain a brand-new hardware wallet from the manufacturer, restore the 24 recovery words onto that new device, remove the blocked signer entry on this phone, pair the new device, sweep all funds to the fresh wallet, and retire the old recovery phrase."
-  , "6. If this block was caused by a false positive or after replacing the device, open Settings → Security → Hardware wallets and keys, tap the Ledger, tap Remove signer, and pair again to lift the block." ]
+  , "6. If this block was caused by a false positive or after replacing the device, open Settings → Security → Hardware wallets and keys, tap the Ledger, and tap Remove signer: that lifts the block. Pair it again so that Winnow can check its firmware and block it again if needed." ]
 
 def ledgerTamperedSections : List H :=
-  [ .section "What Winnow caught" "Winnow blocked this Ledger from signing on this phone so you cannot approve a tampered transaction by accident."
-      [ body "During pairing, registration, address verification, or signing, this Ledger broke the protocol or returned a policy, address, or signature that disagreed with this phone's own cryptographic check." ]
+  [ .section "What Winnow caught" "Winnow blocked this Ledger from signing in this profile so you cannot approve a tampered transaction by accident."
+      [ body "During registration, address verification, or signing, a device answering as this Ledger broke the protocol or returned a policy, address, or signature that disagreed with this phone's own cryptographic check." ]
   , .section "What to do next" "Do not connect or trust this Ledger again unless you have verified the cause and removed the signer to lift the block."
       [.identified Ids.ledgerTamperedSteps (.col (ledgerTamperedSteps.map body))] ]
 

@@ -114,6 +114,8 @@ inductive Confirm where
   | removeMultisig (id : String)
   /-- The damaged account file's "Set the damaged file aside?". -/
   | setAsideMultisig
+  /-- The damaged signer list's "Set the damaged signer list aside?". -/
+  | setAsideSigners
   /-- The collection step's "Discard this payment?". -/
   | discardDraft (id : String)
   /-- The payment screen's "Give up on this payment?". -/
@@ -927,6 +929,8 @@ inductive SignerMsg where
   | setSignerName (s : String)
   | renameSigner
   | removeSigner
+  | askSetAside
+  | setAside
   | pop
   deriving Inhabited
 
@@ -1125,6 +1129,7 @@ inductive Cmd where
   | addMultisigAccount (gen : Nat) (name descriptor : String)
   | removeMultisigAccount (gen : Nat) (id : String)
   | setAsideMultisig (gen : Nat)
+  | setAsideSigners (gen : Nat)
   | newMultisigAddress (gen : Nat) (id : String)
   | createMultisigAccount (gen : Nat) (name : String) (threshold : Nat)
       (members : List (List String × Option Nat)) (recovery : Option MultisigRecovery)

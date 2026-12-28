@@ -1129,12 +1129,12 @@ def testEveryBackupCarriesTheListAndAnImportMergesIt : IO Unit := do
   check "merged: the phone's own first, the bundle's added" (signers.map (·.id) == [ledgerID, carolID, bobID])
     s!"{signers.map (·.name)}"
   check "merged names" (signers.map (·.name) == ["Nano X", "Carol", "Bob"])
-  -- A list the store refuses (a Ledger record without its own key) stops the import before anything.
+  -- An invalid record in a backup (e.g. a Ledger without its own key, or a repeated-key record from an
+  -- earlier build) is skipped on import while valid signers and the wallet itself still restore.
   let fake : SignerRecord := { id := "fake", kind := .ledger, name := "Not a Ledger", keys := #[← keyExpression ms[2]!],
                                masterFingerprint := some ms[1]!.fingerprint, addedAt := 0 }
-  failsWith "a refused list stops the import" (phone.importOffline ({ bundle with signers := some #[fake] }).serialized)
-    "Invalid signer storage: a Ledger's record does not carry its own key"
-  check "the list unchanged" ((← phone.signers).length == 3)
+  discard <| phone.importOffline ({ bundle with signers := some #[fake] }).serialized
+  check "invalid signer record skipped and existing list unchanged" ((← phone.signers).length == 3)
 
 def testARestoredListJoinsThePhonesOwn : IO Unit := do
   let ms ← masters
@@ -1473,8 +1473,23 @@ def testTheSignerListSurvivesDeletingTheWallet : IO Unit := do
   let o ← phone.backend.multisigOverview
   check "the list reads back after the deletion" (o.signers.map (·.name) == ["Bob"] && o.signerNotice.isNone)
 
+/-- Repeating the same key in one "Save keys someone sent" paste must be refused before writing so
+`signers.json` and subsequent backups remain readable. -/
+def testASignersOwnKeysMayNotRepeat : IO Unit := do
+  let phone ← phoneWith 0xA1
+  let twice ← keyExpression (← master 0xE6)
+  failsStarting "one signer's keys may not repeat" (phone.backend.addSignerKeys "Twice" s!"{twice} {twice}")
+    "Invalid signer storage:"
+  check "…and nothing is filed" (← phone.signers).isEmpty
+  check "…and the UI validator rejects the repeated paste"
+    ((signerKeysError s!"{twice} {twice}" .signet).isSome)
+  let reloaded ← RecordsReal.SignerHost.new phone.multisig.signers.keys
+  reloaded.configure signet ((← phone.multisig.signers.read).path.bind (·.parent))
+  check "…and the list still reads" ((← reloaded.notice.get).isNone)
+
 def signerTests : List (String × IO Unit) :=
   [ ("testPairedLedgerAndSavedKeysPersistAndRefuseDuplicates", testPairedLedgerAndSavedKeysPersistAndRefuseDuplicates)
+  , ("testASignersOwnKeysMayNotRepeat", testASignersOwnKeysMayNotRepeat)
   , ("testEveryBackupCarriesTheListAndAnImportMergesIt", testEveryBackupCarriesTheListAndAnImportMergesIt)
   , ("testARestoredListJoinsThePhonesOwn", testARestoredListJoinsThePhonesOwn)
   , ("testBuilderTakesMembersFromTheListAndAWholeAccountAsOne", testBuilderTakesMembersFromTheListAndAWholeAccountAsOne)
@@ -3534,7 +3549,8 @@ def testLedgerIntegrityAndTamperQuarantine : IO Unit := do
     close := pure ()
   })
   let badFpSign ← message (do discard <| Real.signMultisigSpendWithLedger phone.env phone.multisig acctID created.psbt; pure "")
-  check "malformed masterFingerprint after valid readBitcoinApp fails closed" (!badFpSign.isEmpty) badFpSign
+  check "malformed masterFingerprint after valid readBitcoinApp fails closed"
+    (hasText badFpSign "a fingerprint that is not four bytes") badFpSign
   let some stillCleanAfterBadFp := (← phone.signers).find? (·.isLedger) | throw (IO.userError "no Ledger")
   check "malformed masterFingerprint before identity check does not quarantine paired Ledger"
     (stillCleanAfterBadFp.standing == .checked && !stillCleanAfterBadFp.standing.isTampered)
@@ -3551,9 +3567,17 @@ def testLedgerIntegrityAndTamperQuarantine : IO Unit := do
   let maxPayload := RecordsReal.SignerStore.maximumFileBytes - (RecordsReal.SealedStoreFile.«prefix».size + 65)
   let exactPad := maxPayload - baseEncodedSize
   let keysMem ← memoryKeys
-  let exactRes ← (exactStore.mutate keysMem (fun _ _ => pure ()) #[sampleRec exactPad]).run
+  let exactDir ← IO.FS.createTempDir
+  let exactPath := exactDir / RecordsReal.SignerStore.fileName
+  let exactStoreFile : RecordsReal.SignerStore := { records := #[], path := some exactPath, network := signet }
+  let exactRes ← (exactStoreFile.mutate keysMem RecordsReal.writeAtomically #[sampleRec exactPad]).run
   check "SignerStore.mutate accepts payload at exact sealed maximumFileBytes boundary"
     (match exactRes with | .ok _ => true | .error _ => false)
+  let diskExactBytes ← IO.FS.readBinFile exactPath
+  check "sealed file on disk is exact maximumFileBytes" (diskExactBytes.size == RecordsReal.SignerStore.maximumFileBytes)
+  let (reloadedExact, _) ← RecordsReal.SignerStore.configure keysMem (some exactPath) signet
+  check "exact-limit sealed file reloads cleanly via SignerStore.configure"
+    (!reloadedExact.isDamaged && reloadedExact.records.size == 1)
   let overRes ← (exactStore.mutate keysMem (fun _ _ => pure ()) #[sampleRec (exactPad + 1)]).run
   check "SignerStore.mutate refuses payload 1 byte past sealed maximumFileBytes"
     (match overRes with | .error (.signers (.invalidState r)) => hasText r "signer file too large" | _ => false)
@@ -3563,14 +3587,17 @@ def testLedgerIntegrityAndTamperQuarantine : IO Unit := do
   let overBackupRes ← (RecordsReal.SignerStore.validateBackup #[sampleRec (exactPad + 1)] signet).run
   check "SignerStore.validateBackup refuses backup 1 byte past sealed maximumFileBytes"
     (match overBackupRes with | .error (.signers (.invalidState r)) => hasText r "invalid cloud signer list" | _ => false)
-  -- 2c2. End-to-end pair -> sealed signers.json -> SignerStore.configure reload preserves firmware record
+  -- 2c2. End-to-end pair -> sealed signers.json -> SignerStore.configure reload preserves full firmware record
+  --      (including wall-clock checkedAt Float round-trip)
+  let some memRec := (← phone.multisig.signers.all).find? (·.isLedger) | throw (IO.userError "no paired Ledger in memory")
   let reloadedPair ← RecordsReal.SignerHost.new phone.multisig.signers.keys
   reloadedPair.configure signet ((← phone.multisig.signers.read).path.bind (·.parent))
   let some pairedOnDisk := (← reloadedPair.all).find? (·.isLedger) | throw (IO.userError "no paired Ledger on disk")
-  check "paired Ledger firmware survives sealed signers.json write and SignerStore.configure reload"
-    (pairedOnDisk.firmware.any fun f => f.os == "2.8.2" && f.bitcoinApp == some "2.6.0")
-  -- 2c3. requireUntamperedLedger fails closed on a damaged signer store, and stopOnIntegrityFault
-  --      surfaces an explicit persistence-failure warning if quarantine cannot be saved
+  check "paired Ledger firmware survives sealed signers.json write and SignerStore.configure reload verbatim"
+    (pairedOnDisk.firmware == memRec.firmware &&
+      pairedOnDisk.firmware.any fun f => f.os == "2.8.2" && f.bitcoinApp == some "2.6.0")
+  -- 2c3. requireUntamperedLedger fails closed on a damaged signer store, setAsideDamagedSigners recovers it,
+  --      and stopOnIntegrityFault surfaces an explicit persistence-failure warning if quarantine cannot be saved
   let damagedPhone ← phoneWith 0xD3
   let damagedDir ← IO.FS.createTempDir
   IO.FS.writeFile (damagedDir / RecordsReal.SignerStore.fileName) "not-a-valid-sealed-file"
@@ -3584,6 +3611,24 @@ def testLedgerIntegrityAndTamperQuarantine : IO Unit := do
     pure "")
   check "stopOnIntegrityFault explicitly warns when quarantine persistence fails"
     (hasText persistFailMsg "could not save the block") persistFailMsg
+  damagedPhone.backend.setAsideDamagedSigners
+  let postSetAsideStore ← damagedPhone.multisig.signers.read
+  check "setAsideDamagedSigners clears damaged state and restores readability"
+    (!postSetAsideStore.isDamaged && (← damagedPhone.multisig.signers.notice.get).isNone)
+  -- Locked-Keychain (unavailable) state is distinct from damage and asks to unlock Winnow
+  let lockedKeys : RecordsReal.StoreKeyVault := {
+    key := fun _ => throw (.keyVault (.keychain (-25308))),
+    establishKey := fun _ => throw (.keyVault (.keychain (-25308))),
+    discardKey := fun _ => pure ()
+  }
+  let unavailApp ← Real.MultisigApp.new lockedKeys
+  unavailApp.signers.configure signet (some exactDir)
+  let unavailStore ← unavailApp.signers.read
+  check "locked Keychain marks signer store unavailable rather than damaged"
+    (unavailStore.unavailable && !unavailStore.isDamaged && (← unavailApp.signers.notice.get).isNone)
+  let unavailCheck ← message (do Real.requireUntamperedLedger unavailApp 0xAABBCCDD; pure "")
+  check "requireUntamperedLedger treats unavailable (locked Keychain) distinctly from damage"
+    (hasText unavailCheck "Unlock Winnow first") unavailCheck
   -- 2c4. Multiple Ledger records sharing masterFingerprint: second quarantined record still blocks
   let dupApp ← Real.MultisigApp.new keysMem
   let dupKey := (← keyExpression realMaster)
@@ -3653,10 +3698,13 @@ def testLedgerIntegrityAndTamperQuarantine : IO Unit := do
   check "quarantined Ledger is blocked from verify, sign, re-pairing, and creating new accounts"
     (hasText blkVerify "stopped using" && hasText blkSign "stopped using" &&
       hasText blkPair "stopped using" && hasText blkCreate "stopped using")
+  let carol ← phone.backend.addSignerKeys "Carol" fourthKey
   let ov ← phone.backend.multisigOverview
   let pickerHtml := (LeanNative.Html.toWire (signerPickerSheet { (default : Model) with multisig := ov } [])).toJson.compress
   check "quarantined Ledger row is disabled in signerPickerSheet"
-    (!hasText pickerHtml s!"\"pickSigner\",\"{quarantined.id}\"")
+    (hasText pickerHtml s!"\"enabled\":false,\"id\":\"signerPick-{quarantined.id}\"") pickerHtml
+  check "ordinary signer row stays enabled in signerPickerSheet (positive control)"
+    (hasText pickerHtml s!"\"enabled\":true,\"id\":\"signerPick-{carol}\"") pickerHtml
   -- UI renders Stop using this Ledger button and dedicated tamper screen
   let acctHtml := (LeanNative.Html.toWire (.col (multisigAccountSections { (default : Model) with multisig := ov } acctID))).toJson.compress
   let detailHtml := (LeanNative.Html.toWire (.col (signerDetailSections { (default : Model) with multisig := ov } quarantined.id))).toJson.compress

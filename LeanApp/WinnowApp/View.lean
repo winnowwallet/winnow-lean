@@ -92,6 +92,10 @@ def confirms (m : Model) : List H :=
     [.alert "Set the damaged file aside?"
        "The file is kept on this phone under another name and Winnow starts again with no multisig accounts, so the wallet can sync. Join each account again from its descriptor: Winnow finds its coins from then on, not ones it already held. The other signers keep theirs."
        [.identified Ids.multisigSetAsideConfirmButton (.button "Set aside" .destructive (some (.multisig .setAside))), cancel] .actionSheet]
+  | some .setAsideSigners =>
+    [.alert "Set the damaged signer list aside?"
+       "The file is kept under another name and Winnow starts again with no saved signers. Pair your Ledger and save other people's keys again. A Ledger that Winnow had blocked is no longer blocked once the list is set aside."
+       [.identified Ids.signerSetAsideConfirmButton (.button "Set aside" .destructive (some (.signer .setAside))), cancel] .actionSheet]
   | some (.removeMultisig _) =>
     [.alert "Remove this account from this phone?" "Only an empty account can be removed. The other signers keep theirs."
        [.button "Remove" .destructive (some (.multisig .remove)), cancel] .actionSheet]

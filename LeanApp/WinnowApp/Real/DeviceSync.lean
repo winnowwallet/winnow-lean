@@ -275,7 +275,8 @@ def withView {α} (a : SyncApp) (none' : α)
 whatever the person did since. None without an open wallet, or while the stores cannot be read. -/
 def publish (a : SyncApp) : IO (Option SyncMeta) := do
   let store ← a.multisig.host.read
-  if store.isDamaged || store.unavailable || (← a.multisig.signers.read).isDamaged then return none
+  let signers ← a.multisig.signers.read
+  if store.isDamaged || store.unavailable || signers.isDamaged || signers.unavailable then return none
   a.withView none fun view initial fresh => do
     let (view, _, _) ← a.stamped view initial fresh
     return (view, some view.published)
@@ -708,7 +709,8 @@ def round (a : SyncApp) : CloudM Unit := do
   unless (← a.controller.get).configuredWalletID == some wallet do return
   unless (← a.controller.get).automaticEnabled do return
   let store ← a.multisig.host.read
-  if store.isDamaged || store.unavailable || (← a.multisig.signers.read).isDamaged then return
+  let signers ← a.multisig.signers.read
+  if store.isDamaged || store.unavailable || signers.isDamaged || signers.unavailable then return
   let seen := (← loadView dir wallet).1
   -- something this device took is no longer here (a file set aside, an arrival that failed): the backups
   -- there was nothing more to take from are read again

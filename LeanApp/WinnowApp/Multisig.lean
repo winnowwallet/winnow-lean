@@ -275,7 +275,7 @@ def stepMultisigBuild (msg : MultisigMsg) (m : Model) : Model × List Cmd :=
   | .pickSigner id =>
     match m.signer? id with
     | some s =>
-      if s.keys.any build.usedKeys.contains then (m, []) else
+      if s.standing.isTampered || s.keys.any build.usedKeys.contains then (m, []) else
       let f := build.addPick (s.keys.map fun k => { key := k, label := s.name }) none none build.pickInto
       { m with multisigBuild := f.clamp m.settings.network }.closeSheet .signerPicker
     | none => (m, [])
