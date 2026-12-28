@@ -3,6 +3,8 @@ import Winnow.Wallet.MultisigAccount
 import Secp.Der
 import SecpCt.Ecdsa
 
+set_option compiler.ownership.check true
+
 /-! # SegWit v0 multisig accounts: signing, counting signatures, finalizing
 
 What a member of a `wsh(sortedmulti(k, KEY, …))` account does with a PSBT someone else made, beside the
@@ -16,8 +18,9 @@ account itself and its review (`Wallet/SegwitSpendReview.lean`, in the core libr
     assembles the witness (`OP_0`'s empty item, the signatures in the script's key order, the script) and
     extracts the transaction.
 
-Signatures are made by `SecpCt.Ecdsa.sign`, which does the same work whatever the key is and is proved to
-return what the reference returns (`SecpCt.Ecdsa.sign_eq`), and every one is put to `SecpCt.Ecdsa.verify`
+Signatures are made by `Keys.ecdsaSign`, which does the same work whatever the key is and is proved to
+return what the reference returns (`SecpCt.Ecdsa.signVerifiedSecret_eq`, `signVerified_eq_sign`, `sign_eq`),
+and every one is put to `SecpCt.Ecdsa.verify`
 before it is written into the PSBT: a signature that leaves here satisfies ECDSA's equation for the key it
 is filed under (`SecpCt.Ecdsa.verify_sound`). Signatures commit to every input and output (SIGHASH_ALL); no
 other kind is made or counted. A signature by someone else is counted only if it is strict DER (BIP66) with
@@ -44,7 +47,8 @@ def signingContext (a : SegwitMultisigAccount) (tx : Transaction) (k : Nat) (coi
 /-- An ECDSA signature by `secret` over `digest`, as a PSBT carries it: DER, then the SIGHASH_ALL byte.
 Checked under the public key it will be filed under before it is returned. -/
 def partialSignature (secret publicKey digest auxiliaryRand : ByteArray) : MAM ByteArray := do
-  let some signature := SecpCt.Ecdsa.sign secret digest auxiliaryRand | throw (.named "signingFailed")
+  let signature ← (do Keys.ecdsaSign (← Keys.secretOf secret) digest auxiliaryRand : Keys.PK ByteArray).mapError
+    fun _ => .named "signingFailed"
   unless SecpCt.Ecdsa.verify signature digest publicKey do throw (.named "signingFailed")
   return (Secp.Ecdsa.der signature).push SighashBIP143.hashTypeAll
 
