@@ -369,6 +369,7 @@ theorem parseCompressed_compressed {p : Affine} (hp : p.Good) :
   have hsz := Affine.compressed_size p
   unfold parseCompressed
   simp only [hsz, ↓reduceDIte]
+  rw [parseXOnlySpan_ofOffLen32 (off := 1) (usize_lit_toNat_small 1 (by decide)) (by omega) (by omega)]
   have htag : p.compressed[0]'(by omega) = (2 ||| p.y.isOdd).toUInt8 := by
     simp [Affine.compressed, ByteArray.getElem_eq_getElem_data]
   have hex : p.compressed.extract 1 33 = p.xBytes := by
@@ -603,6 +604,9 @@ private theorem verify_eq_of_parts {sig msg key : ByteArray} {p : Affine} {r : F
         (Point.mulPublic (Sc.ofBytes (Sha256.tagged "BIP0340/challenge" (r.bytes ++ p.x.bytes ++ msg))) p.point).neg
         ).toAffine?.filter fun sum => !sum.isOdd && Fe.sameVar sum.x r).isSome := by
   unfold verify
+  rw [Fe.ofSpan?_ofOffLen32 (off := 0) (usize_lit_toNat_small 0 (by decide)) (by omega) (by omega),
+      scalarSpan?_ofOffLen32 (off := 32) (usize_lit_toNat_small 32 (by decide)) (by omega) (by omega)]
+  simp only [Nat.zero_add]
   rw [hsz, beq_self_eq_true, Bool.true_and, hp, bind_some_eq, hr, bind_some_eq, hs, bind_some_eq]
 
 /-- **BIP 340 signing completeness:** every signature `sign` returns verifies under the signer's own public key. -/
@@ -768,6 +772,11 @@ private theorem ecdsa_verify_eq_of_parts {sig digest key : ByteArray} {q : Affin
           Sc.sameVar (Sc.reduceOnce sum.x.a0 sum.x.a1 sum.x.a2 sum.x.a3 0) r).isSome := by
   unfold Ecdsa.verify
   dsimp only
+  rw [Sc.ofSpan_ofOffLen32 (off := 0) (usize_lit_toNat_small 0 (by decide)) (by omega) (by omega),
+      Sc.ofSpan_ofOffLen32 (off := 32) (usize_lit_toNat_small 32 (by decide)) (by omega) (by omega),
+      Sc.isKeySpan_ofOffLen32 (off := 0) (usize_lit_toNat_small 0 (by decide)) (by omega) (by omega),
+      Sc.isKeySpan_ofOffLen32 (off := 32) (usize_lit_toNat_small 32 (by decide)) (by omega) (by omega)]
+  simp only [Nat.zero_add]
   rw [hr_eq, hs_eq]
   generalize Sc.inv s = w at hsw ⊢
   simp +zetaHave only [hsz, hdig, hr_key, hs_key, hs_low, hsw, Sc.sameVar_refl, beq_self_eq_true, Bool.true_and]

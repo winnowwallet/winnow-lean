@@ -201,7 +201,7 @@ def expectedBits (height : UInt32) (previous : BlockHeader) (periodFirst : Optio
   let timespan : Int := p.powTargetTimespan.toNat
   let raw : Int := (previous.time.toNat : Int) - (first.time.toNat : Int)
   let elapsed := Min.min (Max.max raw (timespan / 4)) (timespan * 4)
-  let adjusted := (target.multiplied elapsed.toNat.toUInt32).quotientAndRemainder ⟨timespan.toNat⟩ |>.1
+  let adjusted := (target.multiplied elapsed.toNat.toUInt32).quotientAndRemainder (UInt256.ofUInt64 timespan.toNat.toUInt64) |>.1
   return some (min adjusted (UInt256.ofLittleEndian p.powLimit)).compact
 
 /-- The one adjustment a mid-period checkpoint cannot verify exactly: at most 4× easier, never past powLimit
@@ -276,14 +276,15 @@ def persistAppended (c : HeaderChain) (oldCount : Nat) : HeaderChain × Array St
         (u32LE c.headers.size.toUInt32)])
 
 /-- The file's prefix: (baseHeight, baseWork, count, prefix size). -/
-def parsePrefix (data : ByteArray) : Except HeaderChainError (UInt32 × UInt256 × UInt32 × Nat) := do
+def parsePrefix (data : @& ByteArray) : Except HeaderChainError (UInt32 × UInt256 × UInt32 × Nat) := do
   if data.size < 4 then throw (.storageCorrupt "bad length")
-  let first := (readLE data 0 4).toUInt32
+  let s := ByteSpan.whole data
+  let first := s.getU32LE data 0
   if first != formatMarker then return (0, UInt256.zero, first, 4)
-  if data.size < 8 || (readLE data 4 4).toUInt32 != formatVersion then
+  if data.size < 8 || s.getU32LE data 4 != formatVersion then
     throw (.storageCorrupt "unsupported header-file version")
   if data.size < 48 then throw (.storageCorrupt "truncated header-file prefix")
-  return ((readLE data 8 4).toUInt32, UInt256.ofBigEndian (data.extract 12 44), (readLE data 44 4).toUInt32, 48)
+  return (s.getU32LE data 8, UInt256.ofBigEndianSpan data (s.slice 12 32), s.getU32LE data 44, 48)
 
 /-- Reads a header file: every header is proof-of-work, lineage and difficulty checked; a file longer
 than its count (an interrupted append) is read up to the count. -/
@@ -293,27 +294,46 @@ def load (data : ByteArray) (p : NetworkParams) : Except HeaderChainError (Array
   let (baseHeight, baseWork, count, pre) ← parsePrefix data
   if data.size < pre + count.toNat * 80 then throw (.storageCorrupt "bad length")
   let genesis := genesisHeader p
+  let whole := ByteSpan.whole data
   let mut loaded : Array BlockHeader := Array.mkEmpty count.toNat
   let mut works : Array UInt256 := Array.mkEmpty count.toNat
   let mut work := UInt256.zero
+  let mut prevHash : ByteArray := .empty
   let mut cache : Std.HashMap UInt32 (UInt256 × UInt256) := {}
   for index in [0:count.toNat] do
-    let off := pre + index * 80
-    let h := BlockHeader.mk' (readLE data off 4).toUInt32.toInt32 (data.extract (off + 4) (off + 36))
-      (data.extract (off + 36) (off + 68)) (readLE data (off + 68) 4).toUInt32 (readLE data (off + 72) 4).toUInt32
-      (readLE data (off + 76) 4).toUInt32
+    let off : USize := (pre + index * 80).toUSize
+    let hdrSpan := whole.slice off 80
     let height := baseHeight + index.toUInt32
-    let (target, blockWork) ← match cache[h.bits]? with
+    let bits := hdrSpan.getU32LE data 72
+    let (target, blockWork) ← match cache[bits]? with
       | some tw => pure tw
-      | none => targetAndWork h.bits p height
-    cache := cache.insert h.bits (target, blockWork)
-    if !(UInt256.ofLittleEndian h.hash ≤ target) then throw (.insufficientProofOfWork height)
+      | none => targetAndWork bits p height
+    cache := cache.insert bits (target, blockWork)
+    let hdrHash := sha256dSpan data hdrSpan
+    if !(UInt256.ofLittleEndian hdrHash ≤ target) then throw (.insufficientProofOfWork height)
+    let prevSpan := hdrSpan.slice 4 32
+    let previousHash ←
+      if index > 0 then
+        if !ByteSpan.eqBytes data prevSpan prevHash (ByteSpan.whole prevHash) then
+          throw (.storageCorrupt s!"broken linkage at {height}")
+        else
+          pure prevHash
+      else
+        pure (prevSpan.toByteArray data)
+    let h : BlockHeader := {
+      version := (hdrSpan.getU32LE data 0).toInt32
+      previousHash
+      merkleRoot := (hdrSpan.slice 36 32).toByteArray data
+      time := hdrSpan.getU32LE data 68
+      bits
+      nonce := hdrSpan.getU32LE data 76
+      hash := hdrHash
+    }
     work := if index == 0 && baseHeight > 0 then baseWork else work + blockWork
     if baseHeight == 0 && index == 0 && !(h == genesis) then throw (.storageCorrupt "genesis mismatch")
-    if index > 0 && !(h.previousHash == loaded.back!.hash) then
-      throw (.storageCorrupt s!"broken linkage at {height}")
     let soFar := loaded
     requireDifficulty h height baseHeight p fun i => soFar[i]!
+    prevHash := hdrHash
     loaded := loaded.push h
     works := works.push work
   return (loaded, works, baseHeight)

@@ -266,15 +266,15 @@ def retargetRules : IO Unit := do
     let r := HeaderChain.expectedBits height (timedHeader lastTime lastBits) (some (timedHeader firstTime 0)) mainnet
     check s!"retarget: {name}" (expectedIs r want) (showExpected r)
   for (bits, value, canonical) in coreCompact do
-    check s!"compact: {bits.toNat} reads as {value}" (UInt256.target bits == some ⟨value⟩)
-    check s!"compact: {value} writes as {canonical.toNat}" ((UInt256.mk value).compact == canonical)
+    check s!"compact: {bits.toNat} reads as {value}" (UInt256.target bits == some (UInt256.ofNat value))
+    check s!"compact: {value} writes as {canonical.toNat}" ((UInt256.ofNat value).compact == canonical)
   -- the mantissa's top bit means negative, so a target whose top byte has it takes one more byte
-  check "compact: 0x80 takes the extra byte" ((UInt256.mk 0x80).compact == 0x02008000)
-  check "compact: 0xFFFF takes the extra byte" ((UInt256.mk 0xffff).compact == 0x0300ffff)
+  check "compact: 0x80 takes the extra byte" ((UInt256.ofNat 0x80).compact == 0x02008000)
+  check "compact: 0xFFFF takes the extra byte" ((UInt256.ofNat 0xffff).compact == 0x0300ffff)
   check "compact: the top of 256 bits takes the extra byte" (UInt256.max.compact == 0x2100ffff)
   check "compact: zero" (UInt256.zero.compact == 0)
-  check "bitWidth: at the byte edges" ([0, 1, 0xff, 0x100, 2 ^ 255].map (fun v => (UInt256.mk v).bitWidth) == [0, 1, 8, 9, 256])
-  check "multiplied wraps at 256 bits" ((UInt256.mk (2 ^ 255)).multiplied 3 == UInt256.mk (2 ^ 255))
+  check "bitWidth: at the byte edges" ([0, 1, 0xff, 0x100, 2 ^ 255].map (fun v => (UInt256.ofNat v).bitWidth) == [0, 1, 8, 9, 256])
+  check "multiplied wraps at 256 bits" ((UInt256.ofNat (2 ^ 255)).multiplied 3 == UInt256.ofNat (2 ^ 255))
   -- negative, zero and overflowing bits, which `targetAndWork` refuses as Core's CheckProofOfWork does
   for bits in [0, 0x00123456, 0x01003456, 0x02000056, 0x03000000, 0x04000000, 0x00923456, 0x01803456, 0x02800056,
                0x03800000, 0x04800000, 0x01fedcba, 0x04923456, 0xff123456] do

@@ -66,12 +66,16 @@ def liftX? (x : Fe) : Option Affine :=
 /-- A BIP 340 public key: 32 bytes, an x below P with a point above it; the one with the even y. -/
 def parseXOnly (b : ByteArray) : Option Affine := (Fe.ofBytes? b).bind liftX?
 
+/-- A BIP 340 public key read from a 32-byte `ByteSpan` without allocating a sub-`ByteArray`. -/
+@[inline] def parseXOnlySpan (b : @& ByteArray) (s : @& ByteSpan) : Option Affine :=
+  (Fe.ofSpan? b s).bind liftX?
+
 /-- A compressed public key: 02 or 03, then an x below P with a point above it. -/
 def parseCompressed (b : ByteArray) : Option Affine :=
   if h : b.size = 33 then
     let tag := b[0]'(by omega)
     if tag == 2 || tag == 3 then
-      (parseXOnly (b.extract 1 33)).map fun p => if tag == 3 then p.neg else p
+      (parseXOnlySpan b (ByteSpan.ofOffLen b 1 32)).map fun p => if tag == 3 then p.neg else p
     else none
   else none
 
@@ -81,14 +85,21 @@ def parseUncompressed (b : ByteArray) : Option Affine :=
   if h : b.size = 65 then
     let tag := b[0]'(by omega)
     if tag == 4 || tag == 6 || tag == 7 then
-      (Fe.ofBytes? (b.extract 1 33)).bind fun x => (Fe.ofBytes? (b.extract 33 65)).bind fun y =>
-        if onCurve x y && (tag == 4 || ((y.isOdd == 1) == (tag == 7))) then some ⟨x, y⟩ else none
+      (Fe.ofSpan? b (ByteSpan.ofOffLen b 1 32)).bind fun x =>
+        (Fe.ofSpan? b (ByteSpan.ofOffLen b 33 32)).bind fun y =>
+          if onCurve x y && (tag == 4 || ((y.isOdd == 1) == (tag == 7))) then some ⟨x, y⟩ else none
     else none
   else none
 
 /-- A number that is not secret, as 32 bytes below N: a tweak, or a number out of a signature. -/
 def scalar? (b : ByteArray) : Option Sc :=
   if b.size == 32 && Sc.isBelowN b == 1 then some (Sc.ofBytes b) else none
+
+/-- A number that is not secret, read from a 32-byte `ByteSpan` below N without allocating a sub-`ByteArray`. -/
+@[inline] def scalarSpan? (b : @& ByteArray) (s : @& ByteSpan) : Option Sc :=
+  if s.size == 32 && !(b.usize < s.off) && !(b.usize - s.off < 32) && Sc.isBelowNSpan b s == 1 then
+    some (Sc.ofSpan b s)
+  else none
 
 /-- `t·G`, for a `t` that is not secret; nothing for zero. -/
 def generatorMul (t : Sc) : Option Affine := (Point.mulPublic t Point.generator).toAffine?
@@ -136,11 +147,12 @@ def evenKeySecret (d : @& SecretSc) : @* SecretSc :=
 whose x is `r`. -/
 def verify (signature message key : ByteArray) : Bool :=
   signature.size == 64 &&
-  ((parseXOnly key).bind fun p => (Fe.ofBytes? (signature.extract 0 32)).bind fun r =>
-    (scalar? (signature.extract 32 64)).bind fun s =>
-      let e := Sc.ofBytes (Secp.Sha256.tagged "BIP0340/challenge" (r.bytes ++ p.x.bytes ++ message))
-      (Point.add (Point.mulPublic s Point.generator) (Point.mulPublic e p.point).neg).toAffine?.filter fun sum =>
-        !sum.isOdd && Fe.sameVar sum.x r).isSome
+  ((parseXOnly key).bind fun p =>
+    (Fe.ofSpan? signature (ByteSpan.ofOffLen signature 0 32)).bind fun r =>
+      (scalarSpan? signature (ByteSpan.ofOffLen signature 32 32)).bind fun s =>
+        let e := Sc.ofBytes (Secp.Sha256.tagged "BIP0340/challenge" (r.bytes ++ p.x.bytes ++ message))
+        (Point.add (Point.mulPublic s Point.generator) (Point.mulPublic e p.point).neg).toAffine?.filter fun sum =>
+          !sum.isOdd && Fe.sameVar sum.x r).isSome
 
 /-- The BIP 340 signature of `message` under `secret`, checked under the signer's own public key before it is
 returned. `none` if `secret` is not a key or `aux` is not 32 bytes. The key it is checked under is the one

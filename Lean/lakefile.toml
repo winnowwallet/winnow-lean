@@ -3,7 +3,7 @@ name = "winnow"
 defaultTargets = ["Secp", "SecpCt", "WinnowCore", "Winnow", "WinnowProofs", "io-test", "multisig-test", "ledger-test", "crypto-test", "census-check"]
 # Keep exported `@[secret]` symbols (including `@[inline, secret]` helpers listed in `.secret.json`)
 # alive past `-Wl,-dead_strip` / `--gc-sections` so Lake's post-link `lean-bincheck sail-audit --strict`
-# on `v4.38.0-lnpp.3` verifies every manifest entry cleanly.
+# on `v4.38.0-lnpp.4` verifies every manifest entry cleanly.
 moreLinkArgs = ["-rdynamic"]
 
 # The fork's compiler (lean4-stack-v4) has a check of its own on the code it has finished compiling: that

@@ -124,6 +124,19 @@ def isKey (b : ByteArray) : UInt64 :=
 /-- Whether 32 bytes are a number below N as they stand (1 or 0). -/
 def isBelowN (b : ByteArray) : UInt64 := (lessN (wordAt b 24) (wordAt b 16) (wordAt b 8) (wordAt b 0)).2
 
+/-- The scalar a 32-byte `ByteSpan` stands for, most significant first, reduced modulo N (`0` heap allocations). -/
+@[inline] def ofSpan (b : @& ByteArray) (s : @& ByteSpan) : Sc :=
+  reduceOnce (s.getU64BE b 24) (s.getU64BE b 16) (s.getU64BE b 8) (s.getU64BE b 0) 0
+
+/-- Whether a 32-byte `ByteSpan` is a secret key as it stands: a number from 1 to N − 1 (1 or 0). -/
+@[inline] def isKeySpan (b : @& ByteArray) (s : @& ByteSpan) : UInt64 :=
+  let (u0, u1, u2, u3) := (s.getU64BE b 24, s.getU64BE b 16, s.getU64BE b 8, s.getU64BE b 0)
+  (lessN u0 u1 u2 u3).2 &&& nonzero (u0 ||| u1 ||| u2 ||| u3)
+
+/-- Whether a 32-byte `ByteSpan` is a number below N as it stands (1 or 0). -/
+@[inline] def isBelowNSpan (b : @& ByteArray) (s : @& ByteSpan) : UInt64 :=
+  (lessN (s.getU64BE b 24) (s.getU64BE b 16) (s.getU64BE b 8) (s.getU64BE b 0)).2
+
 /-- The scalar as 32 bytes, most significant first. -/
 def bytes (a : Sc) : ByteArray :=
   pushWord (pushWord (pushWord (pushWord (ByteArray.emptyWithCapacity 32) a.a3) a.a2) a.a1) a.a0

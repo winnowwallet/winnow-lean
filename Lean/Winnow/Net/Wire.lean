@@ -21,6 +21,7 @@ def run {α} (r : Wire α) (b : ByteArray) : Except WireError (α × Nat) :=
   (fun (a, rd) => (a, rd.offset)) <$> ByteReader.M.run r (ByteReader.init b)
 
 def remaining : Wire Nat := ByteReader.remainingM
+def span (n : Nat) : Wire ByteSpan := ByteReader.readSpan n
 def bytes (n : Nat) : Wire ByteArray := ByteReader.readBytes n
 def u8 : Wire UInt8 := ByteReader.readUInt8
 def u16 : Wire UInt16 := ByteReader.readUInt16
@@ -29,6 +30,7 @@ def u64 : Wire UInt64 := ByteReader.readUInt64
 def i32 : Wire Int32 := ByteReader.readInt32
 def i64 : Wire Int64 := ByteReader.readInt64
 def varInt : Wire UInt64 := ByteReader.readVarInt
+def varSpan (maxLength : Nat := 4_000_000) : Wire ByteSpan := ByteReader.readVarSpan maxLength
 def varData (maxLength : Nat := 4_000_000) : Wire ByteArray := ByteReader.readVarData maxLength
 def varString (maxLength : Nat := 1_000) : Wire String := ByteReader.readVarString maxLength
 def requireEnd : Wire Unit := ByteReader.requireEnd

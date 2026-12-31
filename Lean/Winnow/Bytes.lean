@@ -12,10 +12,10 @@ def ofHex! (s : String) : ByteArray := (ofHex? s).getD .empty
 
 def u16LE (n : UInt16) : ByteArray := ⟨#[n.toUInt8, (n >>> 8).toUInt8]⟩
 def u32LE (n : UInt32) : ByteArray := ⟨#[n.toUInt8, (n >>> 8).toUInt8, (n >>> 16).toUInt8, (n >>> 24).toUInt8]⟩
-def u64LE (n : UInt64) : ByteArray := Id.run do
-  let mut b := ByteArray.emptyWithCapacity 8
-  for i in [0:8] do b := b.push (n >>> (8 * i).toUInt64).toUInt8
-  return b
+def u64LE (n : UInt64) : ByteArray :=
+  ByteArray.emptyWithCapacity 8
+    |>.push n.toUInt8 |>.push (n >>> 8).toUInt8 |>.push (n >>> 16).toUInt8 |>.push (n >>> 24).toUInt8
+    |>.push (n >>> 32).toUInt8 |>.push (n >>> 40).toUInt8 |>.push (n >>> 48).toUInt8 |>.push (n >>> 56).toUInt8
 def u32BE (n : UInt32) : ByteArray := ⟨#[(n >>> 24).toUInt8, (n >>> 16).toUInt8, (n >>> 8).toUInt8, n.toUInt8]⟩
 def i32LE (n : Int32) : ByteArray := u32LE n.toUInt32
 def i64LE (n : Int64) : ByteArray := u64LE n.toUInt64
@@ -30,15 +30,41 @@ def compactSize (n : UInt64) : ByteArray :=
 /-- A length-prefixed byte string. -/
 def varBytes (b : ByteArray) : ByteArray := compactSize b.size.toUInt64 ++ b
 
-def readLE (b : ByteArray) (off n : Nat) : UInt64 := Id.run do
-  let mut v : UInt64 := 0
-  for i in [0:n] do v := v ||| ((b.get! (off + i)).toUInt64 <<< (8 * i).toUInt64)
-  return v
+@[inline] def readLE (b : @& ByteArray) (off n : Nat) : UInt64 :=
+  let s := ByteSpan.whole b
+  let offU := off.toUSize
+  if n == 1 && off + 1 ≤ b.size then (s.getU8 b offU).toUInt64
+  else if n == 2 && off + 2 ≤ b.size then (s.getU16LE b offU).toUInt64
+  else if n == 4 && off + 4 ≤ b.size then (s.getU32LE b offU).toUInt64
+  else if n == 8 && off + 8 ≤ b.size then s.getU64LE b offU
+  else Id.run do
+    let nU := n.toUSize
+    let mut i : USize := 0
+    let mut v : UInt64 := 0
+    while i < nU do
+      let idx := offU + i
+      let byte : UInt8 := if idx < s.len then s.getU8 b idx else 0
+      v := v ||| (byte.toUInt64 <<< (i.toUInt64 <<< 3))
+      i := i + 1
+    return v
 
-def readBE (b : ByteArray) (off n : Nat) : UInt64 := Id.run do
-  let mut v : UInt64 := 0
-  for i in [0:n] do v := (v <<< 8) ||| (b.get! (off + i)).toUInt64
-  return v
+@[inline] def readBE (b : @& ByteArray) (off n : Nat) : UInt64 :=
+  let s := ByteSpan.whole b
+  let offU := off.toUSize
+  if n == 1 && off + 1 ≤ b.size then (s.getU8 b offU).toUInt64
+  else if n == 2 && off + 2 ≤ b.size then (s.getU16BE b offU).toUInt64
+  else if n == 4 && off + 4 ≤ b.size then (s.getU32BE b offU).toUInt64
+  else if n == 8 && off + 8 ≤ b.size then s.getU64BE b offU
+  else Id.run do
+    let nU := n.toUSize
+    let mut i : USize := 0
+    let mut v : UInt64 := 0
+    while i < nU do
+      let idx := offU + i
+      let byte : UInt8 := if idx < s.len then s.getU8 b idx else 0
+      v := (v <<< 8) ||| byte.toUInt64
+      i := i + 1
+    return v
 
 def ByteArray.reverse (b : ByteArray) : ByteArray := ⟨b.data.reverse⟩
 
@@ -49,7 +75,7 @@ def ByteArray.eq (a b : ByteArray) : Bool := a.data == b.data
 instance : BEq ByteArray := ⟨ByteArray.eq⟩
 
 /-- Bytewise lexicographic `<` (`Data.lexicographicallyPrecedes`), without heap allocation or `!`-indexing. -/
-def ByteArray.lexLt (a b : ByteArray) : Bool :=
+def ByteArray.lexLt (a b : @& ByteArray) : Bool :=
   let rec go (i : Nat) : Nat → Bool
     | 0 => a.size < b.size
     | fuel + 1 =>
@@ -79,6 +105,13 @@ def runAll {α} (r : Reader α) (b : ByteArray) (what : String := "data") : Exce
 
 def remaining : Reader Nat := do return (← read).size - (← get)
 
+def span (n : Nat) : Reader ByteSpan := do
+  let b ← read
+  let pos ← get
+  if pos + n > b.size then throw s!"unexpected end of data (need {n} bytes at {pos}, have {b.size - pos})"
+  set (pos + n)
+  return ByteSpan.ofOffLen b pos.toUSize n.toUSize
+
 def bytes (n : Nat) : Reader ByteArray := do
   let b ← read
   let pos ← get
@@ -87,12 +120,18 @@ def bytes (n : Nat) : Reader ByteArray := do
   return b.extract pos (pos + n)
 
 def u8 : Reader UInt8 := do
-  let b ← bytes 1
-  return b.get! 0
+  let b ← read
+  let pos ← get
+  if pos + 1 > b.size then throw s!"unexpected end of data (need 1 bytes at {pos}, have {b.size - pos})"
+  set (pos + 1)
+  return (ByteSpan.whole b).getU8 b pos.toUSize
 
 def le (n : Nat) : Reader UInt64 := do
-  let b ← bytes n
-  return readLE b 0 n
+  let b ← read
+  let pos ← get
+  if pos + n > b.size then throw s!"unexpected end of data (need {n} bytes at {pos}, have {b.size - pos})"
+  set (pos + n)
+  return readLE b pos n
 
 /-- CompactSize, rejecting non-canonical encodings (as Bitcoin Core does). -/
 def compact : Reader UInt64 := do
