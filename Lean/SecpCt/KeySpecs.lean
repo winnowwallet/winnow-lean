@@ -84,6 +84,202 @@ theorem Fe.ofBytes?_spec {b : ByteArray} {x : Fe} (h : Fe.ofBytes? b = some x) :
       exact words
     · cases h
 
+/-! ## Zero-copy `ByteSpan` equivalence on 32-byte coordinates and scalars -/
+
+private theorem usize_pow_gt_256 : 256 < 2 ^ System.Platform.numBits := by
+  cases System.Platform.numBits_eq <;> simp [*]
+
+private theorem usize_size_gt_256 : 256 < USize.size := by
+  rw [USize.size]
+  exact usize_pow_gt_256
+
+private theorem usize_ofNat_toNat_small (k : Nat) (hk : k < 256) :
+    (USize.ofNat k).toNat = k := by
+  have hpow : 256 < 2 ^ System.Platform.numBits := usize_pow_gt_256
+  rw [USize.toNat_ofNat']
+  exact Nat.mod_eq_of_lt (by omega)
+
+private theorem ba_usize_toNat_small (b : ByteArray) (hb : b.size < 256) :
+    b.usize.toNat = b.size := by
+  simp only [ByteArray.usize, Nat.toUSize_eq]
+  exact usize_ofNat_toNat_small b.size hb
+
+private theorem usize_max_toNat : (((0 : USize) - 1)).toNat = USize.size - 1 := by
+  have hus : 256 < USize.size := usize_size_gt_256
+  have h0 : (0 : USize).toNat = 0 := rfl
+  have h1 : (1 : USize).toNat = 1 := usize_ofNat_toNat_small 1 (by decide)
+  rw [USize.toNat_sub, h0, h1]
+  have hsub : USize.size - 1 < USize.size := by omega
+  simp [Nat.mod_eq_of_lt hsub]
+
+private theorem extract_size_local (b : ByteArray) (from' to : Nat) (h : to ≤ b.size) :
+    (b.extract from' to).size = to - from' := by
+  rw [ByteArray.size_extract]; omega
+
+theorem ofOffLen32_eq {b : ByteArray} {off : USize} {offN : Nat}
+    (hoffEq : off.toNat = offN) (hoff : offN + 32 ≤ b.size) (hb : b.size < 256) :
+    ByteSpan.ofOffLen b off 32 = { off := off, len := 32 } := by
+  have hus : 256 < USize.size := usize_size_gt_256
+  have hbsz : b.usize.toNat = b.size := ba_usize_toNat_small b hb
+  have h32_nat : (32 : USize).toNat = 32 := usize_ofNat_toNat_small 32 (by decide)
+  unfold ByteSpan.ofOffLen ByteSpan.slice ByteSpan.whole
+  dsimp only
+  have hlt1 : off < b.usize := by
+    rw [USize.lt_iff_toNat_lt, hoffEq, hbsz]; omega
+  rw [ite_eq_left_iff.mpr (fun h => absurd hlt1 h), USize.zero_add]
+  have hlt2 : ¬ (off < (0 : USize)) := by
+    rw [USize.lt_iff_toNat_lt]
+    have h0 : (0 : USize).toNat = 0 := rfl
+    omega
+  rw [ite_eq_right_iff.mpr (fun h => absurd h hlt2)]
+  have havail_nat : (b.usize - off).toNat = b.size - offN := by
+    rw [USize.toNat_sub_of_le _ _ (USize.le_of_lt hlt1), hbsz, hoffEq]
+  have hn : (if (32 : USize) < b.usize - off then (32 : USize) else b.usize - off) = 32 := by
+    split
+    · rfl
+    · rename_i hge
+      apply USize.toNat_inj.mp
+      rw [USize.lt_iff_toNat_lt, h32_nat, havail_nat] at hge
+      rw [havail_nat, h32_nat]; omega
+  rw [hn]
+  have hmax_le : off ≤ (0 : USize) - 1 := by
+    rw [USize.le_iff_toNat_le, hoffEq, usize_max_toNat]; omega
+  have hmax_sub : (((0 : USize) - 1) - off).toNat = (USize.size - 1) - offN := by
+    rw [USize.toNat_sub_of_le _ _ hmax_le, usize_max_toNat, hoffEq]
+  have hle_max : (32 : USize) ≤ ((0 : USize) - 1) - off := by
+    rw [USize.le_iff_toNat_le, h32_nat, hmax_sub]; omega
+  rw [ite_eq_left_iff.mpr (fun h => absurd hle_max h)]
+
+theorem getU64BE_ofOffLen32_eq {b : ByteArray} {off rel : USize} {offN relN : Nat}
+    (hoffEq : off.toNat = offN) (hrelEq : rel.toNat = relN)
+    (hoff : offN + 32 ≤ b.size) (hb : b.size < 256) (hrel : relN + 8 ≤ 32) :
+    (ByteSpan.ofOffLen b off 32).getU64BE b rel =
+      wordAt (b.extract offN (offN + 32)) relN := by
+  have hus : 256 < USize.size := usize_size_gt_256
+  have hbsz : b.usize.toNat = b.size := ba_usize_toNat_small b hb
+  have h32_nat : (32 : USize).toNat = 32 := usize_ofNat_toNat_small 32 (by decide)
+  have h8_nat : (8 : USize).toNat = 8 := usize_ofNat_toNat_small 8 (by decide)
+  rw [ofOffLen32_eq hoffEq hoff hb]
+  unfold ByteSpan.getU64BE wordAt
+  dsimp only
+  have h32_sub8 : ((32 : USize) - 8).toNat = 24 := by
+    have hle : (8 : USize) ≤ 32 := by rw [USize.le_iff_toNat_le, h8_nat, h32_nat]; decide
+    rw [USize.toNat_sub_of_le _ _ hle, h32_nat, h8_nat]
+  have hcond : ((8 : USize) ≤ 32 && rel ≤ (32 : USize) - 8) = true := by
+    rw [Bool.and_eq_true, decide_eq_true_eq, decide_eq_true_eq, USize.le_iff_toNat_le, USize.le_iff_toNat_le,
+        h8_nat, h32_nat, hrelEq, h32_sub8]
+    omega
+  have h1 : (8 : USize) ≤ b.usize := by rw [USize.le_iff_toNat_le, h8_nat, hbsz]; omega
+  have hlim : (b.usize - 8).toNat = b.size - 8 := by rw [USize.toNat_sub_of_le _ _ h1, hbsz, h8_nat]
+  have h2 : off ≤ b.usize - 8 := by rw [USize.le_iff_toNat_le, hoffEq, hlim]; omega
+  have hlim2 : ((b.usize - 8) - off).toNat = b.size - 8 - offN := by
+    rw [USize.toNat_sub_of_le _ _ h2, hlim, hoffEq]
+  have h3 : rel ≤ (b.usize - 8) - off := by
+    rw [USize.le_iff_toNat_le, hrelEq, hlim2]; omega
+  have hex_sz : (b.extract offN (offN + 32)).size = 32 := by rw [extract_size_local b offN (offN + 32) hoff]; omega
+  have hw_cond : relN + 8 ≤ (b.extract offN (offN + 32)).size := by omega
+  simp only [hcond, ↓reduceIte, h1, h2, h3, ↓reduceDIte, hw_cond]
+  have idx_eq (j : USize) (jN : Nat) (hjEq : j.toNat = jN) (hj : jN < 8) :
+      b.uget ((off + rel) + j)
+        (ByteSpan.uget_base_add_lt (j := j) h1 h2 h3 (by rw [hjEq, h8_nat]; exact hj)) =
+      (b.extract offN (offN + 32))[relN + jN]'(by omega) := by
+    have hpow : 256 < 2 ^ System.Platform.numBits := usize_pow_gt_256
+    have hadd1 : (off + rel).toNat = offN + relN := by
+      rw [USize.toNat_add, hoffEq, hrelEq, Nat.mod_eq_of_lt (by omega)]
+    have hadd2 : ((off + rel) + j).toNat = offN + (relN + jN) := by
+      rw [USize.toNat_add, hadd1, hjEq, Nat.mod_eq_of_lt (by omega)]; omega
+    have hlt_b : ((off + rel) + j).toNat < b.size := by omega
+    show b[((off + rel) + j).toNat]'hlt_b = (b.extract offN (offN + 32))[relN + jN]'(by omega)
+    rw [ByteArray.getElem_extract]
+    simp only [hadd2]
+  have b0 := idx_eq 0 0 (usize_ofNat_toNat_small 0 (by decide)) (by decide)
+  have b1 := idx_eq 1 1 (usize_ofNat_toNat_small 1 (by decide)) (by decide)
+  have b2 := idx_eq 2 2 (usize_ofNat_toNat_small 2 (by decide)) (by decide)
+  have b3 := idx_eq 3 3 (usize_ofNat_toNat_small 3 (by decide)) (by decide)
+  have b4 := idx_eq 4 4 (usize_ofNat_toNat_small 4 (by decide)) (by decide)
+  have b5 := idx_eq 5 5 (usize_ofNat_toNat_small 5 (by decide)) (by decide)
+  have b6 := idx_eq 6 6 (usize_ofNat_toNat_small 6 (by decide)) (by decide)
+  have b7 := idx_eq 7 7 (usize_ofNat_toNat_small 7 (by decide)) (by decide)
+  simp only [Nat.add_zero] at b0
+  rw [b0, b1, b2, b3, b4, b5, b6, b7]
+
+theorem Fe.ofSpan?_ofOffLen32 {b : ByteArray} {off : USize} {offN : Nat}
+    (hoffEq : off.toNat = offN) (hoff : offN + 32 ≤ b.size) (hb : b.size < 256) :
+    Fe.ofSpan? b (ByteSpan.ofOffLen b off 32) = Fe.ofBytes? (b.extract offN (offN + 32)) := by
+  have hus : 256 < USize.size := usize_size_gt_256
+  have hbsz : b.usize.toNat = b.size := ba_usize_toNat_small b hb
+  have h32_nat : (32 : USize).toNat = 32 := usize_ofNat_toNat_small 32 (by decide)
+  have hex_sz : (b.extract offN (offN + 32)).size = 32 := by rw [extract_size_local b offN (offN + 32) hoff]; omega
+  have w24 := getU64BE_ofOffLen32_eq (rel := 24) hoffEq (usize_ofNat_toNat_small 24 (by decide)) hoff hb (by decide)
+  have w16 := getU64BE_ofOffLen32_eq (rel := 16) hoffEq (usize_ofNat_toNat_small 16 (by decide)) hoff hb (by decide)
+  have w8  := getU64BE_ofOffLen32_eq (rel := 8)  hoffEq (usize_ofNat_toNat_small 8 (by decide))  hoff hb (by decide)
+  have w0  := getU64BE_ofOffLen32_eq (rel := 0)  hoffEq (usize_ofNat_toNat_small 0 (by decide))  hoff hb (by decide)
+  unfold Fe.ofSpan? Fe.ofBytes? Fe.ofBytes
+  rw [w24, w16, w8, w0, ofOffLen32_eq hoffEq hoff hb]
+  unfold ByteSpan.size
+  dsimp only
+  have hle1 : off ≤ USize.ofNat b.size := by
+    rw [USize.le_iff_toNat_le, hoffEq, usize_ofNat_toNat_small b.size hb]; omega
+  have hlt1 : ¬ (USize.ofNat b.size < off) := USize.not_lt.mpr hle1
+  have hle2 : (32 : USize) ≤ USize.ofNat b.size - off := by
+    rw [USize.le_iff_toNat_le, USize.toNat_sub_of_le _ _ hle1,
+        usize_ofNat_toNat_small b.size hb, hoffEq, h32_nat]; omega
+  have hlt2 : ¬ (USize.ofNat b.size - off < 32) := USize.not_lt.mpr hle2
+  simp [hex_sz, hlt1, hlt2]
+
+theorem parseXOnlySpan_ofOffLen32 {b : ByteArray} {off : USize} {offN : Nat}
+    (hoffEq : off.toNat = offN) (hoff : offN + 32 ≤ b.size) (hb : b.size < 256) :
+    parseXOnlySpan b (ByteSpan.ofOffLen b off 32) = parseXOnly (b.extract offN (offN + 32)) := by
+  unfold parseXOnlySpan parseXOnly
+  rw [Fe.ofSpan?_ofOffLen32 hoffEq hoff hb]
+
+theorem Sc.ofSpan_ofOffLen32 {b : ByteArray} {off : USize} {offN : Nat}
+    (hoffEq : off.toNat = offN) (hoff : offN + 32 ≤ b.size) (hb : b.size < 256) :
+    Sc.ofSpan b (ByteSpan.ofOffLen b off 32) = Sc.ofBytes (b.extract offN (offN + 32)) := by
+  unfold Sc.ofSpan Sc.ofBytes
+  rw [getU64BE_ofOffLen32_eq (rel := 24) hoffEq (usize_ofNat_toNat_small 24 (by decide)) hoff hb (by decide),
+      getU64BE_ofOffLen32_eq (rel := 16) hoffEq (usize_ofNat_toNat_small 16 (by decide)) hoff hb (by decide),
+      getU64BE_ofOffLen32_eq (rel := 8)  hoffEq (usize_ofNat_toNat_small 8 (by decide))  hoff hb (by decide),
+      getU64BE_ofOffLen32_eq (rel := 0)  hoffEq (usize_ofNat_toNat_small 0 (by decide))  hoff hb (by decide)]
+
+theorem Sc.isKeySpan_ofOffLen32 {b : ByteArray} {off : USize} {offN : Nat}
+    (hoffEq : off.toNat = offN) (hoff : offN + 32 ≤ b.size) (hb : b.size < 256) :
+    Sc.isKeySpan b (ByteSpan.ofOffLen b off 32) = Sc.isKey (b.extract offN (offN + 32)) := by
+  unfold Sc.isKeySpan Sc.isKey
+  rw [getU64BE_ofOffLen32_eq (rel := 24) hoffEq (usize_ofNat_toNat_small 24 (by decide)) hoff hb (by decide),
+      getU64BE_ofOffLen32_eq (rel := 16) hoffEq (usize_ofNat_toNat_small 16 (by decide)) hoff hb (by decide),
+      getU64BE_ofOffLen32_eq (rel := 8)  hoffEq (usize_ofNat_toNat_small 8 (by decide))  hoff hb (by decide),
+      getU64BE_ofOffLen32_eq (rel := 0)  hoffEq (usize_ofNat_toNat_small 0 (by decide))  hoff hb (by decide)]
+
+theorem Sc.isBelowNSpan_ofOffLen32 {b : ByteArray} {off : USize} {offN : Nat}
+    (hoffEq : off.toNat = offN) (hoff : offN + 32 ≤ b.size) (hb : b.size < 256) :
+    Sc.isBelowNSpan b (ByteSpan.ofOffLen b off 32) = Sc.isBelowN (b.extract offN (offN + 32)) := by
+  unfold Sc.isBelowNSpan Sc.isBelowN
+  rw [getU64BE_ofOffLen32_eq (rel := 24) hoffEq (usize_ofNat_toNat_small 24 (by decide)) hoff hb (by decide),
+      getU64BE_ofOffLen32_eq (rel := 16) hoffEq (usize_ofNat_toNat_small 16 (by decide)) hoff hb (by decide),
+      getU64BE_ofOffLen32_eq (rel := 8)  hoffEq (usize_ofNat_toNat_small 8 (by decide))  hoff hb (by decide),
+      getU64BE_ofOffLen32_eq (rel := 0)  hoffEq (usize_ofNat_toNat_small 0 (by decide))  hoff hb (by decide)]
+
+theorem scalarSpan?_ofOffLen32 {b : ByteArray} {off : USize} {offN : Nat}
+    (hoffEq : off.toNat = offN) (hoff : offN + 32 ≤ b.size) (hb : b.size < 256) :
+    scalarSpan? b (ByteSpan.ofOffLen b off 32) = scalar? (b.extract offN (offN + 32)) := by
+  have h32_nat : (32 : USize).toNat = 32 := usize_ofNat_toNat_small 32 (by decide)
+  have hex_sz : (b.extract offN (offN + 32)).size = 32 := by rw [extract_size_local b offN (offN + 32) hoff]; omega
+  unfold scalarSpan? scalar?
+  rw [Sc.isBelowNSpan_ofOffLen32 hoffEq hoff hb, Sc.ofSpan_ofOffLen32 hoffEq hoff hb,
+      ofOffLen32_eq hoffEq hoff hb]
+  unfold ByteSpan.size
+  dsimp only
+  have hle1 : off ≤ USize.ofNat b.size := by
+    rw [USize.le_iff_toNat_le, hoffEq, usize_ofNat_toNat_small b.size hb]; omega
+  have hle2 : (32 : USize) ≤ USize.ofNat b.size - off := by
+    rw [USize.le_iff_toNat_le, USize.toNat_sub_of_le _ _ hle1,
+        usize_ofNat_toNat_small b.size hb, hoffEq, h32_nat]; omega
+  simp [hex_sz, hle1, hle2]
+
+theorem usize_lit_toNat_small (k : Nat) (hk : k < 256) : (USize.ofNat k).toNat = k :=
+  usize_ofNat_toNat_small k hk
+
 theorem seven_toNat : seven.toNat = 7 := by
   simp only [seven, Fe.ofWord, Fe.toNat, value, show (0 : UInt64).toNat = 0 from rfl, show (7 : UInt64).toNat = 7 from rfl]
 
@@ -171,6 +367,7 @@ theorem parseCompressed_spec {b : ByteArray} {p : Affine} (h : parseCompressed b
   split at h
   · rename_i size
     dsimp only at h
+    rw [parseXOnlySpan_ofOffLen32 (off := 1) (usize_lit_toNat_small 1 (by decide)) (by omega) (by omega)] at h
     split at h
     · obtain ⟨q, parsed, made⟩ := Option.map_eq_some_iff.mp h
       obtain ⟨_, number, good, _⟩ := parseXOnly_spec parsed
@@ -194,6 +391,8 @@ theorem parseUncompressed_spec {b : ByteArray} {p : Affine} (h : parseUncompress
   split at h
   · rename_i size
     dsimp only at h
+    rw [Fe.ofSpan?_ofOffLen32 (off := 1) (usize_lit_toNat_small 1 (by decide)) (by omega) (by omega),
+        Fe.ofSpan?_ofOffLen32 (off := 33) (usize_lit_toNat_small 33 (by decide)) (by omega) (by omega)] at h
     split at h
     · obtain ⟨x, readX, rest⟩ := Option.bind_eq_some_iff.mp h
       obtain ⟨y, readY, made⟩ := Option.bind_eq_some_iff.mp rest
@@ -396,6 +595,9 @@ theorem verify_sound {signature message key : ByteArray} (h : verify signature m
   unfold verify at h
   simp only [Bool.and_eq_true, beq_iff_eq, Option.isSome_iff_exists] at h
   obtain ⟨size, sum, found⟩ := h
+  rw [Fe.ofSpan?_ofOffLen32 (off := 0) (usize_lit_toNat_small 0 (by decide)) (by omega) (by omega),
+      scalarSpan?_ofOffLen32 (off := 32) (usize_lit_toNat_small 32 (by decide)) (by omega) (by omega)] at found
+  simp only [Nat.zero_add] at found
   obtain ⟨p, parsed, found⟩ := Option.bind_eq_some_iff.mp found
   obtain ⟨r, readR, found⟩ := Option.bind_eq_some_iff.mp found
   obtain ⟨s, readS, found⟩ := Option.bind_eq_some_iff.mp found
@@ -550,6 +752,14 @@ theorem Ecdsa.verify_sound {signature digest key : ByteArray}
           ∧ x.val % N = Secp.fromBE (signature.extract 0 32) := by
   unfold Ecdsa.verify at h
   dsimp only at h
+  have hsize64 : signature.size = 64 := by
+    simp only [Bool.and_eq_true, beq_iff_eq] at h
+    exact h.1.1.1.1.1.1
+  rw [Sc.ofSpan_ofOffLen32 (off := 0) (usize_lit_toNat_small 0 (by decide)) (by omega) (by omega),
+      Sc.ofSpan_ofOffLen32 (off := 32) (usize_lit_toNat_small 32 (by decide)) (by omega) (by omega),
+      Sc.isKeySpan_ofOffLen32 (off := 0) (usize_lit_toNat_small 0 (by decide)) (by omega) (by omega),
+      Sc.isKeySpan_ofOffLen32 (off := 32) (usize_lit_toNat_small 32 (by decide)) (by omega) (by omega)] at h
+  simp only [Nat.zero_add] at h
   -- the division is named, never looked into
   generalize Sc.inv (Sc.ofBytes (signature.extract 32 64)) = w at h
   simp only [Bool.and_eq_true, beq_iff_eq, Option.isSome_iff_exists] at h

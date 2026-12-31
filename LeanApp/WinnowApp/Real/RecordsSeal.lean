@@ -361,7 +361,8 @@ def sealed (payload : ByteArray) (store : String) (network : Tx.BitcoinNetwork) 
   «prefix» ++ (hex (code payload store network key) ++ "\n").toUTF8 ++ payload
 
 def isSealed (data : ByteArray) : Bool :=
-  data.size ≥ «prefix».size && data.extract 0 «prefix».size == «prefix»
+  data.size ≥ «prefix».size &&
+    ByteSpan.eqBytes data (ByteSpan.ofOffLen data 0 «prefix».size.toUSize) «prefix» (ByteSpan.whole «prefix»)
 
 def firstNewline (data : ByteArray) : Option Nat := Id.run do
   for i in [0:data.size] do
@@ -383,7 +384,7 @@ def «open» (data : ByteArray) (store : String) (network : Tx.BitcoinNetwork) (
     Except SealFailure ByteArray := do
   unless isSealed data do throw .unsealed
   let some nl := firstNewline data | throw .malformed
-  let text := Text.decodeUTF8Lossy (data.extract «prefix».size nl)
+  let text := Text.decodeUTF8LossySpan data (ByteSpan.ofOffLen data «prefix».size.toUSize (nl - «prefix».size).toUSize)
   let some c := Wire.dataOfHex? text | throw .malformed
   unless c.size == 32 do throw .malformed
   let payload := data.extract (nl + 1) data.size

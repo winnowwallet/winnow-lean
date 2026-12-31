@@ -51,25 +51,55 @@ def M.runAll {α} (m : M α) (data : ByteArray) : Except WireError α := do
 
 def remainingM : M Nat := do return (← get).remaining
 
+def readSpan (count : Nat) : M ByteSpan := do
+  let r ← get
+  if r.remaining < count then throw (.truncated count r.remaining)
+  let off := r.offset
+  set { r with offset := off + count }
+  return ByteSpan.ofOffLen r.data off.toUSize count.toUSize
+
 def readBytes (count : Nat) : M ByteArray := do
   let r ← get
   if r.remaining < count then throw (.truncated count r.remaining)
-  set { r with offset := r.offset + count }
-  return r.data.extract r.offset (r.offset + count)
+  let off := r.offset
+  set { r with offset := off + count }
+  return r.data.extract off (off + count)
 
 def readUInt8 : M UInt8 := do
   let r ← get
   if r.remaining < 1 then throw (.truncated 1 r.remaining)
-  set { r with offset := r.offset + 1 }
-  return r.data.get! r.offset
+  let off := r.offset
+  set { r with offset := off + 1 }
+  return (ByteSpan.whole r.data).getU8 r.data off.toUSize
 
 def readLE (n : Nat) : M UInt64 := do
-  let b ← readBytes n
-  return Winnow.readLE b 0 n
+  let r ← get
+  if r.remaining < n then throw (.truncated n r.remaining)
+  let off := r.offset
+  set { r with offset := off + n }
+  return Winnow.readLE r.data off n
 
-def readUInt16 : M UInt16 := return (← readLE 2).toUInt16
-def readUInt32 : M UInt32 := return (← readLE 4).toUInt32
-def readUInt64 : M UInt64 := readLE 8
+def readUInt16 : M UInt16 := do
+  let r ← get
+  if r.remaining < 2 then throw (.truncated 2 r.remaining)
+  let off := r.offset
+  set { r with offset := off + 2 }
+  return (ByteSpan.whole r.data).getU16LE r.data off.toUSize
+
+def readUInt32 : M UInt32 := do
+  let r ← get
+  if r.remaining < 4 then throw (.truncated 4 r.remaining)
+  let off := r.offset
+  set { r with offset := off + 4 }
+  return (ByteSpan.whole r.data).getU32LE r.data off.toUSize
+
+def readUInt64 : M UInt64 := do
+  let r ← get
+  if r.remaining < 8 then throw (.truncated 8 r.remaining)
+  let off := r.offset
+  set { r with offset := off + 8 }
+  return (ByteSpan.whole r.data).getU64LE r.data off.toUSize
+
 def readInt32 : M Int32 := return (← readUInt32).toInt32
 def readInt64 : M Int64 := return (← readUInt64).toInt64
 
@@ -90,15 +120,23 @@ def readVarInt : M UInt64 := do
     if v < 0x1_0000_0000 then throw .invalidVarInt
     return v
 
+/-- Zero-copy CompactSize-prefixed `ByteSpan`; a length above `maxLength` is `malformed` before it is `truncated`. -/
+def readVarSpan (maxLength : Nat := 4_000_000) : M ByteSpan := do
+  let length ← readVarInt
+  if length.toNat > maxLength then throw (.malformed s!"var data length {length} exceeds {maxLength}")
+  readSpan length.toNat
+
 /-- CompactSize-prefixed bytes; a length above `maxLength` is `malformed` before it is `truncated`. -/
 def readVarData (maxLength : Nat := 4_000_000) : M ByteArray := do
   let length ← readVarInt
   if length.toNat > maxLength then throw (.malformed s!"var data length {length} exceeds {maxLength}")
   readBytes length.toNat
 
-/-- CompactSize-prefixed UTF-8 string. -/
+/-- CompactSize-prefixed UTF-8 string (decoded directly from the underlying `ByteSpan` without allocating a sub-`ByteArray`). -/
 def readVarString (maxLength : Nat := 1_000) : M String := do
-  return Text.decodeUTF8Lossy (← readVarData maxLength)
+  let span ← readVarSpan maxLength
+  let r ← get
+  return Text.decodeUTF8LossySpan r.data span
 
 /-- Throws `trailingBytes` unless the buffer was consumed exactly. -/
 def requireEnd : M Unit := do

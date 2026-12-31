@@ -104,13 +104,14 @@ structure Key where
   words : Array UInt32
 
 /-- The key schedule for a 16-, 24- or 32-byte key; none for any other size. -/
-def expand (key : ByteArray) : Option Key := do
+def expand (key : @& ByteArray) : Option Key := do
   let nk := key.size / 4
   unless key.size == 16 || key.size == 24 || key.size == 32 do none
   let rounds := nk + 6
-  let mut w : Array UInt32 := #[]
+  let s := ByteSpan.whole key
+  let mut w : Array UInt32 := Array.mkEmpty (4 * (rounds + 1))
   for i in [0:nk] do
-    w := w.push (word key[4 * i]! key[4 * i + 1]! key[4 * i + 2]! key[4 * i + 3]!)
+    w := w.push (s.getU32BE key (4 * i).toUSize)
   let mut rcon : UInt32 := 0x01
   for i in [nk:4 * (rounds + 1)] do
     let mut temp := w[i - 1]!
@@ -122,7 +123,7 @@ def expand (key : ByteArray) : Option Key := do
     w := w.push (w[i - nk]! ^^^ temp)
   return { rounds, words := w }
 
-/-- One block as four big-endian column words. -/
+/-- One block as four big-endian column words (`4 <= maxUnboxFields`, 0-alloc register return). -/
 structure Block where
   s0 : UInt32
   s1 : UInt32
@@ -130,29 +131,46 @@ structure Block where
   s3 : UInt32
   deriving BEq, Inhabited
 
-def Block.ofBytes (b : ByteArray) (off : Nat := 0) : Block :=
-  let w (i : Nat) := word b[off + i]! b[off + i + 1]! b[off + i + 2]! b[off + i + 3]!
-  { s0 := w 0, s1 := w 4, s2 := w 8, s3 := w 12 }
+@[inline] def Block.ofBytes (b : @& ByteArray) (off : Nat := 0) : Block :=
+  let s := ByteSpan.whole b
+  let o := off.toUSize
+  { s0 := s.getU32BE b o, s1 := s.getU32BE b (o + 4), s2 := s.getU32BE b (o + 8), s3 := s.getU32BE b (o + 12) }
 
-def Block.toBytes (x : Block) : ByteArray := u32BE x.s0 ++ u32BE x.s1 ++ u32BE x.s2 ++ u32BE x.s3
+@[inline] private def pushU32BE (out : ByteArray) (x : UInt32) : ByteArray :=
+  out.push (x >>> 24).toUInt8 |>.push (x >>> 16).toUInt8 |>.push (x >>> 8).toUInt8 |>.push x.toUInt8
+
+def Block.toBytes (x : Block) : ByteArray :=
+  pushU32BE (pushU32BE (pushU32BE (pushU32BE (ByteArray.emptyWithCapacity 16) x.s0) x.s1) x.s2) x.s3
+
+@[inline] def Block.byteAt (x : Block) (j : USize) : UInt8 :=
+  let w : UInt32 :=
+    if j < 4 then x.s0
+    else if j < 8 then x.s1
+    else if j < 12 then x.s2
+    else x.s3
+  let sh : UInt32 := ((3 - (j &&& 3)).toUInt32) <<< 3
+  (w >>> sh).toUInt8
 
 @[inline] private def subShift (a b c d : UInt32) : UInt32 :=
   (sb a 24 <<< 24) ||| (sb b 16 <<< 16) ||| (sb c 8 <<< 8) ||| sb d 0
 
 /-- The forward cipher on one block (table-free `SubBytes` + `ShiftRows` + `MixColumns`). -/
-def encryptBlock (k : Key) (x : Block) : Block := Id.run do
+def encryptBlock (k : @& Key) (x : Block) : Block := Id.run do
   let rk := k.words
   let mut s0 := x.s0 ^^^ rk[0]!
   let mut s1 := x.s1 ^^^ rk[1]!
   let mut s2 := x.s2 ^^^ rk[2]!
   let mut s3 := x.s3 ^^^ rk[3]!
-  for r in [1:k.rounds] do
-    let o := 4 * r
+  let roundsU := k.rounds.toUSize
+  let mut r : USize := 1
+  while r < roundsU do
+    let o := (r <<< 2).toNat
     let n0 := mixCol (subShift s0 s1 s2 s3) ^^^ rk[o]!
     let n1 := mixCol (subShift s1 s2 s3 s0) ^^^ rk[o + 1]!
     let n2 := mixCol (subShift s2 s3 s0 s1) ^^^ rk[o + 2]!
     let n3 := mixCol (subShift s3 s0 s1 s2) ^^^ rk[o + 3]!
     s0 := n0; s1 := n1; s2 := n2; s3 := n3
+    r := r + 1
   let o := 4 * k.rounds
   return {
     s0 := subShift s0 s1 s2 s3 ^^^ rk[o]!

@@ -158,6 +158,16 @@ def ofBytes? (b : ByteArray) : Option Fe :=
   let reduced := ofBytes b
   if sameVar reduced ⟨wordAt b 24, wordAt b 16, wordAt b 8, wordAt b 0⟩ then some reduced else none
 
+/-- The element a 32-byte `ByteSpan` spells, most significant first, if that number is below P (`0` heap allocations). -/
+@[inline] def ofSpan? (b : @& ByteArray) (s : @& ByteSpan) : Option Fe :=
+  if s.size != 32 || b.usize < s.off || b.usize - s.off < 32 then none else
+  let u0 := s.getU64BE b 24
+  let u1 := s.getU64BE b 16
+  let u2 := s.getU64BE b 8
+  let u3 := s.getU64BE b 0
+  let reduced := canon u0 u1 u2 u3
+  if sameVar reduced ⟨u0, u1, u2, u3⟩ then some reduced else none
+
 /-- A square root of `a`, if it has one: `a` to the power (P + 1)/4, which is a root whenever there is one
 (P is 3 modulo 4), kept only if it squares back to `a`. -/
 def sqrt? (a : Fe) : Option Fe :=

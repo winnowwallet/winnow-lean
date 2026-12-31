@@ -254,9 +254,12 @@ def decode (command : String) (payload : ByteArray) : Except WireError PeerMessa
   | "headers" => Wire.eval (do
       let count ← Wire.varInt
       if count > 2_000 then throw (.malformed s!"headers count {count}")
-      let mut hs : Array BlockHeader := #[]
+      let mut hs : Array BlockHeader := Array.mkEmpty count.toNat
+      let mut prevHash? : Option ByteArray := none
       for _ in [0:count.toNat] do
-        hs := hs.push (← BlockHeader.read)
+        let h ← BlockHeader.readWithPrev prevHash?
+        hs := hs.push h
+        prevHash? := some h.hash
         let txCount ← Wire.varInt
         if txCount != 0 then throw (.malformed s!"headers txn_count {txCount}")
       Wire.requireEnd

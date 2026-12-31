@@ -30,9 +30,9 @@ concurrency:
 
 jobs:
   release:
-    uses: LeanNative/leannative/.github/workflows/ios-release.yml@b7eb9f86f098df64f8fa7917f06d9b0bd20c1a9f
+    uses: LeanNative/leannative/.github/workflows/ios-release.yml@637a508c83aec5ff2887129a4278c69ef79c572d
     with:
-      leannative: b7eb9f86f098df64f8fa7917f06d9b0bd20c1a9f
+      leannative: 637a508c83aec5ff2887129a4278c69ef79c572d
       lean-packages: Lean LeanApp
       app-dir: LeanApp
       app-root: WinnowApp
@@ -44,9 +44,9 @@ jobs:
       prepare: >-
         set -euo pipefail &&
         scripts/import-census &&
-        LEAN_SILICON="$(LEAN_SILICON_CACHE="$HOME/.cache/winnow-lean-silicon-v0.2.2" scripts/install-lean-silicon)" &&
+        LEAN_SILICON="$(LEAN_SILICON_CACHE="$HOME/.cache/winnow-lean-silicon-v0.2.4" scripts/install-lean-silicon)" &&
         LEAN_SILICON="$LEAN_SILICON" LEAN_SILICON_RT=0 scripts/ios-toolchain-libs ios
-      lean-silicon: ~/.cache/winnow-lean-silicon-v0.2.2/lean-silicon-v0.2.2-darwin-arm64/bin/lean-silicon
+      lean-silicon: ~/.cache/winnow-lean-silicon-v0.2.4/lean-silicon-v0.2.4-darwin-arm64/bin/lean-silicon
       lean-silicon-strict: true
       lean-silicon-runtime: false
       notes-line: "grep -m1 '^Peers: census ' build/census/peers-source.txt"

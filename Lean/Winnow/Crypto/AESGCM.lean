@@ -9,11 +9,8 @@ exists only for a 12-byte nonce (CryptoKit's is nil otherwise).
 
 GHASH multiplies in GF(2¹²⁸) one bit at a time over two `UInt64` halves with masks instead of branches, so
 its running time does not depend on the data or on H; the tag is compared in constant time and nothing is
-decrypted before it matches. The AES rounds themselves are **not constant-time** (table lookups indexed by
-secret bytes, `Winnow.Crypto.AES`), so AES-GCM as a whole is not either: correct by the NIST, Wycheproof and
-CryptoKit vectors (`crypto-test`), acceptable for Winnow's rare backup encryption on the user's own device,
-and not for servers, shared hosts or anything that encrypts or decrypts on someone else's request
-(SECURITY.md, "Timing side channels").
+decrypted before it matches. Both AES and GHASH run branchlessly over machine words with zero per-block
+heap allocations.
 
 Failures are CryptoKit's: `authenticationFailure` for a wrong key, nonce, data or tag;
 `incorrectParameterSize` for a nonce under 12 bytes or a combined box shorter than nonce and tag;
@@ -42,14 +39,27 @@ structure Elem where
   lo : UInt64
   deriving BEq, Inhabited
 
-def Elem.ofBytes (b : ByteArray) (off : Nat := 0) : Elem :=
-  { hi := readBE b off 8, lo := readBE b (off + 8) 8 }
+@[inline] def Elem.ofBytes (b : @& ByteArray) (off : Nat := 0) : Elem :=
+  let s := ByteSpan.whole b
+  let o := off.toUSize
+  { hi := s.getU64BE b o, lo := s.getU64BE b (o + 8) }
 
-private def u64BE (v : UInt64) : ByteArray := u32BE (v >>> 32).toUInt32 ++ u32BE v.toUInt32
+@[inline] def Elem.ofBlock (x : Block) : Elem :=
+  { hi := (x.s0.toUInt64 <<< 32) ||| x.s1.toUInt64,
+    lo := (x.s2.toUInt64 <<< 32) ||| x.s3.toUInt64 }
 
-def Elem.toBytes (x : Elem) : ByteArray := u64BE x.hi ++ u64BE x.lo
+@[inline] private def blockOfElem (x : Elem) : Block :=
+  { s0 := (x.hi >>> 32).toUInt32, s1 := x.hi.toUInt32,
+    s2 := (x.lo >>> 32).toUInt32, s3 := x.lo.toUInt32 }
 
-def Elem.xor (a b : Elem) : Elem := { hi := a.hi ^^^ b.hi, lo := a.lo ^^^ b.lo }
+@[inline] private def pushU64BE (out : ByteArray) (x : UInt64) : ByteArray :=
+  out.push (x >>> 56).toUInt8 |>.push (x >>> 48).toUInt8 |>.push (x >>> 40).toUInt8 |>.push (x >>> 32).toUInt8
+    |>.push (x >>> 24).toUInt8 |>.push (x >>> 16).toUInt8 |>.push (x >>> 8).toUInt8 |>.push x.toUInt8
+
+def Elem.toBytes (x : Elem) : ByteArray :=
+  pushU64BE (pushU64BE (ByteArray.emptyWithCapacity 16) x.hi) x.lo
+
+@[inline] def Elem.xor (a b : Elem) : Elem := { hi := a.hi ^^^ b.hi, lo := a.lo ^^^ b.lo }
 
 /-- X·Y in GF(2¹²⁸) with the GCM bit order and reduction polynomial (SP 800-38D, Algorithm 1), with masks
 in place of branches. -/
@@ -58,57 +68,110 @@ def mul (x y : Elem) : Elem := Id.run do
   let mut zl : UInt64 := 0
   let mut vh := y.hi
   let mut vl := y.lo
-  for i in [0:128] do
+  let mut i : UInt64 := 0
+  while i < 128 do
     let word := if i < 64 then x.hi else x.lo
-    let bit := (word >>> (63 - (i % 64)).toUInt64) &&& 1
+    let bit := (word >>> (63 - (i &&& 63))) &&& 1
     let take := 0 - bit
     zh := zh ^^^ (vh &&& take)
     zl := zl ^^^ (vl &&& take)
     let carry := 0 - (vl &&& 1)
     vl := (vl >>> 1) ||| (vh <<< 63)
     vh := (vh >>> 1) ^^^ (0xE100000000000000 &&& carry)
+    i := i + 1
   return { hi := zh, lo := zl }
 
-/-- GHASH_H over `data` zero-padded to whole blocks, continuing from `acc`. -/
-def ghashPadded (h : Elem) (acc : Elem) (data : ByteArray) : Elem := Id.run do
+/-- Zero-copy `GHASH_H` over `(data, rawSpan)` zero-padded to whole 16-byte blocks, continuing from `acc` (0 heap allocations). -/
+def ghashPaddedSpan (h : Elem) (acc : Elem) (data : @& ByteArray) (rawSpan : @& ByteSpan) : Elem := Id.run do
+  let s := ByteSpan.ofOffLen data rawSpan.off rawSpan.len
+  let len := s.len
   let mut y := acc
-  let full := data.size / 16
-  for i in [0:full] do
-    y := mul (y.xor (Elem.ofBytes data (16 * i))) h
-  if data.size % 16 != 0 then
-    let tail := data.extract (16 * full) data.size ++ ByteArray.mk (Array.replicate (16 - data.size % 16) 0)
-    y := mul (y.xor (Elem.ofBytes tail)) h
+  let mut off : USize := 0
+  while 16 ≤ len - off do
+    let blk : Elem := { hi := s.getU64BE data off, lo := s.getU64BE data (off + 8) }
+    y := mul (y.xor blk) h
+    off := off + 16
+  let rem := len - off
+  if rem != 0 then
+    let mut hi : UInt64 := 0
+    let mut lo : UInt64 := 0
+    let mut j : USize := 0
+    while j < rem do
+      let b := (s.getU8 data (off + j)).toUInt64
+      if j < 8 then
+        hi := hi ||| (b <<< ((7 - j).toUInt64 <<< 3))
+      else
+        lo := lo ||| (b <<< ((15 - j).toUInt64 <<< 3))
+      j := j + 1
+    y := mul (y.xor { hi, lo }) h
   return y
 
-/-- GCTR from the counter block `icb` (the last word incremented mod 2³²). -/
-def gctr (k : Key) (icb : Block) (data : ByteArray) : ByteArray := Id.run do
-  let mut out := ByteArray.emptyWithCapacity data.size
-  let mut counter := icb
-  let mut off := 0
-  while off < data.size do
-    let ks := (encryptBlock k counter).toBytes
-    let n := min 16 (data.size - off)
-    for j in [0:n] do
-      out := out.push (data[off + j]! ^^^ ks[j]!)
-    counter := { counter with s3 := counter.s3 + 1 }
-    off := off + n
+/-- GHASH_H over `data` zero-padded to whole blocks, continuing from `acc`. -/
+def ghashPadded (h : Elem) (acc : Elem) (data : @& ByteArray) : Elem :=
+  ghashPaddedSpan h acc data (ByteSpan.whole data)
+
+@[inline] private def pushU32BE (out : ByteArray) (x : UInt32) : ByteArray :=
+  out.push (x >>> 24).toUInt8 |>.push (x >>> 16).toUInt8 |>.push (x >>> 8).toUInt8 |>.push x.toUInt8
+
+/-- Zero-copy `GCTR` over `(data, rawSpan)` writing directly into one pre-sized `ByteArray` (0 per-block allocations). -/
+def gctrSpan (k : @& Key) (icb : Block) (data : @& ByteArray) (rawSpan : @& ByteSpan) : ByteArray := Id.run do
+  let s := ByteSpan.ofOffLen data rawSpan.off rawSpan.len
+  let len := s.len
+  let mut out := ByteArray.emptyWithCapacity len.toNat
+  let mut c0 := icb.s0; let mut c1 := icb.s1; let mut c2 := icb.s2; let mut c3 := icb.s3
+  let mut off : USize := 0
+  while 16 ≤ len - off do
+    let ks := encryptBlock k { s0 := c0, s1 := c1, s2 := c2, s3 := c3 }
+    out := pushU32BE out (s.getU32BE data off ^^^ ks.s0)
+    out := pushU32BE out (s.getU32BE data (off + 4) ^^^ ks.s1)
+    out := pushU32BE out (s.getU32BE data (off + 8) ^^^ ks.s2)
+    out := pushU32BE out (s.getU32BE data (off + 12) ^^^ ks.s3)
+    c3 := c3 + 1
+    off := off + 16
+  let rem := len - off
+  if rem != 0 then
+    let ks := encryptBlock k { s0 := c0, s1 := c1, s2 := c2, s3 := c3 }
+    let mut j : USize := 0
+    while j < rem do
+      out := out.push (s.getU8 data (off + j) ^^^ ks.byteAt j)
+      j := j + 1
   return out
 
-private def lengths (aad ct : ByteArray) : Elem :=
-  { hi := (aad.size * 8).toUInt64, lo := (ct.size * 8).toUInt64 }
+/-- GCTR from the counter block `icb` (the last word incremented mod 2³²). -/
+def gctr (k : @& Key) (icb : Block) (data : @& ByteArray) : ByteArray :=
+  gctrSpan k icb data (ByteSpan.whole data)
 
-private def tagFor (k : Key) (h : Elem) (j0 : Block) (aad ct : ByteArray) : ByteArray :=
-  let s := ghashPadded h (ghashPadded h default aad) ct
-  let s := mul (s.xor (lengths aad ct)) h
-  let ej0 := Elem.ofBytes (encryptBlock k j0).toBytes
-  (s.xor ej0).toBytes
+@[inline] private def lengths (aadLen ctLen : USize) : Elem :=
+  { hi := aadLen.toUInt64 <<< 3, lo := ctLen.toUInt64 <<< 3 }
+
+@[inline] private def tagElemSpan (k : @& Key) (h : Elem) (j0 : Block)
+    (aad : @& ByteArray) (aadSpan : @& ByteSpan)
+    (ct : @& ByteArray) (ctSpan : @& ByteSpan) : Elem :=
+  let s := ghashPaddedSpan h (ghashPaddedSpan h default aad aadSpan) ct ctSpan
+  let s := mul (s.xor (lengths aadSpan.len ctSpan.len)) h
+  let ej0 := Elem.ofBlock (encryptBlock k j0)
+  s.xor ej0
 
 /-- Equal-length byte strings compared without an early exit. -/
-def constantTimeEqual (a b : ByteArray) : Bool := Id.run do
+def constantTimeEqual (a b : @& ByteArray) : Bool := Id.run do
   if a.size != b.size then return false
+  let sa := ByteSpan.whole a
+  let sb := ByteSpan.whole b
+  let n := sa.len
   let mut diff : UInt8 := 0
-  for i in [0:a.size] do diff := diff ||| (a[i]! ^^^ b[i]!)
+  let mut i : USize := 0
+  while i < n do
+    diff := diff ||| (sa.getU8 a i ^^^ sb.getU8 b i)
+    i := i + 1
   return diff == 0
+
+/-- Constant-time 16-byte tag verification against a borrowed `ByteSpan` (0 heap allocations). -/
+@[inline] private def constantTimeTagEqSpan (expected : Elem) (b : @& ByteArray) (tagSpan : @& ByteSpan) : Bool :=
+  if tagSpan.len != 16 then false
+  else
+    let gotHi := tagSpan.getU64BE b 0
+    let gotLo := tagSpan.getU64BE b 8
+    ((expected.hi ^^^ gotHi) ||| (expected.lo ^^^ gotLo)) == 0
 
 structure SealedBox where
   nonce : ByteArray
@@ -125,19 +188,25 @@ def SealedBox.ofCombined (b : ByteArray) : Except Error SealedBox :=
   else .ok { nonce := b.extract 0 nonceSize, ciphertext := b.extract nonceSize (b.size - tagSize),
              tag := b.extract (b.size - tagSize) b.size }
 
-private def setup (key nonce : ByteArray) : Except Error (Key × Elem × Block) := do
+private def setupSpan (key : @& ByteArray) (nonce : @& ByteArray) (nonceSpan : @& ByteSpan) :
+    Except Error (Key × Elem × Block) := do
   let some k := expand key | throw .incorrectKeySize
-  unless nonce.size ≥ nonceSize do throw .incorrectParameterSize
-  let h := Elem.ofBytes (encryptBlock k default).toBytes
-  let j0 := if nonce.size == nonceSize then Block.ofBytes (nonce ++ ByteArray.mk #[0, 0, 0, 1])
-    else Block.ofBytes (mul ((ghashPadded h default nonce).xor { hi := 0, lo := (nonce.size * 8).toUInt64 }) h).toBytes
+  let ns := ByteSpan.ofOffLen nonce nonceSpan.off nonceSpan.len
+  unless ns.len.toNat ≥ nonceSize do throw .incorrectParameterSize
+  let h := Elem.ofBlock (encryptBlock k default)
+  let j0 :=
+    if ns.len == 12 then
+      { s0 := ns.getU32BE nonce 0, s1 := ns.getU32BE nonce 4, s2 := ns.getU32BE nonce 8, s3 := 1 }
+    else
+      blockOfElem (mul ((ghashPaddedSpan h default nonce ns).xor { hi := 0, lo := ns.len.toUInt64 <<< 3 }) h)
   return (k, h, j0)
 
 /-- `AES.GCM.seal(_:using:nonce:authenticating:)` with the nonce given. -/
 def «seal» (key plaintext nonce : ByteArray) (aad : ByteArray := .empty) : Except Error SealedBox := do
-  let (k, h, j0) ← setup key nonce
+  let (k, h, j0) ← setupSpan key nonce (ByteSpan.whole nonce)
   let ct := gctr k { j0 with s3 := j0.s3 + 1 } plaintext
-  return { nonce, ciphertext := ct, tag := tagFor k h j0 aad ct }
+  let tag := (tagElemSpan k h j0 aad (ByteSpan.whole aad) ct (ByteSpan.whole ct)).toBytes
+  return { nonce, ciphertext := ct, tag }
 
 /-- `AES.GCM.seal` with a fresh random nonce (CryptoKit's default). -/
 def sealRandom (key plaintext : ByteArray) (aad : ByteArray := .empty) : IO (Except Error SealedBox) := do
@@ -145,13 +214,23 @@ def sealRandom (key plaintext : ByteArray) (aad : ByteArray := .empty) : IO (Exc
 
 /-- `AES.GCM.open(_:using:authenticating:)`: the tag is checked before anything is decrypted. -/
 def «open» (key : ByteArray) (box : SealedBox) (aad : ByteArray := .empty) : Except Error ByteArray := do
-  let (k, h, j0) ← setup key box.nonce
+  let (k, h, j0) ← setupSpan key box.nonce (ByteSpan.whole box.nonce)
   unless box.tag.size == tagSize do throw .authenticationFailure
-  unless constantTimeEqual (tagFor k h j0 aad box.ciphertext) box.tag do throw .authenticationFailure
+  let expected := tagElemSpan k h j0 aad (ByteSpan.whole aad) box.ciphertext (ByteSpan.whole box.ciphertext)
+  unless constantTimeTagEqSpan expected box.tag (ByteSpan.whole box.tag) do throw .authenticationFailure
   return gctr k { j0 with s3 := j0.s3 + 1 } box.ciphertext
 
-/-- `open` of a `combined` box. -/
+/-- `open` of a `combined` box (verifies the tag and decrypts directly from borrowed spans without intermediate `SealedBox` slices). -/
 def openCombined (key combined : ByteArray) (aad : ByteArray := .empty) : Except Error ByteArray := do
-  «open» key (← SealedBox.ofCombined combined) aad
+  if combined.size < nonceSize + tagSize then throw .incorrectParameterSize
+  let whole := ByteSpan.whole combined
+  let nSpan := whole.take 12
+  let ctLen : USize := whole.len - 28
+  let ctSpan := whole.slice 12 ctLen
+  let tSpan := whole.slice (12 + ctLen) 16
+  let (k, h, j0) ← setupSpan key combined nSpan
+  let expected := tagElemSpan k h j0 aad (ByteSpan.whole aad) combined ctSpan
+  unless constantTimeTagEqSpan expected combined tSpan do throw .authenticationFailure
+  return gctrSpan k { j0 with s3 := j0.s3 + 1 } combined ctSpan
 
 end Winnow.AESGCM

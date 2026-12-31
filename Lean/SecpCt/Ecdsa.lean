@@ -103,12 +103,13 @@ this verifier's; no transaction's digest is zero. -/
 /-- Whether the 64 bytes `signature` (`r` then `s`) are an ECDSA signature of the 32-byte `digest` under the
 33-byte public key `key`, with `s` in the lower half. -/
 def verify (signature digest key : ByteArray) : Bool :=
-  let (rBytes, sBytes) := (signature.extract 0 32, signature.extract 32 64)
-  let (r, s) := (Sc.ofBytes rBytes, Sc.ofBytes sBytes)
+  let (rSpan, sSpan) := (ByteSpan.ofOffLen signature 0 32, ByteSpan.ofOffLen signature 32 32)
+  let (r, s) := (Sc.ofSpan signature rSpan, Sc.ofSpan signature sSpan)
   let w := Sc.inv s
   signature.size == 64 && digest.size == 32 &&
   -- r and s from 1 to N − 1, s in the lower half, and the division checked
-  Sc.isKey rBytes == 1 && Sc.isKey sBytes == 1 && Sc.isHigh s == 0 && Sc.sameVar (Sc.mul s w) Sc.one &&
+  Sc.isKeySpan signature rSpan == 1 && Sc.isKeySpan signature sSpan == 1 && Sc.isHigh s == 0 &&
+  Sc.sameVar (Sc.mul s w) Sc.one &&
   ((parseCompressed key).bind fun q =>
     (Point.add (Point.mulPublic (Sc.mul (Sc.ofBytes digest) w) Point.generator)
         (Point.mulPublic (Sc.mul r w) q.point)).toAffine?.filter fun sum =>
