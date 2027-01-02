@@ -3,7 +3,7 @@
 name = "winnowapp"
 defaultTargets = ["WinnowApp"]
 # Keep exported `@[secret]` symbols alive past `-Wl,-dead_strip` / `--gc-sections` for Lake's post-link
-# `lean-bincheck sail-audit --strict` on `v4.38.0-lnpp.4` (see ../Lean/lakefile.toml).
+# `lean-bincheck sail-audit --strict` on `v4.38.0-lnpp.5` (see ../Lean/lakefile.toml).
 moreLinkArgs = ["-rdynamic"]
 
 # The fork compiler's ownership check is off for the app, as for the wallet outside the modules that hold a key:
