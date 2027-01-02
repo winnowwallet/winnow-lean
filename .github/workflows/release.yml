@@ -44,9 +44,9 @@ jobs:
       prepare: >-
         set -euo pipefail &&
         scripts/import-census &&
-        LEAN_SILICON="$(LEAN_SILICON_CACHE="$HOME/.cache/winnow-lean-silicon-v0.2.4" scripts/install-lean-silicon)" &&
+        LEAN_SILICON="$(LEAN_SILICON_CACHE="$HOME/.cache/winnow-lean-silicon-v0.2.5" scripts/install-lean-silicon)" &&
         LEAN_SILICON="$LEAN_SILICON" LEAN_SILICON_RT=0 scripts/ios-toolchain-libs ios
-      lean-silicon: ~/.cache/winnow-lean-silicon-v0.2.4/lean-silicon-v0.2.4-darwin-arm64/bin/lean-silicon
+      lean-silicon: ~/.cache/winnow-lean-silicon-v0.2.5/lean-silicon-v0.2.5-darwin-arm64/bin/lean-silicon
       lean-silicon-strict: true
       lean-silicon-runtime: false
       notes-line: "grep -m1 '^Peers: census ' build/census/peers-source.txt"
