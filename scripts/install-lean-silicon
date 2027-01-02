@@ -1,6 +1,6 @@
 #!/bin/bash
 # The pinned lean-silicon release for Winnow's native ARM64 release builds (`Lean` + `LeanApp` on
-# `leanplusplus/lean4:v4.38.0-lnpp.4`, issue #187), downloaded once from GitHub Releases and verified
+# `leanplusplus/lean4:v4.38.0-lnpp.5`, issue #187), downloaded once from GitHub Releases and verified
 # against both its archive SHA-256 and the extracted `bin/lean-silicon` SHA-256; prints the binary path.
 #
 #   LEAN_SILICON="$(scripts/install-lean-silicon)"
@@ -9,19 +9,19 @@
 # and returned directly without re-downloading.
 set -euo pipefail
 
-VERSION="v0.2.4"
+VERSION="v0.2.5"
 OS="$(uname -s)"
 ARCH="$(uname -m)"
 case "$OS/$ARCH" in
   Darwin/arm64)
     PLATFORM="darwin-arm64"
-    ARCHIVE_SHA256="c7147818111778fd66e5481799acafdd467c02f4b2515720209ac279f6b7522f"
-    BIN_SHA256="a357c9786bb7b073adc93fc2172f3fb28a8f170d670184931a10782222ef10a1"
+    ARCHIVE_SHA256="8b69e016991961ae1646b0a91468487bd2f40b664d1ac8ae29cbdfedd4e2bb61"
+    BIN_SHA256="42bed8040a75f099c7e51c6aa7eeee734ec660150d9671d47d1ae9b2eb51b077"
     ;;
   Linux/x86_64)
     PLATFORM="linux-x86_64"
-    ARCHIVE_SHA256="271534a2b4c3ab24902cc053df5394da4736b3590478280c57d88b20f60b1091"
-    BIN_SHA256="1391bfcc1046e8ded7c639e3eb21e4f8845e7295f28401060676ea88ac3c6d39"
+    ARCHIVE_SHA256="79f6342578f78e7e8db5a9b467cdef7abaa645fde982b0df0414fd5af30d0454"
+    BIN_SHA256="66ba71a2ee0485193458a86b117fce9e53df2f10779f6efdac4c7f1d3c107fda"
     ;;
   *)
     echo "install-lean-silicon: no lean-silicon $VERSION release pinned for $OS/$ARCH" >&2

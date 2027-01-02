@@ -11,7 +11,7 @@
 # unsigned.
 #
 # Set `LEAN_SILICON=1` (or a verified binary path) to compile Lean modules and the stdlib natively with the
-# pinned `lean-silicon v0.2.4` release (`scripts/install-lean-silicon`), defaulting to strict mode
+# pinned `lean-silicon v0.2.5` release (`scripts/install-lean-silicon`), defaulting to strict mode
 # (`LEAN_SILICON_STRICT=1`) and keeping Lean's libuv/GMP/CaDiCaL runtime (`LEAN_SILICON_RT=0`).
 set -euo pipefail
 CONFIG="${1:?Debug or Release}"
