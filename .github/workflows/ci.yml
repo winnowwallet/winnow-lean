@@ -129,7 +129,7 @@ jobs:
           (cd "$APP_DIR" && lake env true)
           SHOW='Built |error|✖|Build completed|^uncaught|all theorems OK'
           echo "▶ lake build clean Lean targets"
-          (cd Lean && lake build Secp SecpCt WinnowCore Winnow WinnowProofs census-check multisig-test ledger-test silent-payment-test card-keys-test crypto-test segwit-test secpct-test fuzz multisig-differential card-regtest segwit-regtest io-test) \
+          (cd Lean && lake build Secp SecpCt PqcCt WinnowCore Winnow WinnowProofs census-check multisig-test ledger-test silent-payment-test card-keys-test crypto-test segwit-test secpct-test pqcct-test fuzz multisig-differential card-regtest segwit-regtest io-test) \
             2>&1 | "$LEANNATIVE_CI/progress" "$CI_RESULTS/lake-build-clean-Lean.log" "$SHOW"
           echo "▶ lake build clean LeanApp targets"
           (cd LeanApp && lake build WinnowApp ios-project journeys backend-test records-test multisig-app-test ledger-transport-test cloud-backup-test device-sync-test) \
@@ -171,6 +171,7 @@ jobs:
             Lean ./.lake/build/bin/crypto-test
             Lean ./.lake/build/bin/segwit-test
             Lean ./.lake/build/bin/secpct-test 2000
+            Lean ./.lake/build/bin/pqcct-test
             Lean ./.lake/build/bin/fuzz --iterations 10000 --seed "0x${GITHUB_SHA:0:16}"
             LeanApp ./.lake/build/bin/records-test
             LeanApp ./.lake/build/bin/multisig-app-test
