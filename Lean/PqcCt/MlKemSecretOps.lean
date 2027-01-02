@@ -207,37 +207,41 @@ def readSecretU64 (b : @& SecretBuffer) (off : @pub USize) : UInt64 :=
   ||| ((SecretBuffer.uget b (off + 6)).toUInt64 <<< 48)
   ||| ((SecretBuffer.uget b (off + 7)).toUInt64 <<< 56)
 
+@[inline, secret]
+private def putSecretU64 (buf : @* SecretBuffer) (off : @pub USize) (w : UInt64) : @* SecretBuffer :=
+  let buf := SecretBuffer.uset buf off w.toUInt8
+  let buf := SecretBuffer.uset buf (off + 1) (w >>> 8).toUInt8
+  let buf := SecretBuffer.uset buf (off + 2) (w >>> 16).toUInt8
+  let buf := SecretBuffer.uset buf (off + 3) (w >>> 24).toUInt8
+  let buf := SecretBuffer.uset buf (off + 4) (w >>> 32).toUInt8
+  let buf := SecretBuffer.uset buf (off + 5) (w >>> 40).toUInt8
+  let buf := SecretBuffer.uset buf (off + 6) (w >>> 48).toUInt8
+  SecretBuffer.uset buf (off + 7) (w >>> 56).toUInt8
+
 /-- Write 4 little-endian `UInt64` secret words into a 32-byte `SecretBuffer` at byte offset `0`. -/
 @[noinline, secret]
 def sWriteWords4 (b : @* SecretBuffer) (w0 w1 w2 w3 : UInt64) : @* SecretBuffer :=
-  let put8 (buf : @* SecretBuffer) (off : @pub USize) (w : UInt64) : @* SecretBuffer :=
-    let buf := SecretBuffer.uset buf off w.toUInt8
-    let buf := SecretBuffer.uset buf (off + 1) (w >>> 8).toUInt8
-    let buf := SecretBuffer.uset buf (off + 2) (w >>> 16).toUInt8
-    let buf := SecretBuffer.uset buf (off + 3) (w >>> 24).toUInt8
-    let buf := SecretBuffer.uset buf (off + 4) (w >>> 32).toUInt8
-    let buf := SecretBuffer.uset buf (off + 5) (w >>> 40).toUInt8
-    let buf := SecretBuffer.uset buf (off + 6) (w >>> 48).toUInt8
-    SecretBuffer.uset buf (off + 7) (w >>> 56).toUInt8
-  put8 (put8 (put8 (put8 b 0 w0) 8 w1) 16 w2) 24 w3
+  putSecretU64 (putSecretU64 (putSecretU64 (putSecretU64 b 0 w0) 8 w1) 16 w2) 24 w3
+
+@[inline, secret]
+private def putCbd2Byte (buf : @* SecretBuffer) (bOff : @pub USize) (byte : UInt8) : @* SecretBuffer :=
+  let t : UInt32 := byte.toUInt32
+  let d : UInt32 := (t &&& (0x55 : UInt32)) + ((t >>> (1 : UInt32)) &&& (0x55 : UInt32))
+  let c0 := (d &&& (0x3 : UInt32)).toUInt16.toInt16 - ((d >>> (2 : UInt32)) &&& (0x3 : UInt32)).toUInt16.toInt16
+  let c1 := ((d >>> (4 : UInt32)) &&& (0x3 : UInt32)).toUInt16.toInt16 - ((d >>> (6 : UInt32)) &&& (0x3 : UInt32)).toUInt16.toInt16
+  storeI16 (storeI16 buf bOff c0) (bOff + 2) c1
 
 /-- Constant-time CBD₂ unpacking of 1 secret lane (8 bytes → 16 coefficients) at public byte offset `off`. -/
 @[noinline, secret]
 def sCbd2Lane (p : @* SecretBuffer) (off : @pub USize) (lane : UInt64) : @* SecretBuffer :=
-  let putByte (buf : @* SecretBuffer) (bOff : @pub USize) (byte : UInt8) : @* SecretBuffer :=
-    let t : UInt32 := byte.toUInt32
-    let d : UInt32 := (t &&& (0x55 : UInt32)) + ((t >>> (1 : UInt32)) &&& (0x55 : UInt32))
-    let c0 := (d &&& (0x3 : UInt32)).toUInt16.toInt16 - ((d >>> (2 : UInt32)) &&& (0x3 : UInt32)).toUInt16.toInt16
-    let c1 := ((d >>> (4 : UInt32)) &&& (0x3 : UInt32)).toUInt16.toInt16 - ((d >>> (6 : UInt32)) &&& (0x3 : UInt32)).toUInt16.toInt16
-    storeI16 (storeI16 buf bOff c0) (bOff + 2) c1
-  let p := putByte p off lane.toUInt8
-  let p := putByte p (off + 4) (lane >>> 8).toUInt8
-  let p := putByte p (off + 8) (lane >>> 16).toUInt8
-  let p := putByte p (off + 12) (lane >>> 24).toUInt8
-  let p := putByte p (off + 16) (lane >>> 32).toUInt8
-  let p := putByte p (off + 20) (lane >>> 40).toUInt8
-  let p := putByte p (off + 24) (lane >>> 48).toUInt8
-  putByte p (off + 28) (lane >>> 56).toUInt8
+  let p := putCbd2Byte p off lane.toUInt8
+  let p := putCbd2Byte p (off + 4) (lane >>> 8).toUInt8
+  let p := putCbd2Byte p (off + 8) (lane >>> 16).toUInt8
+  let p := putCbd2Byte p (off + 12) (lane >>> 24).toUInt8
+  let p := putCbd2Byte p (off + 16) (lane >>> 32).toUInt8
+  let p := putCbd2Byte p (off + 20) (lane >>> 40).toUInt8
+  let p := putCbd2Byte p (off + 24) (lane >>> 48).toUInt8
+  putCbd2Byte p (off + 28) (lane >>> 56).toUInt8
 
 /-- Constant-time `Decompress_1` of one secret byte from `msgBuf[mIdx]` into 8 coefficients at `p[pOff]`. -/
 @[noinline, secret]
