@@ -21,6 +21,7 @@ LEAN_APP = REPO / "LeanApp"
 BOUNDS_CLEAN = """
 Secp.Bytes Secp.Sha256 Secp.Der Secp.Curve.Spec Secp.Signing
 SecpCt.Word SecpCt.Field SecpCt.Scalar SecpCt.Point SecpCt.Schnorr SecpCt.Ecdsa SecpCt.Keys
+PqcCt.BootVerify PqcCt.KeccakWords PqcCt.MlKemParams PqcCt.MlKemArith PqcCt.MlKemHybrid
 Winnow.Keys.Secp256k1 Winnow.Keys.BIP32 Winnow.Keys.Taproot Winnow.Keys.BIP86
 Winnow.Keys.SilentPayments Winnow.Keys.SilentPaymentPairing
 Winnow.Tx.Script Winnow.Tx.Taproot
@@ -146,7 +147,7 @@ def main() -> int:
                 errors.append(f"{p.relative_to(REPO)}:{lineno}: forbidden `{m.group(1)}` in runtime/spec module {mod}")
 
     # 3. Zero sorry / native_decide / bv_decide / axiom in proof modules
-    proof_roots = ["Secp", "SecpCt", "WinnowProofs"]
+    proof_roots = ["Secp", "SecpCt", "PqcCt", "WinnowProofs"]
     all_mods = closure(proof_roots)
     banned_proof_re = re.compile(r"\b(sorry|native_decide|bv_decide|axiom)\b")
     for mod, p in sorted(all_mods.items()):

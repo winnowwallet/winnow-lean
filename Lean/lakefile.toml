@@ -1,6 +1,6 @@
 # Winnow in Lean: the port of Sources/WalletCore and Sources/WinnowApp (see ../PORT.md).
 name = "winnow"
-defaultTargets = ["Secp", "SecpCt", "WinnowCore", "Winnow", "WinnowProofs", "io-test", "multisig-test", "ledger-test", "crypto-test", "census-check"]
+defaultTargets = ["Secp", "SecpCt", "PqcCt", "WinnowCore", "Winnow", "WinnowProofs", "io-test", "multisig-test", "ledger-test", "crypto-test", "pqcct-test", "census-check"]
 # Keep exported `@[secret]` symbols (including `@[inline, secret]` helpers listed in `.secret.json`)
 # alive past `-Wl,-dead_strip` / `--gc-sections` so Lake's post-link `lean-bincheck sail-audit --strict`
 # on `v4.38.0-lnpp.4` verifies every manifest entry cleanly.
@@ -33,6 +33,14 @@ name = "SecpCt"
 # automatically on x86-64 targets when `@[secret]` symbols are present.
 moreLeancArgs = ["-DNDEBUG", "-fno-vectorize", "-fno-slp-vectorize"]
 # the fork's ownership check is on for all of SecpCt (see the note at the top)
+leanOptions = [["compiler.ownership.check", true]]
+
+# Post-quantum constant-time primitives: Keccak/SHA-3/SHAKE, FIPS 203 ML-KEM-768 + hybrid combiners,
+# and SHA-256 SHRINCS + standalone FXMSS/XMSS BootVerify. Zero OS dependencies, strict ownership checks,
+# and scalar integer C codegen audited by `lean-bincheck sail-audit --strict`.
+[[lean_lib]]
+name = "PqcCt"
+moreLeancArgs = ["-DNDEBUG", "-fno-vectorize", "-fno-slp-vectorize"]
 leanOptions = [["compiler.ownership.check", true]]
 
 # The core (WinnowCore.lean): transaction review without seed phrases, Unicode tables, coin selection, wallet
@@ -133,3 +141,9 @@ root = "Fuzz"
 [[lean_exe]]
 name = "census-check"
 root = "CensusCheck"
+
+# Post-quantum constant-time primitives test suite: NIST CAVP SHA-3/SHAKE, NIST ACVP ML-KEM-768,
+# hybrid combiners, SHRINCS vectors, and standalone BootVerify checks.
+[[lean_exe]]
+name = "pqcct-test"
+root = "PqcCtTest"
